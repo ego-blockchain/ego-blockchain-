@@ -55,6 +55,15 @@ pub fn ready_version(epoch: u64) -> u32 {
     let first = epoch_start(epoch);
     1 + RULE_CHANGES.iter().filter(|h| **h <= first).count() as u32
 }
+
+pub const EARLY_SAFU_READY_FROM_HEIGHT: u64 = 224_061;
+
+pub fn early_safu_ready_message(epoch: u64, seed: &str) -> Option<Vec<u8>> {
+    let first = epoch_start(epoch);
+    (EARLY_SAFU_READY_FROM_HEIGHT..SAFU_READY_FROM_HEIGHT)
+        .contains(&first)
+        .then(|| format!("ego/ready/v{}:{epoch}:{seed}", ready_version(epoch) + 1).into_bytes())
+}
 pub const MISS_RULE_FROM_HEIGHT: u64 = 32_750;
 pub const MISS_LIMIT: u32 = 2;
 pub const MISS_RULE_UNTIL_HEIGHT: u64 = 32_766;
@@ -1490,7 +1499,10 @@ pub fn validate_batches(
             pks.push(hex::decode(&rec.pop_key).ok().filter(|k| k.len() == 48).ok_or("ready from a node with no proven BLS key")?);
         }
         let sig = hex::decode(&batch.sig).map_err(|_| "ready signature not hex".to_string())?;
-        if !crate::bls_agg::verify_shared_aggregate(&sig, &pks, &ready_message(batch.epoch, &rota.seed)) {
+        let early = early_safu_ready_message(batch.epoch, &rota.seed);
+        if !crate::bls_agg::verify_shared_aggregate(&sig, &pks, &ready_message(batch.epoch, &rota.seed))
+            && !early.map_or(false, |m| crate::bls_agg::verify_shared_aggregate(&sig, &pks, &m))
+        {
             return Err("ready batch does not verify".into());
         }
     }
@@ -3682,5 +3694,26 @@ mod node_pay_v2_tests {
             moves.amount = 5;
             assert!(validate_machine_binds(&ov, &block, &[moves]).is_err(), "it moves no coins");
         });
+    }
+}
+
+#[cfg(test)]
+mod early_safu_ready_tests {
+    use super::*;
+
+    #[test]
+    fn both_signing_ways_count_only_between_the_two_switches() {
+        let first = epoch_of(EARLY_SAFU_READY_FROM_HEIGHT);
+        let after = epoch_of(SAFU_READY_FROM_HEIGHT);
+        assert_eq!(epoch_start(first), 224_061);
+        assert_eq!(epoch_start(after), 228_421);
+        assert_eq!(early_safu_ready_message(first - 1, "s"), None);
+        assert_eq!(early_safu_ready_message(after, "s"), None);
+        for e in [first, first + 1, epoch_of(227_670) + 1, after - 1] {
+            let v = ready_version(e);
+            assert_eq!(v + 1, ready_version(after), "the early way is the way 0.3.704 signed");
+            assert_eq!(early_safu_ready_message(e, "s"), Some(format!("ego/ready/v{}:{e}:s", v + 1).into_bytes()));
+            assert_eq!(ready_message(e, "s"), format!("ego/ready/v{v}:{e}:s").into_bytes(), "the old way still counts");
+        }
     }
 }
