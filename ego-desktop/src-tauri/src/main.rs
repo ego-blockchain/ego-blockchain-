@@ -1031,7 +1031,7 @@ fn start_node_services() {
 /// the rule off and the noise it was meant to suppress carries on. That is not a
 /// hypothetical: it shipped that way once, and looked like a stale build.
 const DEFAULT_LOG_FILTER: &str =
-    "ego_desktop=info,warn,libp2p_gossipsub=error,libp2p_dcutr=error,libp2p_relay=error";
+    "ego_desktop=info,warn,libp2p_gossipsub=error,libp2p_dcutr=error,libp2p_relay=error,rustls=error";
 
 fn main() {
     let _ = rustls::crypto::CryptoProvider::install_default(crate::https_pq::provider());
