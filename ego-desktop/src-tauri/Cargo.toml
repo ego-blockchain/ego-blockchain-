@@ -79,15 +79,15 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 opener = "0.6"
 sysinfo = "0.30"
 local-ip-address = "0.6"
-reqwest = { version = "0.11", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2", "charset", "system-proxy"] }
 hyper   = { version = "0.14", features = ["http1", "http2", "server"] }
 # JSON-RPC + WebSocket server — external devs / JS SDK connect here
 axum        = { version = "0.6", features = ["ws"] }
-axum-server = { version = "0.5", features = ["tls-rustls"] }
 igd-next = { version = "0.16", features = ["aio_tokio"] }
 tower       = "0.4"
 rcgen       = "0.12"
-rustls      = "0.21"
+rustls      = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 rustls-pemfile = "1"
 x509-parser = "0.16"
 mdns-sd     = "0.21"
@@ -98,7 +98,7 @@ libp2p-core = "0.43"
 libp2p = { version = "0.56", features = [
     "tokio", "tcp", "quic", "dns", "noise", "yamux",
     "identify", "dcutr", "autonat", "relay",
-    "request-response", "ping", "macros", "ed25519",
+    "request-response", "ping", "macros", "ed25519", "tls",
     "gossipsub", "kad", "mdns", "upnp",
 ] }
 libp2p-stream = { version = "0.4.0-alpha" }
@@ -106,18 +106,9 @@ libp2p-webrtc = { version = "=0.9.0-alpha.1", features = ["tokio", "pem"] }
 tokio-util = { version = "0.7", features = ["compat"] }
 
 keyring = "2"
-light-poseidon = "0.4"
-# Pinned to match light-poseidon, which is on arkworks 0.5. The Fr types across
-# arkworks major versions are distinct, so a mismatch here does not fail at
-# runtime, it fails to compile with a trait bound that looks unrelated.
-#
-# ego-zk is still on 0.4. That is fine while nothing shares field elements
-# across the two, and it has to be resolved before the circuit is written,
-# because the circuit and the hash must agree on one field type.
-ark-bn254 = { version = "0.5", default-features = false, features = ["std", "curve"] }
-ark-ff = { version = "0.5", default-features = false, features = ["std"] }
 ego-stark = { version = "0.1.0", path = "../../crates/ego-stark" }
 winterfell = "0.10"
+ml-kem = "=0.3.4"
 
 [target.'cfg(windows)'.dependencies]
 winapi = { version = "0.3", features = ["dpapi", "wincrypt", "winbase", "dwmapi", "windef"] }
@@ -165,6 +156,7 @@ wat = "1.219"
 [patch.crates-io]
 wry = { path = "patches/wry" }
 libp2p-upnp = { path = "patches/libp2p-upnp" }
+libp2p-tls = { path = "patches/libp2p-tls" }
 libp2p-webrtc = { path = "patches/libp2p-webrtc" }
 webrtc-dtls = { path = "patches/webrtc-dtls" }
 

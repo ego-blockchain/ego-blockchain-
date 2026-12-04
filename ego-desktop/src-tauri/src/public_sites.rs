@@ -239,10 +239,11 @@ async fn serve_http(method: Method, headers: HeaderMap, uri: Uri) -> Response {
     serve(method, headers, uri).await
 }
 
+#[derive(Debug)]
 struct SiteCerts;
 
 impl rustls::server::ResolvesServerCert for SiteCerts {
-    fn resolve(&self, hello: rustls::server::ClientHello) -> Option<Arc<rustls::sign::CertifiedKey>> {
+    fn resolve(&self, hello: rustls::server::ClientHello<'_>) -> Option<Arc<rustls::sign::CertifiedKey>> {
         let name = hello.server_name()?.to_ascii_lowercase();
         let bare = name.strip_prefix("www.").unwrap_or(&name).to_string();
         certs().read().unwrap_or_else(|e| e.into_inner()).get(&bare).cloned()
@@ -265,19 +266,14 @@ fn start_listeners() {
     }
     tokio::spawn(async move {
         let app = Router::new().fallback(serve_http);
-        if let Err(e) = axum_server::bind(http_addr).serve(app.into_make_service()).await {
+        if let Err(e) = axum::Server::bind(&http_addr).serve(app.into_make_service()).await {
             eprintln!("[Sites] HTTP server stopped: {e}");
         }
     });
     tokio::spawn(async move {
-        let mut cfg = rustls::ServerConfig::builder()
-            .with_safe_defaults()
-            .with_no_client_auth()
-            .with_cert_resolver(Arc::new(SiteCerts));
-        cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-        let tls = axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(cfg));
+        let tls = crate::https_pq::config_with_resolver(Arc::new(SiteCerts));
         let app = Router::new().fallback(serve);
-        if let Err(e) = axum_server::bind_rustls(https_addr, tls).serve(app.into_make_service()).await {
+        if let Err(e) = crate::https_pq::bind_and_serve(https_addr, tls, app).await {
             eprintln!("[Sites] HTTPS server stopped: {e}");
         }
     });
@@ -337,9 +333,12 @@ fn cert_info(cert_pem: &str) -> Option<(Vec<Vec<u8>>, i64, Vec<u8>)> {
 }
 
 fn certified_key(chain: Vec<Vec<u8>>, key_pem: &str) -> Option<Arc<rustls::sign::CertifiedKey>> {
-    let key = rustls_pemfile::pkcs8_private_keys(&mut key_pem.as_bytes()).ok()?.into_iter().next()?;
-    let signing = rustls::sign::any_supported_type(&rustls::PrivateKey(key)).ok()?;
-    Some(Arc::new(rustls::sign::CertifiedKey::new(chain.into_iter().map(rustls::Certificate).collect(), signing)))
+    let key = crate::https_pq::private_key(key_pem)?;
+    let signing = rustls::crypto::ring::sign::any_supported_type(&key).ok()?;
+    Some(Arc::new(rustls::sign::CertifiedKey::new(
+        chain.into_iter().map(rustls::pki_types::CertificateDer::from).collect(),
+        signing,
+    )))
 }
 
 fn spki_of(key_pem: &str) -> Option<Vec<u8>> {

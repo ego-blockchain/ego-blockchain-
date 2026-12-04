@@ -54,6 +54,16 @@ pub struct SyncContact {
     /// When `name` last changed (unix seconds), so the phone can tell whose name is newer.
     #[serde(default)]
     pub name_at: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prev_key_hex: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub prev_until: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pq: bool,
+}
+
+fn is_zero(v: &i64) -> bool {
+    *v == 0
 }
 
 /// A contact renamed on the phone, for this computer to take on if it's newer.
@@ -119,6 +129,8 @@ pub struct Content {
     pub sent: Vec<SyncSent>,
     #[serde(default)]
     pub want_history: i64,
+    #[serde(default)]
+    pub dm2: bool,
     #[serde(default)]
     pub avatar: String,
     #[serde(default)]
@@ -517,6 +529,9 @@ fn build_content(ledger: &crate::ledger::Ledger, bundle: String) -> Content {
             shared_key_hex: c.shared_key_hex,
             endpoint: c.endpoint,
             name_at: c.name_at,
+            prev_key_hex: c.prev_key_hex,
+            prev_until: c.prev_until,
+            pq: c.pq,
         })
         .collect();
     contacts.sort_by(|a, b| a.address.cmp(&b.address));
@@ -644,6 +659,7 @@ pub fn merge_phone(content: &Content, me: &str) -> usize {
                         avatar: String::new(),
                         last_request_at: 0,
                         name_at: c.name_at,
+                        ..Default::default()
                     });
                     changed += 1;
                 }
@@ -848,7 +864,7 @@ mod tests {
             v: 1,
             name: "Artit".into(),
             bundle: "egocontact1:egot1x:a:b:c:d".into(),
-            contacts: vec![SyncContact { address: "egot1you".into(), name: "You".into(), ed25519: "k".into(), shared_key_hex: "00".repeat(32), endpoint: String::new(), name_at: 0 }],
+            contacts: vec![SyncContact { address: "egot1you".into(), name: "You".into(), ed25519: "k".into(), shared_key_hex: "00".repeat(32), endpoint: String::new(), name_at: 0, ..Default::default() }],
             files: vec![SyncFile { cid: "egomfd1aa".into(), name: "cat.jpg".into(), size: 5, key_nonce_hex: "11".repeat(44), stored_at: 7, received: false }],
             payments: Vec::new(),
             sent: Vec::new(),

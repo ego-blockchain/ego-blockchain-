@@ -2579,7 +2579,9 @@ pub(crate) async fn build_live_candidate() -> Option<(crate::ledger::LedgerBlock
         let back: Vec<LedgerTx> = drained.into_iter().filter(|t| included.contains(t.hash.as_str())).collect();
         crate::mempool::get_mempool().requeue(back);
     }
-    if crate::chain_db::drs_active(block.height) {
+    if crate::chain_db::drs_active(block.height) && crate::chain_db::randao_v2_active(block.height) {
+        block.randao_reveal = crate::chain_db::randao_v2_reveal_for(&block.miner, &seed);
+    } else if crate::chain_db::drs_active(block.height) {
         let Some(sk) = BLS_SECRET_KEY.get() else {
             eprintln!("[ConsensusV2/LIVE] no BLS key loaded — cannot sign block #{}'s randomness", block.height);
             return None;
@@ -3991,6 +3993,24 @@ fn verify_peer_announce_identity(
 
 // ── Wire protocol ─────────────────────────────────────────────────────────────
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ContactSig {
+    #[serde(default)]
+    pub to:      String,
+    #[serde(default)]
+    pub ed:      String,
+    #[serde(default)]
+    pub dil_pk:  String,
+    #[serde(default)]
+    pub dil_sig: String,
+}
+
+impl ContactSig {
+    pub fn is_empty(&self) -> bool {
+        self.ed.is_empty() && self.dil_sig.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum P2PMessage {
@@ -4003,6 +4023,8 @@ pub enum P2PMessage {
         from_endpoint:   String,
         #[serde(default)]
         bundle_token:    Option<String>,
+        #[serde(default, skip_serializing_if = "ContactSig::is_empty")]
+        sig:             ContactSig,
     },
     ContactResponse {
         from_addr:     String,
@@ -4013,6 +4035,42 @@ pub enum P2PMessage {
         shared_key:    String,
         #[serde(default)]
         from_endpoint: String,
+        #[serde(default, skip_serializing_if = "ContactSig::is_empty")]
+        sig:           ContactSig,
+    },
+    PqKey {
+        from:    String,
+        to:      String,
+        mlkem:   String,
+        #[serde(default)]
+        dm2:     bool,
+        ed_sig:  String,
+        #[serde(default)]
+        dil_pk:  String,
+        #[serde(default)]
+        dil_sig: String,
+    },
+    PqRekey {
+        from:    String,
+        to:      String,
+        base:    String,
+        kem_ct:  String,
+        eph:     String,
+        confirm: String,
+        #[serde(default)]
+        mlkem:   String,
+        #[serde(default)]
+        dm2:     bool,
+        ed_sig:  String,
+        #[serde(default)]
+        dil_pk:  String,
+        #[serde(default)]
+        dil_sig: String,
+    },
+    PqRekeyAck {
+        from:    String,
+        to:      String,
+        confirm: String,
     },
     /// A contact telling us their profile picture changed. Carries only the
     /// avatar — the contact's name is whatever the local user set it to.
@@ -8432,10 +8490,10 @@ async fn build_swarm(
     let tcp_cfg = tcp::Config::default().nodelay(true);
     let swarm = SwarmBuilder::with_existing_identity(identity)
         .with_tokio()
-        .with_tcp(tcp_cfg, noise::Config::new, yamux_config)?
+        .with_tcp(tcp_cfg, (libp2p::tls::Config::new, noise::Config::new), yamux_config)?
         .with_quic()
         .with_dns()?
-        .with_relay_client(noise::Config::new, yamux_config)?
+        .with_relay_client((libp2p::tls::Config::new, noise::Config::new), yamux_config)?
         .with_behaviour(|key, relay_client| {
             // ── Gossipsub ─────────────────────────────────────────────────────
             let gossipsub_config = gossipsub::ConfigBuilder::default()
@@ -9965,7 +10023,25 @@ async fn handle_event(
                                 let app2 = app.cloned();
                                 let key2 = key_str.clone();
                                 eprintln!("[DHT-Inbox] Processing message from {}", key2);
-                                tokio::spawn(async move { handle_incoming(msg, app2.as_ref()).await; });
+                                tokio::spawn(async move {
+                                    let msg = match msg {
+                                        P2PMessage::SealedDm { to, eph_pub, nonce, ct, id, .. } => {
+                                            let me = tokio::task::spawn_blocking(|| crate::ledger::Ledger::load().address)
+                                                .await
+                                                .unwrap_or_default();
+                                            if me.is_empty() || to != me || dm_already_seen(&id) {
+                                                return;
+                                            }
+                                            let Some(inner) = open_dm(&eph_pub, &nonce, &ct) else {
+                                                eprintln!("[DHT-Inbox] Sealed record addressed to us could not be opened");
+                                                return;
+                                            };
+                                            inner
+                                        }
+                                        other => other,
+                                    };
+                                    handle_incoming(msg, app2.as_ref()).await;
+                                });
 
                                 if let Some(tx) = DHT_CMD_TX.get() {
                                     let _ = tx.try_send(DhtCommand::PutPeer {
@@ -10108,11 +10184,12 @@ pub async fn handle_incoming(msg: P2PMessage, app: Option<&tauri::AppHandle<taur
         }
 
         P2PMessage::ContactRequest {
-            from_addr, from_name, from_ed25519, from_kyber, from_shared_key, from_endpoint, bundle_token,
+            from_addr, from_name, from_ed25519, from_kyber, from_shared_key, from_endpoint, bundle_token, sig,
         } => {
             // Validate bundle token — drop silently if revoked
-            let my_token = tokio::task::spawn_blocking(crate::ledger::Ledger::load)
-                .await.unwrap_or_default().bundle_token;
+            let my_ledger = tokio::task::spawn_blocking(crate::ledger::Ledger::load)
+                .await.unwrap_or_default();
+            let my_token = my_ledger.bundle_token;
             if !my_token.is_empty() {
                 match &bundle_token {
                     Some(t) if t == &my_token => {}
@@ -10133,6 +10210,25 @@ pub async fn handle_incoming(msg: P2PMessage, app: Option<&tauri::AppHandle<taur
                 eprintln!("[Messenger] Dropped contact request from blocked {}", from_addr);
                 return;
             }
+            let probe = P2PMessage::ContactRequest {
+                from_addr: from_addr.clone(),
+                from_name: from_name.clone(),
+                from_ed25519: from_ed25519.clone(),
+                from_kyber: from_kyber.clone(),
+                from_shared_key: from_shared_key.clone(),
+                from_endpoint: from_endpoint.clone(),
+                bundle_token: bundle_token.clone(),
+                sig,
+            };
+            let pin = crate::pq_msg::pin_of(&from_addr).await;
+            let unverified = match crate::commands::messenger::check_contact(&probe, &my_ledger.address, pin) {
+                crate::commands::messenger::ContactCheck::Signed => false,
+                crate::commands::messenger::ContactCheck::Unsigned => true,
+                crate::commands::messenger::ContactCheck::Bad(why) => {
+                    eprintln!("[Messenger] Dropped contact request claiming to be {}: {}", from_addr, why);
+                    return;
+                }
+            };
             eprintln!("[Messenger] Contact request accepted from {} ({})", from_name, from_addr);
             let _cg = crate::commands::messenger::CONTACTS_LOCK.lock().unwrap();
             let mut contacts = load_contacts();
@@ -10148,7 +10244,7 @@ pub async fn handle_incoming(msg: P2PMessage, app: Option<&tauri::AppHandle<taur
                         crate::commands::messenger::reconfirm_contact(&who).await;
                     });
                 }
-                if !from_endpoint.is_empty() && existing.endpoint != from_endpoint {
+                if !unverified && !from_endpoint.is_empty() && existing.endpoint != from_endpoint {
                     existing.endpoint = from_endpoint.clone();
                     let _ = save_contacts(&contacts);
                 }
@@ -10172,6 +10268,8 @@ pub async fn handle_incoming(msg: P2PMessage, app: Option<&tauri::AppHandle<taur
                 avatar:             String::new(),
                 last_request_at:    0,
                 name_at:            0,
+                unverified,
+                ..Default::default()
             };
             contacts.push(contact.clone());
             let _ = save_contacts(&contacts);
@@ -10509,14 +10607,42 @@ pub async fn handle_incoming(msg: P2PMessage, app: Option<&tauri::AppHandle<taur
             if changed { tokio::task::spawn_blocking(move || ledger.save()).await.ok(); }
         }
 
+        P2PMessage::PqKey { from, to, mlkem, dm2, ed_sig, dil_pk, dil_sig } => {
+            crate::pq_msg::on_key(crate::pq_msg::Key { from, to, mlkem, dm2, ed_sig, dil_pk, dil_sig }).await;
+        }
+        P2PMessage::PqRekey { from, to, base, kem_ct, eph, confirm, mlkem, dm2, ed_sig, dil_pk, dil_sig } => {
+            crate::pq_msg::on_rekey(crate::pq_msg::Rekey { from, to, base, kem_ct, eph, confirm, mlkem, dm2, ed_sig, dil_pk, dil_sig }).await;
+        }
+        P2PMessage::PqRekeyAck { from, to, confirm } => {
+            crate::pq_msg::on_ack(from, to, confirm).await;
+        }
+
         P2PMessage::ContactResponse {
-            from_addr, from_name, from_ed25519, from_kyber, approved, shared_key, from_endpoint,
+            from_addr, from_name, from_ed25519, from_kyber, approved, shared_key, from_endpoint, sig,
         } => {
+            let me = tokio::task::spawn_blocking(|| crate::ledger::Ledger::load().address).await.unwrap_or_default();
+            let probe = P2PMessage::ContactResponse {
+                from_addr: from_addr.clone(),
+                from_name: from_name.clone(),
+                from_ed25519: from_ed25519.clone(),
+                from_kyber: from_kyber.clone(),
+                approved,
+                shared_key: shared_key.clone(),
+                from_endpoint: from_endpoint.clone(),
+                sig,
+            };
+            let pin = crate::pq_msg::pin_of(&from_addr).await;
+            if let crate::commands::messenger::ContactCheck::Bad(why) = crate::commands::messenger::check_contact(&probe, &me, pin) {
+                eprintln!("[Messenger] Dropped contact answer claiming to be {}: {}", from_addr, why);
+                return;
+            }
             let _cg = crate::commands::messenger::CONTACTS_LOCK.lock().unwrap();
             let mut contacts = load_contacts();
             if approved {
                 if let Some(p) = contacts.iter_mut()
                     .find(|c| c.shared_key_hex == shared_key
+                           && c.address == from_addr
+                           && !c.pq
                            && (c.status == "pending_out" || c.status == "approved"))
                 {
                     let already_approved = p.status == "approved";
@@ -10551,7 +10677,7 @@ pub async fn handle_incoming(msg: P2PMessage, app: Option<&tauri::AppHandle<taur
                     }
                 }
             } else {
-                contacts.retain(|c| !(c.status == "pending_out" && c.shared_key_hex == shared_key));
+                contacts.retain(|c| !(c.status == "pending_out" && c.shared_key_hex == shared_key && c.address == from_addr));
                 let _ = save_contacts(&contacts);
                 if let Some(h) = app {
                     crate::commands::notifications::notify(h, "Contact Request Declined", "Your contact request was declined.");
@@ -14491,11 +14617,21 @@ pub fn maybe_send_state_vote() {
         next: open.next.clone(),
     };
     let Some(sk) = BLS_SECRET_KEY.get() else { return };
-    let signer = hex::encode(crate::bls_agg::bls_pubkey(sk));
-    if !signers.contains(&signer) {
+    let my_bls = hex::encode(crate::bls_agg::bls_pubkey(sk));
+    let Some(signer) = signers.iter().find(|e| crate::state_cert::split_entry(e).0 == my_bls).cloned() else {
         return;
-    }
-    let sig = hex::encode(crate::bls_agg::sign_shared(sk, &body.message()));
+    };
+    let bls_sig = hex::encode(crate::bls_agg::sign_shared(sk, &body.message()));
+    let sig = if crate::state_cert::split_entry(&signer).1.is_some() {
+        let Some(kp) = crate::app::global_app_state().get_keypair() else { return };
+        crate::state_cert::hybrid_sig(
+            &bls_sig,
+            &hex::encode(kp.dilithium_public_key().as_bytes()),
+            &hex::encode(kp.sign_dilithium(&body.message()).signature_data),
+        )
+    } else {
+        bls_sig
+    };
     let now = Utc::now().timestamp();
     {
         let mut sent = SENT.lock().unwrap_or_else(|e| e.into_inner());
@@ -14514,7 +14650,7 @@ pub fn maybe_send_state_vote() {
 }
 
 async fn receive_state_vote(body: crate::state_cert::CertBody, signer: String, sig: String) {
-    if signer.len() > 200 || sig.len() > 400 || body.next.len() > crate::state_cert::CERT_COMMITTEE {
+    if signer.len() > 200 || sig.len() > 8_000 || body.next.len() > crate::state_cert::CERT_COMMITTEE {
         return;
     }
     let b2 = body.clone();
@@ -17396,7 +17532,22 @@ fn doorbell_key(recipient_addr: &str) -> String {
 }
 
 pub async fn dht_inbox_deposit(from_addr: &str, to_addr: &str, msg: &P2PMessage) {
-    let Ok(value) = serde_json::to_vec(msg) else { return };
+    let value = match msg {
+        P2PMessage::ContactRequest { .. } | P2PMessage::ContactResponse { .. } => {
+            let ed = crate::commands::messenger::load_contacts()
+                .into_iter()
+                .find(|c| c.address == to_addr)
+                .map(|c| c.ed25519_pubkey)
+                .unwrap_or_default();
+            let Some(sealed) = seal_dm(to_addr, &ed, msg) else {
+                eprintln!("[DHT-Inbox] No usable key to seal a contact message for {}; not storing it in the open", &to_addr[..12.min(to_addr.len())]);
+                return;
+            };
+            serde_json::to_vec(&sealed)
+        }
+        _ => serde_json::to_vec(msg),
+    };
+    let Ok(value) = value else { return };
     // ContactRequest/ContactResponse are first-contact messages: the recipient
     // can't have `inbox_key(to, from)` in their local cache to discover it
     // (they don't know `from` yet), so those go to the sender-agnostic
@@ -17465,7 +17616,7 @@ pub(crate) fn dm_already_seen(id: &str) -> bool {
 
 /// Contact records hold ed25519 keys as hex (old bundles, and the requester's
 /// own key) or base64 (v2 bundles). Accept both.
-fn decode_pubkey32(s: &str) -> Option<[u8; 32]> {
+pub(crate) fn decode_pubkey32(s: &str) -> Option<[u8; 32]> {
     let trimmed = s.trim();
     if trimmed.is_empty() {
         return None;
@@ -17482,7 +17633,7 @@ fn decode_pubkey32(s: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-fn ed25519_pub_to_x25519(ed: &[u8; 32]) -> Option<x25519_dalek::PublicKey> {
+pub(crate) fn ed25519_pub_to_x25519(ed: &[u8; 32]) -> Option<x25519_dalek::PublicKey> {
     let point = curve25519_dalek::edwards::CompressedEdwardsY(*ed).decompress()?;
     Some(x25519_dalek::PublicKey::from(point.to_montgomery().to_bytes()))
 }
@@ -17490,7 +17641,7 @@ fn ed25519_pub_to_x25519(ed: &[u8; 32]) -> Option<x25519_dalek::PublicKey> {
 /// x25519 counterpart of this wallet's ed25519 identity key. ed25519 signing
 /// keys expand as `sha512(seed)[..32]`, and x25519-dalek clamps on use, so this
 /// is the same scalar the sender's `ed25519_pub_to_x25519` derives a point for.
-fn my_x25519_secret() -> Option<x25519_dalek::StaticSecret> {
+pub(crate) fn my_x25519_secret() -> Option<x25519_dalek::StaticSecret> {
     let seed = crate::ledger::load_seed().ok().flatten()?;
     if seed.len() < 32 {
         return None;
@@ -17547,6 +17698,21 @@ pub(crate) fn seal_plain(to_addr: &str, to_ed25519: &str, plaintext: &[u8]) -> O
 fn seal_plain_with(eph_bytes: [u8; 32], nonce_bytes: [u8; 12], to_addr: &str, to_ed25519: &str, plaintext: &[u8], alert: &str) -> Option<P2PMessage> {
     use aes_gcm::{aead::{Aead, KeyInit}, Aes256Gcm, Nonce};
 
+    if let Some(kem) = crate::pq_msg::envelope_key(to_addr) {
+        use rand::RngCore;
+        let mut m = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut m);
+        let sealed = ego_wallet_core::messenger::seal(&decode_pubkey32(to_ed25519)?, Some(&kem), plaintext, eph_bytes, m, nonce_bytes)?;
+        return Some(P2PMessage::SealedDm {
+            to:      to_addr.to_string(),
+            eph_pub: sealed.eph_pub,
+            nonce:   hex::encode(nonce_bytes),
+            id:      hex::encode(&blake3::hash(sealed.ct.as_bytes()).as_bytes()[..16]),
+            ct:      sealed.ct,
+            alert:   alert.to_string(),
+        });
+    }
+
     let their_x = ed25519_pub_to_x25519(&decode_pubkey32(to_ed25519)?)?;
 
     let eph_secret = x25519_dalek::StaticSecret::from(eph_bytes);
@@ -17568,7 +17734,12 @@ fn seal_plain_with(eph_bytes: [u8; 32], nonce_bytes: [u8; 12], to_addr: &str, to
 }
 
 pub(crate) fn open_dm(eph_pub: &str, nonce_hex: &str, ct_hex: &str) -> Option<P2PMessage> {
-    open_dm_with(&my_x25519_secret()?, eph_pub, nonce_hex, ct_hex)
+    if let Some(m) = open_dm_with(&my_x25519_secret()?, eph_pub, nonce_hex, ct_hex) {
+        return Some(m);
+    }
+    let seed = crate::ledger::load_seed().ok().flatten()?;
+    let pt = ego_wallet_core::messenger::open(&seed, eph_pub, nonce_hex, ct_hex)?;
+    serde_json::from_slice::<P2PMessage>(&pt).ok()
 }
 
 fn open_dm_with(
@@ -19694,16 +19865,27 @@ pub fn maybe_send_hold_votes() {
             }
         };
         let body = crate::hold_chain::HoldBody { id: h.id.clone(), amounts };
-        let sig = hex::encode(crate::bls_agg::sign_shared(sk, &body.message()));
-        pool_hold_vote(body.clone(), me.clone(), sig.clone(), now);
+        let Some(signer) = h.keys.iter().find(|e| crate::state_cert::split_entry(e).0 == me).cloned() else { continue };
+        let bls_sig = hex::encode(crate::bls_agg::sign_shared(sk, &body.message()));
+        let sig = if crate::state_cert::split_entry(&signer).1.is_some() {
+            let Some(kp) = crate::app::global_app_state().get_keypair() else { continue };
+            crate::state_cert::hybrid_sig(
+                &bls_sig,
+                &hex::encode(kp.dilithium_public_key().as_bytes()),
+                &hex::encode(kp.sign_dilithium(&body.message()).signature_data),
+            )
+        } else {
+            bls_sig
+        };
+        pool_hold_vote(body.clone(), signer.clone(), sig.clone(), now);
         eprintln!("[Hold] signed {} over {} address(es)", h.id, body.amounts.len());
-        let msg = P2PMessage::HoldVote { body, signer: me.clone(), sig };
+        let msg = P2PMessage::HoldVote { body, signer, sig };
         tauri::async_runtime::spawn(async move { send_drs_message(msg).await; });
     }
 }
 
 async fn receive_hold_vote(body: crate::hold_chain::HoldBody, signer: String, sig: String) {
-    if signer.len() > 200 || sig.len() > 400 || body.amounts.len() > crate::hold_chain::MAX_HELD || body.id.len() > 40 {
+    if signer.len() > 200 || sig.len() > 8_000 || body.amounts.len() > crate::hold_chain::MAX_HELD || body.id.len() > 40 {
         return;
     }
     let b2 = body.clone();

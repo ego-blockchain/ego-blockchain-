@@ -492,6 +492,129 @@ pub unsafe extern "C" fn ego_wallet_dilithium_sign(
     }
 }
 
+fn field<'a>(r: &'a serde_json::Value, name: &str) -> &'a str {
+    r[name].as_str().unwrap_or_default()
+}
+
+fn ed_key(r: &serde_json::Value, name: &str) -> Result<[u8; 32], String> {
+    hex::decode(field(r, name).trim())
+        .ok()
+        .and_then(|b| <[u8; 32]>::try_from(b).ok())
+        .ok_or_else(|| format!("{name} must be a 32-byte hex key."))
+}
+
+fn pin_of(r: &serde_json::Value) -> Option<[u8; 32]> {
+    hex::decode(field(r, "pin")).ok().and_then(|b| <[u8; 32]>::try_from(b).ok())
+}
+
+fn signed_of(r: &serde_json::Value, ed: &str) -> crate::messenger::Signed {
+    crate::messenger::Signed {
+        ed: field(r, ed).to_string(),
+        dil_pk: field(r, "dil_pk").to_string(),
+        dil_sig: field(r, "dil_sig").to_string(),
+    }
+}
+
+fn contact_fields(r: &serde_json::Value) -> crate::messenger::ContactFields<'_> {
+    crate::messenger::ContactFields {
+        kind: field(r, "kind"),
+        from: field(r, "from"),
+        to: field(r, "to"),
+        name: field(r, "name"),
+        ed25519: field(r, "ed25519"),
+        kyber: field(r, "kyber"),
+        shared_key: field(r, "shared_key"),
+        endpoint: field(r, "endpoint"),
+        extra: field(r, "extra"),
+    }
+}
+
+fn pq_fields(r: &serde_json::Value) -> Vec<&str> {
+    r["fields"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default()
+}
+
+fn random<const N: usize>() -> Result<[u8; N], String> {
+    let mut out = [0u8; N];
+    getrandom::getrandom(&mut out).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+fn messenger_call(kind: &str, seed: &[u8], request: &str) -> Result<serde_json::Value, String> {
+    use crate::messenger as m;
+    use serde_json::json;
+    let r: serde_json::Value = if request.trim().is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(request).map_err(|e| format!("Bad request: {e}"))?
+    };
+    match kind {
+        "kem_public" => Ok(json!({ "mlkem": m::kem_public_hex(seed).ok_or("The seed must be 32 bytes.")? })),
+        "kem_digest" => Ok(json!({ "digest": m::kem_digest(field(&r, "key")) })),
+        "base" => Ok(json!({ "base": m::base_of(field(&r, "key")) })),
+        "tag" => {
+            let root: [u8; 32] = hex::decode(field(&r, "root")).ok().and_then(|b| b.try_into().ok()).ok_or("root must be 32 bytes.")?;
+            Ok(json!({ "tag": m::tag(&root, field(&r, "label")) }))
+        }
+        "make_rekey" => {
+            let peer_ed = ed_key(&r, "peer_ed25519")?;
+            let k = m::make_rekey_for(seed, field(&r, "me"), field(&r, "peer"), field(&r, "shared_key"), &peer_ed, field(&r, "peer_mlkem"))
+                .ok_or("The contact's keys can't be used for the switch.")?;
+            Ok(json!({ "base": k.base, "kem_ct": k.kem_ct, "eph": k.eph, "confirm": k.confirm, "root": hex::encode(k.root), "ack": m::tag(&k.root, "ack") }))
+        }
+        "accept_rekey" => {
+            let root = m::accept_rekey(seed, field(&r, "me"), field(&r, "from"), field(&r, "old_key"), field(&r, "kem_ct"), field(&r, "eph"), field(&r, "confirm"))
+                .ok_or("The switch does not confirm.")?;
+            Ok(json!({ "root": hex::encode(root), "ack": m::tag(&root, "ack") }))
+        }
+        "seal" => {
+            let to = ed_key(&r, "to_ed25519")?;
+            let kem = Some(field(&r, "to_mlkem")).filter(|k| !k.is_empty());
+            let nonce = random::<12>()?;
+            let s = m::seal(&to, kem, field(&r, "plaintext").as_bytes(), random::<32>()?, random::<32>()?, nonce)
+                .ok_or("The contact's key can't be used to seal.")?;
+            Ok(json!({ "eph_pub": s.eph_pub, "nonce": hex::encode(nonce), "ct": s.ct }))
+        }
+        "open" => {
+            let pt = m::open(seed, field(&r, "eph_pub"), field(&r, "nonce"), field(&r, "ct")).ok_or("This envelope is not for this wallet.")?;
+            Ok(json!({ "plaintext": String::from_utf8(pt).map_err(|_| "The envelope is not text.")? }))
+        }
+        "pq_sign" => {
+            let s = m::sign_both(seed, &m::pq_bytes(field(&r, "kind"), field(&r, "from"), field(&r, "to"), &pq_fields(&r)))?;
+            Ok(json!({ "ed_sig": s.ed, "dil_pk": s.dil_pk, "dil_sig": s.dil_sig }))
+        }
+        "pq_verify" => {
+            let ed = ed_key(&r, "ed25519")?;
+            let msg = m::pq_bytes(field(&r, "kind"), field(&r, "from"), field(&r, "to"), &pq_fields(&r));
+            Ok(json!({ "ok": m::verify_both(&ed, &msg, &signed_of(&r, "ed_sig"), pin_of(&r)) }))
+        }
+        "contact_sign" => {
+            let s = m::sign_both(seed, &m::contact_bytes(&contact_fields(&r)))?;
+            Ok(json!({ "ed": s.ed, "dil_pk": s.dil_pk, "dil_sig": s.dil_sig }))
+        }
+        "contact_verify" => {
+            let ed = ed_key(&r, "ed25519")?;
+            let msg = m::contact_bytes(&contact_fields(&r));
+            Ok(json!({ "ok": m::verify_both(&ed, &msg, &signed_of(&r, "ed"), pin_of(&r)) }))
+        }
+        _ => Err(format!("Unknown messenger call {kind}.")),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ego_wallet_messenger(kind: *const c_char, seed: *const u8, seed_len: usize, request: *const c_char) -> *mut c_char {
+    if kind.is_null() || request.is_null() {
+        return error("Missing kind or request.");
+    }
+    let kind = std::ffi::CStr::from_ptr(kind).to_string_lossy();
+    let request = std::ffi::CStr::from_ptr(request).to_string_lossy();
+    let empty = [0u8; 0];
+    let seed = seed_from(seed, seed_len).unwrap_or(&empty);
+    match messenger_call(&kind, seed, &request) {
+        Ok(v) => to_c(v),
+        Err(e) => error(&e),
+    }
+}
+
 /// Frees a string returned by this library.
 ///
 /// # Safety

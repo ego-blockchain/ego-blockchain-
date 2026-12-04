@@ -89,6 +89,8 @@ pub struct HoldCert {
     pub signers: Vec<u32>,
     #[serde(default)]
     pub sig: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dil: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -534,35 +536,17 @@ pub fn verify_cert(cert: &HoldCert, keys: &[String]) -> Result<(), String> {
     if cert.signers.windows(2).any(|w| w[0] >= w[1]) || cert.signers.iter().any(|p| *p as usize >= keys.len()) {
         return Err("the hold lists its signers out of order or out of range".into());
     }
-    let pks: Vec<Vec<u8>> = cert.signers.iter().filter_map(|p| hex::decode(&keys[*p as usize]).ok()).collect();
-    let sig = hex::decode(&cert.sig).map_err(|_| "the hold signature is not hex".to_string())?;
-    if pks.len() != cert.signers.len() || !crate::bls_agg::verify_shared_aggregate(&sig, &pks, &cert.body.message()) {
-        return Err("the hold signature does not verify".into());
-    }
-    Ok(())
+    crate::state_cert::committee_signatures_ok(&cert.signers, &cert.sig, &cert.dil, keys, &cert.body.message())
+        .map_err(|e| format!("the hold {e}"))
 }
 
 pub fn vote_ok(body: &HoldBody, signer: &str, sig: &str, keys: &[String]) -> bool {
-    keys.iter().any(|k| k == signer)
-        && match (hex::decode(signer), hex::decode(sig)) {
-            (Ok(pk), Ok(s)) => crate::bls_agg::verify_shared(&s, &pk, &body.message()),
-            _ => false,
-        }
+    crate::state_cert::committee_vote_ok(&body.message(), signer, sig, keys)
 }
 
 pub fn assemble(body: &HoldBody, votes: &[(String, String)], keys: &[String]) -> Option<HoldCert> {
-    let mut picked: Vec<(u32, Vec<u8>)> = keys
-        .iter()
-        .enumerate()
-        .filter_map(|(i, k)| {
-            let (_, sig) = votes.iter().find(|(s, g)| s == k && vote_ok(body, s, g, keys))?;
-            Some((i as u32, hex::decode(sig).ok()?))
-        })
-        .collect();
-    picked.sort_by_key(|(i, _)| *i);
-    let sigs: Vec<Vec<u8>> = picked.iter().map(|(_, s)| s.clone()).collect();
-    let agg = crate::bls_agg::aggregate_shared(&sigs)?;
-    let cert = HoldCert { body: body.clone(), signers: picked.iter().map(|(i, _)| *i).collect(), sig: hex::encode(agg) };
+    let (signers, sig, dil) = crate::state_cert::committee_assemble(&body.message(), votes, keys)?;
+    let cert = HoldCert { body: body.clone(), signers, sig, dil };
     verify_cert(&cert, keys).ok().map(|_| cert)
 }
 

@@ -848,7 +848,7 @@ pub fn router() -> Router {
 }
 
 async fn serve(cert_pem: String, key_pem: String) {
-    let config = match axum_server::tls_rustls::RustlsConfig::from_pem(cert_pem.into_bytes(), key_pem.into_bytes()).await {
+    let config = match crate::https_pq::config_from_pem(&cert_pem, &key_pem) {
         Ok(c) => c,
         Err(e) => {
             update(|s| s.problem = Some(format!("The gateway couldn't load its certificate: {e}")));
@@ -869,19 +869,14 @@ async fn serve(cert_pem: String, key_pem: String) {
         }
     };
     let _v6 = match v6_listener() {
-        Ok(listener) => Some(AbortOnDrop(tokio::spawn(
-            axum_server::from_tcp_rustls(listener, config.clone())
-                .serve(router().into_make_service_with_connect_info::<SocketAddr>()),
-        ))),
+        Ok(listener) => Some(AbortOnDrop(tokio::spawn(crate::https_pq::serve(listener, config.clone(), router())))),
         Err(e) => {
             tracing::debug!("[gateway] not listening on IPv6: {e}");
             None
         }
     };
     update(|s| s.running = true);
-    let result = axum_server::from_tcp_rustls(v4, config)
-        .serve(router().into_make_service_with_connect_info::<SocketAddr>())
-        .await;
+    let result = crate::https_pq::serve(v4, config, router()).await;
     update(|s| {
         s.running = false;
         if let Err(e) = result {

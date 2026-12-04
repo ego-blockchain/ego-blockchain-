@@ -74,7 +74,7 @@ fn node_keypair() -> Option<ego_core::KeyPair> {
 }
 
 fn send_signed(tx: &mut crate::ledger::LedgerTx, kp: &ego_core::KeyPair) -> Result<(), String> {
-    crate::ledger::seal_tx(tx, kp, false);
+    crate::ledger::seal_tx(tx, kp, true);
     crate::mempool::get_mempool().push(tx.clone()).map_err(|e| e.to_string())?;
     crate::commands::tx_pending::add(tx);
     let gossip = tx.clone();

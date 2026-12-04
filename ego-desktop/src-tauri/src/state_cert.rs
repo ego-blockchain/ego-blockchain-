@@ -8,6 +8,47 @@ pub const CERT_DRAW_V2_FROM_HEIGHT: u64 = 32_815;
 pub const CERT_RETRY_BLOCKS: u64 = 300;
 pub const CERT_FALLBACK_BLOCKS: u64 = 2_000;
 pub const CERT_COMMITTEE: usize = 128;
+pub const CERT_PQ_FROM_HEIGHT: u64 = u64::MAX;
+
+pub fn cert_pq_active(height: u64) -> bool {
+    height >= CERT_PQ_FROM_HEIGHT
+}
+
+pub fn split_entry(entry: &str) -> (&str, Option<&str>) {
+    match entry.split_once('.') {
+        Some((bls, pin)) => (bls, Some(pin)),
+        None => (entry, None),
+    }
+}
+
+pub fn entry_for(pop_key: &str, pin: Option<[u8; 32]>) -> String {
+    match pin {
+        Some(p) => format!("{pop_key}.{}", hex::encode(p)),
+        None => pop_key.to_string(),
+    }
+}
+
+pub fn has_bls(entries: &[String], bls_hex: &str) -> bool {
+    entries.iter().any(|e| split_entry(e).0 == bls_hex)
+}
+
+fn split_sig(sig: &str) -> (&str, Option<(&str, &str)>) {
+    let mut parts = sig.splitn(3, '.');
+    let bls = parts.next().unwrap_or_default();
+    match (parts.next(), parts.next()) {
+        (Some(pk), Some(s)) => (bls, Some((pk, s))),
+        _ => (bls, None),
+    }
+}
+
+pub fn hybrid_sig(bls_sig_hex: &str, dil_pk_hex: &str, dil_sig_hex: &str) -> String {
+    format!("{bls_sig_hex}.{dil_pk_hex}.{dil_sig_hex}")
+}
+
+fn dil_ok(pin_hex: &str, pk_hex: &str, sig_hex: &str, msg: &[u8]) -> bool {
+    let (Ok(pk), Ok(sig)) = (hex::decode(pk_hex), hex::decode(sig_hex)) else { return false };
+    blake3::hash(&pk).to_hex().as_str() == pin_hex && ego_core::dilithium_verify(&pk, msg, &sig).unwrap_or(false)
+}
 pub const CHUNK_ENTRIES: usize = 4096;
 pub const DAY_SECS: i64 = 86_400;
 pub const TX_STATE_CERT: &str = "state_cert";
@@ -60,6 +101,7 @@ const STATE_META_PREFIXES: &[&[u8]] = &[
     b"vault:",
     b"hold:",
     b"pq:",
+    b"rnd:",
 ];
 const NOT_STATE: &[&[u8]] = &[b"n2migrated"];
 
@@ -255,6 +297,8 @@ pub struct StateCert {
     pub signers: Vec<u32>,
     #[serde(default)]
     pub sig: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dil: Vec<String>,
 }
 
 impl StateCert {
@@ -288,12 +332,67 @@ pub fn signers_for(prev: Option<&StateCert>, drawn: &[String]) -> Vec<String> {
     }
 }
 
-pub fn vote_ok(body: &CertBody, signer: &str, sig: &str, keys: &[String]) -> bool {
-    keys.iter().any(|k| k == signer)
-        && match (hex::decode(signer), hex::decode(sig)) {
-            (Ok(pk), Ok(s)) => crate::bls_agg::verify_shared(&s, &pk, &body.message()),
-            _ => false,
+pub fn committee_vote_ok(msg: &[u8], signer: &str, sig: &str, keys: &[String]) -> bool {
+    if !keys.iter().any(|k| k == signer) {
+        return false;
+    }
+    let (bls_pk, pin) = split_entry(signer);
+    let (bls_sig, dil) = split_sig(sig);
+    let bls_ok = match (hex::decode(bls_pk), hex::decode(bls_sig)) {
+        (Ok(pk), Ok(s)) => crate::bls_agg::verify_shared(&s, &pk, msg),
+        _ => false,
+    };
+    bls_ok
+        && match pin {
+            None => dil.is_none(),
+            Some(p) => dil.is_some_and(|(pk, s)| dil_ok(p, pk, s, msg)),
         }
+}
+
+pub fn committee_signatures_ok(signers: &[u32], sig: &str, dil: &[String], keys: &[String], msg: &[u8]) -> Result<(), &'static str> {
+    let pks: Vec<Vec<u8>> = signers.iter().filter_map(|p| keys.get(*p as usize).and_then(|k| hex::decode(split_entry(k).0).ok())).collect();
+    let agg = hex::decode(sig).map_err(|_| "signature is not hex")?;
+    if pks.len() != signers.len() || !crate::bls_agg::verify_shared_aggregate(&agg, &pks, msg) {
+        return Err("signature does not verify");
+    }
+    let pins: Vec<Option<&str>> = signers.iter().map(|p| split_entry(&keys[*p as usize]).1).collect();
+    if pins.iter().all(Option::is_none) {
+        return if dil.is_empty() { Ok(()) } else { Err("carries Dilithium signatures nobody asked for") };
+    }
+    if dil.len() != signers.len() {
+        return Err("lacks a Dilithium signature for each signer");
+    }
+    for (pin, d) in pins.iter().zip(dil) {
+        let ok = match pin {
+            None => d.is_empty(),
+            Some(p) => d.split_once('.').is_some_and(|(pk, s)| dil_ok(p, pk, s, msg)),
+        };
+        if !ok {
+            return Err("Dilithium signature does not verify");
+        }
+    }
+    Ok(())
+}
+
+pub fn committee_assemble(msg: &[u8], votes: &[(String, String)], keys: &[String]) -> Option<(Vec<u32>, String, Vec<String>)> {
+    let mut picked: Vec<(u32, Vec<u8>, String)> = keys
+        .iter()
+        .enumerate()
+        .filter_map(|(i, k)| {
+            let (_, sig) = votes.iter().find(|(s, g)| s == k && committee_vote_ok(msg, s, g, keys))?;
+            let (bls, dil) = split_sig(sig);
+            Some((i as u32, hex::decode(bls).ok()?, dil.map(|(pk, s)| format!("{pk}.{s}")).unwrap_or_default()))
+        })
+        .collect();
+    picked.sort_by_key(|(i, _, _)| *i);
+    let sigs: Vec<Vec<u8>> = picked.iter().map(|(_, s, _)| s.clone()).collect();
+    let agg = crate::bls_agg::aggregate_shared(&sigs)?;
+    let dil: Vec<String> = if picked.iter().any(|(_, _, d)| !d.is_empty()) { picked.iter().map(|(_, _, d)| d.clone()).collect() } else { Vec::new() };
+    Some((picked.iter().map(|(i, _, _)| *i).collect(), hex::encode(agg), dil))
+}
+
+pub fn vote_ok(body: &CertBody, signer: &str, sig: &str, keys: &[String]) -> bool {
+    committee_vote_ok(&body.message(), signer, sig, keys)
 }
 
 pub fn verify_cert(cert: &StateCert, keys: &[String]) -> Result<(), String> {
@@ -306,28 +405,13 @@ pub fn verify_cert(cert: &StateCert, keys: &[String]) -> Result<(), String> {
     if cert.signers.len() < quorum(keys.len()) {
         return Err(format!("certificate {} has {} of the {} signatures it needs", cert.body.index, cert.signers.len(), quorum(keys.len())));
     }
-    let pks: Vec<Vec<u8>> = cert.signers.iter().filter_map(|p| hex::decode(&keys[*p as usize]).ok()).collect();
-    let sig = hex::decode(&cert.sig).map_err(|_| "certificate signature is not hex".to_string())?;
-    if pks.len() != cert.signers.len() || !crate::bls_agg::verify_shared_aggregate(&sig, &pks, &cert.body.message()) {
-        return Err(format!("certificate {} signature does not verify", cert.body.index));
-    }
-    Ok(())
+    committee_signatures_ok(&cert.signers, &cert.sig, &cert.dil, keys, &cert.body.message())
+        .map_err(|e| format!("certificate {} {e}", cert.body.index))
 }
 
 pub fn assemble(body: &CertBody, votes: &[(String, String)], keys: &[String]) -> Option<StateCert> {
-    let ok: Vec<&(String, String)> = votes.iter().filter(|(s, g)| vote_ok(body, s, g, keys)).collect();
-    let mut picked: Vec<(u32, Vec<u8>)> = keys
-        .iter()
-        .enumerate()
-        .filter_map(|(i, k)| {
-            let (_, sig) = ok.iter().find(|(s, _)| s == k)?;
-            Some((i as u32, hex::decode(sig).ok()?))
-        })
-        .collect();
-    picked.sort_by_key(|(i, _)| *i);
-    let sigs: Vec<Vec<u8>> = picked.iter().map(|(_, s)| s.clone()).collect();
-    let agg = crate::bls_agg::aggregate_shared(&sigs)?;
-    let cert = StateCert { body: body.clone(), signers: picked.iter().map(|(i, _)| *i).collect(), sig: hex::encode(agg) };
+    let (signers, sig, dil) = committee_assemble(&body.message(), votes, keys)?;
+    let cert = StateCert { body: body.clone(), signers, sig, dil };
     verify_cert(&cert, keys).ok().map(|_| cert)
 }
 
@@ -410,16 +494,23 @@ pub fn signers_of(ov: &Ov, index: u64, height: u64) -> Vec<String> {
 }
 
 pub fn draw_answering(ov: &Ov, height: u64) -> Vec<String> {
+    let pq = cert_pq_active(height);
     let mut keys: Vec<String> = Vec::new();
     let mut seen = BTreeSet::new();
     for addr in crate::drs::draw_pool(ov, height) {
         if keys.len() >= CERT_COMMITTEE {
             break;
         }
-        if let Some(rec) = crate::drs::load_rec(ov, &addr) {
-            if !rec.pop_key.is_empty() && seen.insert(rec.pop_key.clone()) {
-                keys.push(rec.pop_key);
+        let Some(rec) = crate::drs::load_rec(ov, &addr) else { continue };
+        if rec.pop_key.is_empty() || !seen.insert(rec.pop_key.clone()) {
+            continue;
+        }
+        if pq {
+            if let Some(pin) = crate::pq_chain::pinned(ov, &addr) {
+                keys.push(entry_for(&rec.pop_key, Some(pin)));
             }
+        } else {
+            keys.push(rec.pop_key);
         }
     }
     keys
@@ -633,6 +724,71 @@ mod tests {
 
     fn keys(s: &[blst::min_pk::SecretKey]) -> Vec<String> {
         s.iter().map(|k| hex::encode(crate::bls_agg::bls_pubkey(k))).collect()
+    }
+
+    fn hybrid(seed: u8) -> (blst::min_pk::SecretKey, ego_core::KeyPair) {
+        (bls(seed), ego_core::KeyPair::from_bytes(&[seed; 32]).unwrap())
+    }
+
+    fn hybrid_keys(s: &[(blst::min_pk::SecretKey, ego_core::KeyPair)]) -> Vec<String> {
+        s.iter()
+            .map(|(b, k)| entry_for(&hex::encode(crate::bls_agg::bls_pubkey(b)), Some(*blake3::hash(k.dilithium_public_key().as_bytes()).as_bytes())))
+            .collect()
+    }
+
+    fn hybrid_votes(b: &CertBody, s: &[(blst::min_pk::SecretKey, ego_core::KeyPair)]) -> Vec<(String, String)> {
+        let msg = b.message();
+        s.iter()
+            .zip(hybrid_keys(s))
+            .map(|((bk, kp), entry)| {
+                let sig = hybrid_sig(
+                    &hex::encode(crate::bls_agg::sign_shared(bk, &msg)),
+                    &hex::encode(kp.dilithium_public_key().as_bytes()),
+                    &hex::encode(kp.sign_dilithium(&msg).signature_data),
+                );
+                (entry, sig)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_hybrid_committee_needs_both_signatures() {
+        let c: Vec<_> = (40..46).map(hybrid).collect();
+        let committee = hybrid_keys(&c);
+        let b = body(5, committee.clone());
+        let votes = hybrid_votes(&b, &c);
+        assert!(votes.iter().all(|(e, s)| vote_ok(&b, e, s, &committee)));
+        let cert = assemble(&b, &votes, &committee).unwrap();
+        assert_eq!(cert.dil.len(), cert.signers.len());
+        assert!(verify_cert(&cert, &committee).is_ok());
+
+        let bls_only: Vec<(String, String)> = votes.iter().map(|(e, s)| (e.clone(), s.split('.').next().unwrap().to_string())).collect();
+        assert!(!vote_ok(&b, &bls_only[0].0, &bls_only[0].1, &committee), "a BLS signature alone no longer counts");
+        assert!(assemble(&b, &bls_only, &committee).is_none());
+
+        let mut stripped = cert.clone();
+        stripped.dil.clear();
+        assert!(verify_cert(&stripped, &committee).is_err());
+        let mut swapped = cert.clone();
+        swapped.dil.swap(0, 1);
+        assert!(verify_cert(&swapped, &committee).is_err());
+        let other = body(6, committee.clone());
+        let mut moved = cert.clone();
+        moved.dil = assemble(&other, &hybrid_votes(&other, &c), &committee).unwrap().dil;
+        assert!(verify_cert(&moved, &committee).is_err(), "Dilithium signatures from another certificate do not fit");
+    }
+
+    #[test]
+    fn certificates_without_dilithium_keep_their_bytes_and_hash() {
+        let c1: Vec<blst::min_pk::SecretKey> = (1..7).map(bls).collect();
+        let b = body(1, keys(&c1));
+        let cert = assemble(&b, &bls_votes(&b, &c1), &keys(&c1)).unwrap();
+        assert!(cert.dil.is_empty());
+        assert!(!serde_json::to_string(&cert).unwrap().contains("\"dil\""));
+        let old = r#"{"body":{"index":1,"height":1,"block_hash":"","state_root":"","state_chunks":0,"contract_root":"","contract_chunks":0,"next":[]},"signers":[],"sig":""}"#;
+        let parsed: StateCert = serde_json::from_str(old).unwrap();
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), old);
+        assert!(!cert_pq_active(u64::MAX - 1));
     }
 
     #[test]

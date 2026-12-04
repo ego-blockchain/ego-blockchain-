@@ -5,6 +5,7 @@ import { useWallet } from '../App';
 import qrcode from 'qrcode-generator';
 import Pagination from '../components/Pagination';
 import PhoneAccessBanner from '../components/PhoneAccessBanner';
+import PqProtectBanner from '../components/PqProtectBanner';
 import { txDisplayAmount, EGOC_PRICE_USD } from '../constants';
 
 import { RPC_URL, txUrl, blockUrl, addressUrl } from '../config';
@@ -1479,6 +1480,8 @@ const WalletPage: React.FC = () => {
       </div>
 
       <PhoneAccessBanner />
+
+      <PqProtectBanner />
 
       {}
       <div className="bg-gray-800/60 rounded-2xl border border-gray-700/50 overflow-hidden">

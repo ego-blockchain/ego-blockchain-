@@ -39,6 +39,8 @@ mod dao_chain;
 mod vault_chain;
 mod hold_chain;
 mod pq_chain;
+mod pq_msg;
+mod https_pq;
 mod gateway;
 mod router_v6;
 mod account_record;
@@ -926,6 +928,8 @@ fn start_node_services() {
 
             bounded!(20, crate::commands::messenger::resend_pending_contact_requests());
 
+            bounded!(10, crate::pq_msg::tick());
+
             bounded!(15, crate::p2p::fetch_and_cache_egoc_price());
 
             bounded!(15, crate::commands::outbox::flush_pending());
@@ -1030,6 +1034,7 @@ const DEFAULT_LOG_FILTER: &str =
     "ego_desktop=info,warn,libp2p_gossipsub=error,libp2p_dcutr=error,libp2p_relay=error";
 
 fn main() {
+    let _ = rustls::crypto::CryptoProvider::install_default(crate::https_pq::provider());
     let args: Vec<String> = std::env::args().skip(1).collect();
     let server = wants_server(&args);
     let command = cli_command(&args);
@@ -1470,6 +1475,8 @@ fn main() {
             commands::auth::verify_biometric,
             commands::wallet::get_balance,
             commands::wallet::send_transaction,
+            commands::pq_protect::pq_protection_status,
+            commands::pq_protect::protect_wallet_pq,
             commands::credits::get_credits_balance,
             commands::credits::mint_credits,
             commands::credits::pay_credits,

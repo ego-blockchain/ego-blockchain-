@@ -10,6 +10,7 @@ pub mod derive;
 pub mod dilithium;
 pub mod evm;
 pub mod ffi;
+pub mod messenger;
 pub mod presale;
 pub mod shielded;
 pub mod solana;

@@ -19,7 +19,7 @@ pub(crate) static CONTACTS_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 fn contacts_path() -> std::path::PathBuf { data_dir().join("contacts.json") }
 fn messages_path() -> std::path::PathBuf { data_dir().join("messages.json") }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Contact {
     pub address:        String,
     pub name:           String,
@@ -63,6 +63,35 @@ pub struct Contact {
     /// name wins when the phone and this computer disagree.
     #[serde(default)]
     pub name_at: i64,
+
+    #[serde(default)]
+    pub pq: bool,
+    #[serde(default)]
+    pub peer_mlkem: String,
+    #[serde(default)]
+    pub prev_key_hex: String,
+    #[serde(default)]
+    pub prev_recv_chain: String,
+    #[serde(default)]
+    pub prev_until: i64,
+    #[serde(default)]
+    pub rekey_root: String,
+    #[serde(default)]
+    pub rekey_msg: String,
+    #[serde(default)]
+    pub rekey_sent_at: i64,
+    #[serde(default)]
+    pub rekey_started: i64,
+    #[serde(default)]
+    pub pq_key_sent_at: i64,
+    #[serde(default)]
+    pub pq_key_first: i64,
+    #[serde(default)]
+    pub peer_dm2: bool,
+    #[serde(default)]
+    pub told_dm2: u8,
+    #[serde(default)]
+    pub unverified: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -300,6 +329,184 @@ fn try_decrypt_ratchet(
     None
 }
 
+pub(crate) const PQ_GRACE_SECS: i64 = 14 * 24 * 3600;
+
+pub(crate) fn contact_signing_bytes(msg: &p2p::P2PMessage, to: &str) -> Option<Vec<u8>> {
+    use ego_wallet_core::messenger::{contact_bytes, ContactFields};
+    match msg {
+        p2p::P2PMessage::ContactRequest { from_addr, from_name, from_ed25519, from_kyber, from_shared_key, from_endpoint, bundle_token, .. } => {
+            let token = bundle_token.clone().unwrap_or_default();
+            Some(contact_bytes(&ContactFields {
+                kind: "request",
+                from: from_addr,
+                to,
+                name: from_name,
+                ed25519: from_ed25519,
+                kyber: from_kyber,
+                shared_key: from_shared_key,
+                endpoint: from_endpoint,
+                extra: &token,
+            }))
+        }
+        p2p::P2PMessage::ContactResponse { from_addr, from_name, from_ed25519, from_kyber, approved, shared_key, from_endpoint, .. } => {
+            Some(contact_bytes(&ContactFields {
+                kind: "response",
+                from: from_addr,
+                to,
+                name: from_name,
+                ed25519: from_ed25519,
+                kyber: from_kyber,
+                shared_key,
+                endpoint: from_endpoint,
+                extra: if *approved { "approved" } else { "declined" },
+            }))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn sign_contact_with(seed: &[u8], mut msg: p2p::P2PMessage, to: &str) -> p2p::P2PMessage {
+    let Some(bytes) = contact_signing_bytes(&msg, to) else { return msg };
+    let Ok(s) = ego_wallet_core::messenger::sign_both(seed, &bytes) else { return msg };
+    let sig = p2p::ContactSig { to: to.to_string(), ed: s.ed, dil_pk: s.dil_pk, dil_sig: s.dil_sig };
+    match &mut msg {
+        p2p::P2PMessage::ContactRequest { sig: slot, .. } | p2p::P2PMessage::ContactResponse { sig: slot, .. } => *slot = sig,
+        _ => {}
+    }
+    msg
+}
+
+fn signed_contact(msg: p2p::P2PMessage, to: &str) -> p2p::P2PMessage {
+    match crate::ledger::load_seed().ok().flatten().filter(|s| s.len() >= 32) {
+        Some(seed) => sign_contact_with(&seed[..32], msg, to),
+        None => msg,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ContactCheck {
+    Signed,
+    Unsigned,
+    Bad(&'static str),
+}
+
+pub(crate) fn check_contact(msg: &p2p::P2PMessage, me: &str, pin: Option<[u8; 32]>) -> ContactCheck {
+    let (from_addr, from_ed25519, sig) = match msg {
+        p2p::P2PMessage::ContactRequest { from_addr, from_ed25519, sig, .. }
+        | p2p::P2PMessage::ContactResponse { from_addr, from_ed25519, sig, .. } => (from_addr, from_ed25519, sig),
+        _ => return ContactCheck::Bad("not a contact message"),
+    };
+    if sig.is_empty() {
+        return ContactCheck::Unsigned;
+    }
+    if sig.to != me {
+        return ContactCheck::Bad("it is addressed to another wallet");
+    }
+    let Some(ed) = p2p::decode_pubkey32(from_ed25519) else { return ContactCheck::Bad("its key is unreadable") };
+    let Some(bytes) = contact_signing_bytes(msg, &sig.to) else { return ContactCheck::Bad("not a contact message") };
+    if !ego_wallet_core::messenger::verify_ed25519(&ed, &bytes, &sig.ed) {
+        return ContactCheck::Bad("its Ed25519 signature does not verify");
+    }
+    let dil = if sig.dil_pk.is_empty() && sig.dil_sig.is_empty() {
+        None
+    } else {
+        let (Ok(pk), Ok(ds)) = (hex::decode(&sig.dil_pk), hex::decode(&sig.dil_sig)) else {
+            return ContactCheck::Bad("its Dilithium part is unreadable");
+        };
+        if !ego_core::dilithium_verify(&pk, &bytes, &ds).unwrap_or(false) {
+            return ContactCheck::Bad("its Dilithium signature does not verify");
+        }
+        Some(pk)
+    };
+    match (&dil, pin) {
+        (Some(pk), Some(p)) if *blake3::hash(pk).as_bytes() != p => return ContactCheck::Bad("its Dilithium key is not the one on chain"),
+        (None, Some(_)) => return ContactCheck::Bad("the wallet's Dilithium key is on chain but the message is not signed with it"),
+        _ => {}
+    }
+    let chain = crate::tokenomics::CHAIN_ID as u32;
+    let hrp = if chain == 1 { "egot" } else { "ego" };
+    let ed_addr = ego_core::EgoAddress::from_public_key_bytes(&ed, chain, ego_core::AddressType::EOA).to_bech32(hrp).unwrap_or_default();
+    let dil_addr = dil
+        .map(|pk| ego_core::EgoAddress::from_dilithium_pk(&pk, chain, ego_core::AddressType::EOA).to_bech32(hrp).unwrap_or_default())
+        .unwrap_or_default();
+    if !ed_addr.is_empty() && ed_addr == *from_addr || !dil_addr.is_empty() && dil_addr == *from_addr {
+        ContactCheck::Signed
+    } else {
+        ContactCheck::Bad("the signing key does not own the address it claims")
+    }
+}
+
+fn scan_chain(start: [u8; 32], nonce: &[u8], ct: &[u8]) -> Option<(Vec<u8>, [u8; 32])> {
+    const SKIP_WINDOW: u32 = 20;
+    if nonce.len() != 12 {
+        return None;
+    }
+    let mut chain = start;
+    for _ in 0..=SKIP_WINDOW {
+        let (msg_key, next) = ratchet_advance(&chain);
+        let cipher = Aes256Gcm::new_from_slice(&msg_key).ok()?;
+        if let Ok(pt) = cipher.decrypt(Nonce::from_slice(nonce), ct) {
+            return Some((pt, next));
+        }
+        chain = next;
+    }
+    None
+}
+
+fn static_open(key_hex: &str, nonce: &[u8], ct: &[u8]) -> Option<Vec<u8>> {
+    if nonce.len() != 12 {
+        return None;
+    }
+    let key = hex::decode(key_hex).ok().filter(|k| k.len() == 32)?;
+    Aes256Gcm::new_from_slice(&key).ok()?.decrypt(Nonce::from_slice(nonce), ct).ok()
+}
+
+pub(crate) fn switch_root(contact: &mut Contact, root: [u8; 32], keep_current: bool, now: i64) {
+    if keep_current {
+        contact.prev_key_hex = contact.shared_key_hex.clone();
+        contact.prev_recv_chain = contact.ratchet_recv_chain.clone();
+    }
+    contact.shared_key_hex = hex::encode(root);
+    contact.ratchet_send_chain.clear();
+    contact.ratchet_recv_chain.clear();
+    contact.ratchet_send_count = 0;
+    contact.ratchet_recv_count = 0;
+    contact.prev_until = now + PQ_GRACE_SECS;
+    contact.pq = true;
+    contact.rekey_root.clear();
+    contact.rekey_msg.clear();
+    contact.rekey_sent_at = 0;
+    contact.rekey_started = 0;
+    crate::account_record::changed();
+}
+
+fn open_pending(contact: &mut Contact, my_addr: &str, nonce: &[u8], ct: &[u8], now: i64) -> Option<Vec<u8>> {
+    if contact.rekey_root.is_empty() {
+        return None;
+    }
+    let root: [u8; 32] = hex::decode(&contact.rekey_root).ok()?.try_into().ok()?;
+    let start = init_ratchet_chain(&root, false, my_addr, &contact.address);
+    let (pt, next) = scan_chain(start, nonce, ct)?;
+    switch_root(contact, root, true, now);
+    contact.ratchet_recv_chain = hex::encode(next);
+    contact.ratchet_recv_count = 1;
+    Some(pt)
+}
+
+fn open_prev(contact: &mut Contact, my_addr: &str, nonce: &[u8], ct: &[u8], now: i64) -> Option<Vec<u8>> {
+    if contact.prev_key_hex.is_empty() || now > contact.prev_until {
+        return None;
+    }
+    let start: [u8; 32] = if contact.prev_recv_chain.is_empty() {
+        init_ratchet_chain(&hex::decode(&contact.prev_key_hex).ok()?, false, my_addr, &contact.address)
+    } else {
+        hex::decode(&contact.prev_recv_chain).ok()?.try_into().ok()?
+    };
+    let (pt, next) = scan_chain(start, nonce, ct)?;
+    contact.prev_recv_chain = hex::encode(next);
+    Some(pt)
+}
+
 async fn resolve_endpoint(contact_addr: &str, stored_endpoint: &str) -> String {
 
     let cache = crate::p2p::load_peer_cache();
@@ -423,7 +630,7 @@ pub(crate) fn receive_message_inner(bundle: &str, seq: u64) -> Result<(Message, 
     let (content, ratchet_ok) = {
         let contact = &mut contacts[contact_pos];
 
-        if let Some(pt) = try_decrypt_ratchet(contact, &my_addr, &nonce_bytes, &ct_bytes) {
+        let (pt, ratchet_ok) = if let Some(pt) = try_decrypt_ratchet(contact, &my_addr, &nonce_bytes, &ct_bytes) {
 
             if seq > 0 && seq > contact.ratchet_recv_count {
                 if seq > contact.ratchet_recv_count + 1 {
@@ -436,22 +643,25 @@ pub(crate) fn receive_message_inner(bundle: &str, seq: u64) -> Result<(Message, 
                 }
                 contact.ratchet_recv_count = seq;
             }
-            let text = String::from_utf8(pt)
-                .map_err(|_| "Decrypted bytes are not valid UTF-8".to_string())?;
-            (text, true)
+            (pt, true)
+        } else if let Some(pt) = open_pending(contact, &my_addr, &nonce_bytes, &ct_bytes, now_ts) {
+            eprintln!("[Messenger] {} answered on the post-quantum key; switched", &from[..from.len().min(12)]);
+            (pt, true)
+        } else if let Some(pt) = open_prev(contact, &my_addr, &nonce_bytes, &ct_bytes, now_ts) {
+            (pt, true)
         } else {
-
-            let key_bytes = hex::decode(&contact.shared_key_hex)
-                .map_err(|_| "Invalid shared key".to_string())?;
-            let cipher = Aes256Gcm::new_from_slice(&key_bytes)
-                .map_err(|_| "Bad key length".to_string())?;
-            let nonce_obj = Nonce::from_slice(&nonce_bytes);
-            let pt = cipher.decrypt(nonce_obj, ct_bytes.as_slice())
-                .map_err(|_| "Decryption failed (ratchet and static key both failed)".to_string())?;
-            let text = String::from_utf8(pt)
-                .map_err(|_| "Decrypted bytes are not valid UTF-8".to_string())?;
-            (text, false)
-        }
+            let pt = static_open(&contact.shared_key_hex, &nonce_bytes, &ct_bytes)
+                .or_else(|| {
+                    (now_ts <= contact.prev_until)
+                        .then(|| static_open(&contact.prev_key_hex, &nonce_bytes, &ct_bytes))
+                        .flatten()
+                })
+                .ok_or_else(|| "Decryption failed (ratchet and static key both failed)".to_string())?;
+            (pt, false)
+        };
+        let text = String::from_utf8(pt)
+            .map_err(|_| "Decrypted bytes are not valid UTF-8".to_string())?;
+        (text, ratchet_ok)
     };
 
     if ratchet_ok {
@@ -697,6 +907,7 @@ pub async fn import_contact(
             avatar:             String::new(),
             last_request_at:    chrono::Utc::now().timestamp(),
             name_at:            0,
+            ..Default::default()
         };
         contacts.push(contact.clone());
         save_contacts(&contacts).map_err(EgoDesktopError::FileSystemError)?;
@@ -711,7 +922,9 @@ pub async fn import_contact(
         from_shared_key: shared_key_hex,
         from_endpoint:   my_endpoint,
         bundle_token,
+        sig:             Default::default(),
     };
+    let request = signed_contact(request, &addr);
     if endpoint.is_empty() {
         deposit_in_relay_inbox(&my_addr, &addr, &request).await;
     } else if let Err(e) = p2p::send_message(&endpoint, &request).await {
@@ -767,7 +980,9 @@ pub async fn approve_contact_request(
         approved:      true,
         shared_key:    shared_key_hex,
         from_endpoint: my_endpoint.clone(),
+        sig:           Default::default(),
     };
+    let response = signed_contact(response, &contact_addr);
 
     if !peer_endpoint.is_empty() {
         let resolved_peer_ep = resolve_endpoint(&contact_addr, &peer_endpoint).await;
@@ -865,6 +1080,10 @@ pub async fn reconfirm_contact(contact_addr: &str) {
         else {
             return;
         };
+        if c.pq {
+            eprintln!("[Messenger] {contact_addr} asked again, but the pair already moved to a post-quantum key; not re-sending it");
+            return;
+        }
         (c.shared_key_hex.clone(), c.ed25519_pubkey.clone())
     };
 
@@ -876,7 +1095,9 @@ pub async fn reconfirm_contact(contact_addr: &str) {
         approved:      true,
         shared_key:    shared_key_hex,
         from_endpoint: p2p::get_public_endpoint().await,
+        sig:           Default::default(),
     };
+    let response = signed_contact(response, contact_addr);
 
     eprintln!("[Messenger] {contact_addr} asked again — re-confirming a contact we already hold");
     deposit_in_relay_inbox(&my_addr, contact_addr, &response).await;
@@ -922,7 +1143,9 @@ pub async fn decline_contact_request(
         approved:      false,
         shared_key:    shared_key_hex,
         from_endpoint: String::new(),
+        sig:           Default::default(),
     };
+    let response = signed_contact(response, &contact_addr);
     if !peer_endpoint.is_empty() {
         if let Err(e) = p2p::send_message(&peer_endpoint, &response).await {
             eprintln!("[P2P] Could not send decline notice: {}", e);
@@ -984,7 +1207,9 @@ pub async fn resend_pending_contact_requests() {
             from_shared_key: contact.shared_key_hex.clone(),
             from_endpoint:   my_endpoint.clone(),
             bundle_token:    contact.bundle_token.clone(),
+            sig:             Default::default(),
         };
+        let request = signed_contact(request, &contact.address);
 
         if contact.endpoint.is_empty() {
             deposit_in_relay_inbox(&my_addr, &contact.address, &request).await;
@@ -1851,5 +2076,197 @@ mod block_and_delete_tests {
         let new = crate::p2p::P2PMessage::ProfileUpdate { from_addr: "egot1x".into(), avatar: String::new(), name: "Ana".into() };
         let text = serde_json::to_string(&new).unwrap();
         assert!(text.contains(r#""name":"Ana""#), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod pq_switch_tests {
+    use super::*;
+
+    const LOWER: &str = "egot1aaa";
+    const UPPER: &str = "egot1zzz";
+
+    fn contact(peer: &str, key: [u8; 32]) -> Contact {
+        Contact { address: peer.into(), shared_key_hex: hex::encode(key), status: "approved".into(), ..Default::default() }
+    }
+
+    fn seal(c: &mut Contact, me: &str, n: u8, text: &str) -> ([u8; 12], Vec<u8>) {
+        let (k, _) = derive_send_key_and_seq(c, me).unwrap();
+        let nonce = [n; 12];
+        let ct = Aes256Gcm::new_from_slice(&k).unwrap().encrypt(Nonce::from_slice(&nonce), text.as_bytes()).unwrap();
+        (nonce, ct)
+    }
+
+    fn open(c: &mut Contact, me: &str, sealed: &([u8; 12], Vec<u8>), now: i64) -> Option<String> {
+        let (n, ct) = sealed;
+        let pt = try_decrypt_ratchet(c, me, n, ct)
+            .or_else(|| open_pending(c, me, n, ct, now))
+            .or_else(|| open_prev(c, me, n, ct, now))?;
+        Some(String::from_utf8(pt).unwrap())
+    }
+
+    #[test]
+    fn a_conversation_survives_the_switch_in_both_directions() {
+        let now = 1_000_000;
+        let old = [9u8; 32];
+        let root = [7u8; 32];
+        let mut at_lower = contact(UPPER, old);
+        let mut at_upper = contact(LOWER, old);
+
+        let m1 = seal(&mut at_lower, LOWER, 1, "before");
+        assert_eq!(open(&mut at_upper, UPPER, &m1, now).as_deref(), Some("before"));
+
+        at_lower.rekey_root = hex::encode(root);
+        switch_root(&mut at_upper, root, true, now);
+        assert!(at_upper.pq);
+        assert_eq!(at_upper.prev_key_hex, hex::encode(old));
+
+        let m2 = seal(&mut at_lower, LOWER, 2, "still on the old key");
+        assert_eq!(open(&mut at_upper, UPPER, &m2, now).as_deref(), Some("still on the old key"));
+
+        let m3 = seal(&mut at_upper, UPPER, 3, "on the new key");
+        assert_eq!(open(&mut at_lower, LOWER, &m3, now).as_deref(), Some("on the new key"));
+        assert!(at_lower.pq);
+        assert_eq!(at_lower.shared_key_hex, hex::encode(root));
+        assert!(at_lower.rekey_root.is_empty());
+
+        let m4 = seal(&mut at_lower, LOWER, 4, "both new");
+        assert_eq!(open(&mut at_upper, UPPER, &m4, now).as_deref(), Some("both new"));
+        let m5 = seal(&mut at_upper, UPPER, 5, "and back");
+        assert_eq!(open(&mut at_lower, LOWER, &m5, now).as_deref(), Some("and back"));
+    }
+
+    #[test]
+    fn the_old_key_stops_working_after_the_grace_period() {
+        let now = 1_000_000;
+        let old = [9u8; 32];
+        let mut at_lower = contact(UPPER, old);
+        let mut at_upper = contact(LOWER, old);
+        switch_root(&mut at_upper, [7u8; 32], true, now);
+
+        let late = seal(&mut at_lower, LOWER, 1, "late");
+        assert_eq!(open(&mut at_upper.clone(), UPPER, &late, now + PQ_GRACE_SECS).as_deref(), Some("late"));
+        assert_eq!(open(&mut at_upper, UPPER, &late, now + PQ_GRACE_SECS + 1), None);
+        assert_eq!(static_open(&hex::encode([7u8; 32]), &late.0, &late.1), None);
+    }
+
+    #[test]
+    fn contacts_saved_before_the_switch_still_load() {
+        let old = r#"[{"address":"egot1a","name":"A","ed25519_pubkey":"","kyber_pubkey":"","shared_key_hex":"00","status":"approved","added_at":0,"endpoint":""}]"#;
+        let v: Vec<Contact> = serde_json::from_str(old).unwrap();
+        assert!(!v[0].pq);
+        assert!(v[0].prev_key_hex.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod contact_sig_tests {
+    use super::*;
+
+    fn addr_of(kp: &ego_core::KeyPair) -> String {
+        let chain = crate::tokenomics::CHAIN_ID as u32;
+        let hrp = if chain == 1 { "egot" } else { "ego" };
+        ego_core::EgoAddress::from_public_key_bytes(kp.ed25519_public_key().as_bytes(), chain, ego_core::AddressType::EOA)
+            .to_bech32(hrp)
+            .unwrap()
+    }
+
+    fn request(from: &str, ed: &str) -> p2p::P2PMessage {
+        p2p::P2PMessage::ContactRequest {
+            from_addr: from.into(),
+            from_name: "Ana".into(),
+            from_ed25519: ed.into(),
+            from_kyber: String::new(),
+            from_shared_key: "11".repeat(32),
+            from_endpoint: "/ip4/1.2.3.4/tcp/1".into(),
+            bundle_token: Some("tok".into()),
+            sig: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_signed_request_is_checked_end_to_end() {
+        let seed = [21u8; 32];
+        let kp = ego_core::KeyPair::from_bytes(&seed).unwrap();
+        let me = addr_of(&kp);
+        let ed = hex::encode(kp.ed25519_public_key().as_bytes());
+        let pin = Some(*blake3::hash(kp.dilithium_public_key().as_bytes()).as_bytes());
+        let msg = sign_contact_with(&seed, request(&me, &ed), "egot1bob");
+
+        assert_eq!(check_contact(&msg, "egot1bob", None), ContactCheck::Signed);
+        assert_eq!(check_contact(&msg, "egot1bob", pin), ContactCheck::Signed);
+        assert!(matches!(check_contact(&msg, "egot1eve", None), ContactCheck::Bad(_)));
+        assert!(matches!(check_contact(&msg, "egot1bob", Some([0u8; 32])), ContactCheck::Bad(_)));
+        assert_eq!(check_contact(&request(&me, &ed), "egot1bob", None), ContactCheck::Unsigned);
+
+        let mut changed = msg.clone();
+        if let p2p::P2PMessage::ContactRequest { from_endpoint, .. } = &mut changed {
+            *from_endpoint = "/ip4/6.6.6.6/tcp/1".into();
+        }
+        assert!(matches!(check_contact(&changed, "egot1bob", None), ContactCheck::Bad(_)));
+
+        let mut no_dil = msg.clone();
+        if let p2p::P2PMessage::ContactRequest { sig, .. } = &mut no_dil {
+            sig.dil_pk.clear();
+            sig.dil_sig.clear();
+        }
+        assert_eq!(check_contact(&no_dil, "egot1bob", None), ContactCheck::Signed);
+        assert!(matches!(check_contact(&no_dil, "egot1bob", pin), ContactCheck::Bad(_)));
+    }
+
+    #[test]
+    fn someone_else_cannot_claim_an_address() {
+        let victim = ego_core::KeyPair::from_bytes(&[22u8; 32]).unwrap();
+        let attacker_seed = [23u8; 32];
+        let attacker = ego_core::KeyPair::from_bytes(&attacker_seed).unwrap();
+        let claimed = addr_of(&victim);
+
+        let with_own_key = sign_contact_with(&attacker_seed, request(&claimed, &hex::encode(attacker.ed25519_public_key().as_bytes())), "egot1bob");
+        assert!(matches!(check_contact(&with_own_key, "egot1bob", None), ContactCheck::Bad(_)));
+
+        let with_victim_key = sign_contact_with(&attacker_seed, request(&claimed, &hex::encode(victim.ed25519_public_key().as_bytes())), "egot1bob");
+        assert!(matches!(check_contact(&with_victim_key, "egot1bob", None), ContactCheck::Bad(_)));
+    }
+
+    #[test]
+    fn a_wallet_whose_address_comes_from_dilithium_still_passes() {
+        let seed = [24u8; 32];
+        let kp = ego_core::KeyPair::from_bytes(&seed).unwrap();
+        let chain = crate::tokenomics::CHAIN_ID as u32;
+        let hrp = if chain == 1 { "egot" } else { "ego" };
+        let legacy = ego_core::EgoAddress::from_dilithium_pk(kp.dilithium_public_key().as_bytes(), chain, ego_core::AddressType::EOA).to_bech32(hrp).unwrap();
+        let msg = sign_contact_with(&seed, request(&legacy, &hex::encode(kp.ed25519_public_key().as_bytes())), "egot1bob");
+        assert_eq!(check_contact(&msg, "egot1bob", None), ContactCheck::Signed);
+    }
+
+    #[test]
+    fn a_signed_answer_is_checked_too() {
+        let seed = [25u8; 32];
+        let kp = ego_core::KeyPair::from_bytes(&seed).unwrap();
+        let me = addr_of(&kp);
+        let answer = p2p::P2PMessage::ContactResponse {
+            from_addr: me,
+            from_name: "Bo".into(),
+            from_ed25519: hex::encode(kp.ed25519_public_key().as_bytes()),
+            from_kyber: String::new(),
+            approved: true,
+            shared_key: "22".repeat(32),
+            from_endpoint: String::new(),
+            sig: Default::default(),
+        };
+        let msg = sign_contact_with(&seed, answer, "egot1ana");
+        assert_eq!(check_contact(&msg, "egot1ana", None), ContactCheck::Signed);
+        let mut flipped = msg.clone();
+        if let p2p::P2PMessage::ContactResponse { approved, .. } = &mut flipped {
+            *approved = false;
+        }
+        assert!(matches!(check_contact(&flipped, "egot1ana", None), ContactCheck::Bad(_)));
+        let text = serde_json::to_string(&msg).unwrap();
+        assert!(text.contains("\"sig\":{"));
+        let old_style = serde_json::to_string(&p2p::P2PMessage::ContactResponse {
+            from_addr: "a".into(), from_name: "b".into(), from_ed25519: String::new(), from_kyber: String::new(),
+            approved: true, shared_key: String::new(), from_endpoint: String::new(), sig: Default::default(),
+        }).unwrap();
+        assert!(!old_style.contains("sig"));
     }
 }

@@ -2899,6 +2899,7 @@ fn write_block_batch(db: &DB, block: &LedgerBlock, txs: &[LedgerTx]) -> bool {
     crate::vault_chain::apply_block(&mut drs_ov, block, &confirmed_txs);
     crate::hold_chain::apply_block(&mut drs_ov, block, &confirmed_txs, staked_total);
     crate::pq_chain::apply_block(&mut drs_ov, block, &confirmed_txs);
+    randao_v2_apply(&mut drs_ov, block);
     let opened_checkpoint = crate::state_cert::apply_block(&mut drs_ov, block, &confirmed_txs, &rota_seed_in(db, block));
     crate::history::push(&mut drs_ov, block.height, &block.hash);
     batch.put_cf(cf_meta, crate::history::undo_key(block.height), drs_ov.undo_record());
@@ -10740,6 +10741,100 @@ fn randao_reveal_in(db: &DB, block: &LedgerBlock) -> Result<Vec<u8>, String> {
         .ok_or_else(|| format!("block #{} randomness reveal does not verify", block.height))
 }
 
+pub fn randao_v2_active(height: u64) -> bool {
+    height >= crate::drs::RANDAO_V2_FROM_HEIGHT
+}
+
+fn rnd_key(addr: &str) -> Vec<u8> {
+    format!("rnd:{addr}").into_bytes()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RandaoV2 {
+    pub reveal: Option<[u8; 32]>,
+    pub commit: [u8; 32],
+}
+
+pub fn randao_v2_secret(seed: &[u8], k: u64) -> [u8; 32] {
+    let mut m = seed.get(..32).unwrap_or(seed).to_vec();
+    m.extend_from_slice(&k.to_le_bytes());
+    blake3::derive_key("ego randao v2 secret", &m)
+}
+
+pub fn randao_v2_commit_of(secret: &[u8; 32]) -> [u8; 32] {
+    blake3::derive_key("ego randao v2 commit", secret)
+}
+
+pub fn encode_randao_v2(v: &RandaoV2) -> String {
+    format!("v2:{}:{}", v.reveal.map(hex::encode).unwrap_or_default(), hex::encode(v.commit))
+}
+
+pub fn parse_randao_v2(s: &str) -> Option<RandaoV2> {
+    let (r, c) = s.strip_prefix("v2:")?.split_once(':')?;
+    let commit: [u8; 32] = hex::decode(c).ok()?.try_into().ok()?;
+    let reveal = if r.is_empty() { None } else { Some(hex::decode(r).ok()?.try_into().ok()?) };
+    Some(RandaoV2 { reveal, commit })
+}
+
+fn rnd_state_of(v: &[u8]) -> Option<(u64, [u8; 32])> {
+    (v.len() == 40).then(|| (read_u64_le(&v[..8]), v[8..40].try_into().unwrap_or([0u8; 32])))
+}
+
+fn rnd_state_bytes(state: (u64, [u8; 32])) -> Vec<u8> {
+    let mut v = state.0.to_le_bytes().to_vec();
+    v.extend_from_slice(&state.1);
+    v
+}
+
+pub fn randao_v2_judge(state: Option<(u64, [u8; 32])>, v: &RandaoV2) -> Result<(Option<[u8; 32]>, (u64, [u8; 32])), &'static str> {
+    match (state, v.reveal) {
+        (Some((k, c)), Some(r)) if randao_v2_commit_of(&r) == c => Ok((Some(r), (k + 1, v.commit))),
+        (Some(_), Some(_)) => Err("randomness does not open its maker's last commitment"),
+        (Some(_), None) => Err("maker left its last commitment unopened"),
+        (None, None) => Ok((None, (0, v.commit))),
+        (None, Some(_)) => Err("randomness is revealed without an earlier commitment"),
+    }
+}
+
+pub fn randao_v2_for_maker(seed: &[u8], state: Option<(u64, [u8; 32])>) -> RandaoV2 {
+    match state {
+        Some((k, _)) => RandaoV2 {
+            reveal: Some(randao_v2_secret(seed, k)),
+            commit: randao_v2_commit_of(&randao_v2_secret(seed, k + 1)),
+        },
+        None => RandaoV2 { reveal: None, commit: randao_v2_commit_of(&randao_v2_secret(seed, 0)) },
+    }
+}
+
+pub fn randao_v2_reveal_for(miner: &str, seed: &[u8]) -> String {
+    let db = get_db().lock().unwrap_or_else(|e| e.into_inner());
+    let state = drs_meta(&db, &rnd_key(miner)).and_then(|b| rnd_state_of(&b));
+    encode_randao_v2(&randao_v2_for_maker(seed, state))
+}
+
+fn block_randomness_in(db: &DB, block: &LedgerBlock) -> Result<Option<Vec<u8>>, String> {
+    if !randao_v2_active(block.height) {
+        return randao_reveal_in(db, block).map(Some);
+    }
+    let v = parse_randao_v2(&block.randao_reveal)
+        .ok_or_else(|| format!("block #{} randomness is not in the v2 form", block.height))?;
+    let state = drs_meta(db, &rnd_key(&block.miner)).and_then(|b| rnd_state_of(&b));
+    randao_v2_judge(state, &v)
+        .map(|(r, _)| r.map(|x| x.to_vec()))
+        .map_err(|e| format!("block #{} {e}", block.height))
+}
+
+pub fn randao_v2_apply(ov: &mut crate::drs::Ov, block: &LedgerBlock) {
+    if !randao_v2_active(block.height) || !drs_active(block.height) {
+        return;
+    }
+    let Some(v) = parse_randao_v2(&block.randao_reveal) else { return };
+    let state = ov.get(&rnd_key(&block.miner)).and_then(|b| rnd_state_of(&b));
+    if let Ok((_, next)) = randao_v2_judge(state, &v) {
+        ov.put(rnd_key(&block.miner), rnd_state_bytes(next));
+    }
+}
+
 fn randao_mix_in(db: &DB) -> Option<(u64, [u8; 32])> {
     let v = drs_meta(db, META_RANDAO_MIX)?;
     if v.len() != 40 {
@@ -10764,7 +10859,7 @@ fn randao_mix_write_in(db: &DB, block: &LedgerBlock) -> Option<Vec<u8>> {
     if !drs_active(block.height) {
         return None;
     }
-    let reveal = randao_reveal_in(db, block).ok()?;
+    let reveal = block_randomness_in(db, block).ok()??;
     let prev = match randao_mix_in(db) {
         Some((h, _)) if h >= block.height => return None,
         Some((_, m)) => m,
@@ -11345,7 +11440,7 @@ fn drs_block_rules_in(
     if block.tx_merkle_root != sorted_tx_root(txs) {
         return Err(format!("block {} tx root does not match its transactions", block.height));
     }
-    randao_reveal_in(db, block)?;
+    block_randomness_in(db, block)?;
     let committee = committee_for_height_in(db, block.height, block.timestamp)
         .ok_or_else(|| format!("no committee known for block #{}", block.height))?;
     let on_first = committee.iter().any(|(a, _)| a == &block.miner);
@@ -13607,7 +13702,7 @@ pub fn holds_waiting_for(key: &str, now: i64) -> Vec<crate::hold_chain::Hold> {
     crate::hold_chain::live(&ov)
         .iter()
         .filter_map(|id| crate::hold_chain::load_hold(&ov, id))
-        .filter(|h| h.keys.iter().any(|k| k == key) && crate::hold_chain::phase(&ov, h, now) == crate::hold_chain::Phase::Signing)
+        .filter(|h| crate::state_cert::has_bls(&h.keys, key) && crate::hold_chain::phase(&ov, h, now) == crate::hold_chain::Phase::Signing)
         .collect()
 }
 
@@ -13767,5 +13862,60 @@ mod safu_fund_tests {
         assert_eq!(d.get("egot1buyer").copied(), Some(-2_000));
         let (before, _) = credit_updates_from(at, &[&plan], at - 1);
         assert_eq!(before.get(SAFU_ADDR), None);
+    }
+}
+
+#[cfg(test)]
+mod randao_v2_tests {
+    use super::*;
+
+    #[test]
+    fn a_maker_opens_each_commitment_in_its_next_block() {
+        let seed = [3u8; 32];
+        let mut state = None;
+        let mut reveals = Vec::new();
+        for _ in 0..5 {
+            let v = randao_v2_for_maker(&seed, state);
+            let wire = encode_randao_v2(&v);
+            assert_eq!(parse_randao_v2(&wire), Some(v));
+            let (reveal, next) = randao_v2_judge(state, &v).unwrap();
+            reveals.push(reveal);
+            state = Some(next);
+        }
+        assert_eq!(reveals[0], None);
+        assert!(reveals[1..].iter().all(Option::is_some));
+        let distinct: std::collections::HashSet<_> = reveals.iter().flatten().collect();
+        assert_eq!(distinct.len(), 4);
+        assert_eq!(state.unwrap().0, 4);
+    }
+
+    #[test]
+    fn nobody_else_can_open_or_skip_a_commitment() {
+        let seed = [3u8; 32];
+        let first = randao_v2_for_maker(&seed, None);
+        let (_, state) = randao_v2_judge(None, &first).unwrap();
+        let other = randao_v2_for_maker(&[4u8; 32], Some(state));
+        assert!(randao_v2_judge(Some(state), &other).is_err());
+        let mut silent = randao_v2_for_maker(&seed, Some(state));
+        silent.reveal = None;
+        assert!(randao_v2_judge(Some(state), &silent).is_err());
+        let early = RandaoV2 { reveal: Some([1u8; 32]), commit: [2u8; 32] };
+        assert!(randao_v2_judge(None, &early).is_err());
+        assert!(randao_v2_judge(Some(state), &randao_v2_for_maker(&seed, Some(state))).is_ok());
+    }
+
+    #[test]
+    fn two_devices_of_one_wallet_make_the_same_randomness() {
+        let seed = [9u8; 32];
+        let state = Some((7, randao_v2_commit_of(&randao_v2_secret(&seed, 7))));
+        assert_eq!(randao_v2_for_maker(&seed, state), randao_v2_for_maker(&seed, state));
+        assert!(parse_randao_v2("ab").is_none());
+        assert!(parse_randao_v2("v2:zz:00").is_none());
+    }
+
+    #[test]
+    fn the_switch_is_off_until_a_release_sets_it() {
+        assert!(!randao_v2_active(u64::MAX - 1));
+        assert!(!crate::drs::RULE_CHANGES.iter().any(|h| *h == crate::drs::RANDAO_V2_READY_FROM_HEIGHT && *h != u64::MAX));
     }
 }

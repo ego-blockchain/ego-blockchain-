@@ -33,6 +33,15 @@ pub fn sign(seed: &[u8], message: &[u8]) -> Result<Vec<u8>, String> {
     Ok(sig.encode().to_vec())
 }
 
+pub fn verify(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    use ml_dsa::signature::Verifier;
+    use ml_dsa::{EncodedSignature, EncodedVerifyingKey, Signature, VerifyingKey};
+    let Ok(pk) = EncodedVerifyingKey::<MlDsa44>::try_from(public_key) else { return false };
+    let Ok(sig) = EncodedSignature::<MlDsa44>::try_from(signature) else { return false };
+    let Some(sig) = Signature::<MlDsa44>::decode(&sig) else { return false };
+    VerifyingKey::<MlDsa44>::decode(&pk).verify(message, &sig).is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

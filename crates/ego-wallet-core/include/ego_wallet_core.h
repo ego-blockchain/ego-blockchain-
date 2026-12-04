@@ -58,6 +58,8 @@ char *ego_wallet_dilithium_sign(const uint8_t *seed, size_t seed_len, const uint
 
 char *ego_ai_answer(const char *question, const char *last_question);
 
+char *ego_wallet_messenger(const char *kind, const uint8_t *seed, size_t seed_len, const char *request);
+
 void ego_wallet_string_free(char *s);
 
 #endif

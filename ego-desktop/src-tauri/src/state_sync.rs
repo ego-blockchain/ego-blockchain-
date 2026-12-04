@@ -185,7 +185,7 @@ fn serves_state() -> bool {
         return true;
     }
     if let (Some(key), Some((open, signers))) = (crate::p2p::my_bls_pubkey(), crate::chain_db::state_cert_open()) {
-        if signers.contains(&key) || open.next.contains(&key) {
+        if crate::state_cert::has_bls(&signers, &key) || crate::state_cert::has_bls(&open.next, &key) {
             return true;
         }
     }

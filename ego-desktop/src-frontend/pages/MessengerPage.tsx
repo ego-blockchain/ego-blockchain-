@@ -51,6 +51,8 @@ interface Contact {
   endpoint: string;
   machine_id?: string;
   avatar?: string;
+  pq?: boolean;
+  unverified?: boolean;
 }
 
 interface Message {
@@ -1148,6 +1150,11 @@ useEffect(() => {
                     </div>
                     </div>
                   </div>
+                  {c.unverified && (
+                    <div className="text-[11px] text-orange-300 mb-2">
+                      Not signed. It comes from an older app, so it can't prove it was sent by this address. Approve only if you expected it.
+                    </div>
+                  )}
                   <div className="flex gap-1.5">
                     <button
                       onClick={() => {
@@ -1294,7 +1301,17 @@ useEffect(() => {
                       </button>
                     </div>
                   )}
-                  <div className="text-xs text-gray-400 font-mono">{truncAddr(selected.address)}</div>
+                  <div className="text-xs text-gray-400 font-mono">
+                    {truncAddr(selected.address)}
+                    {selected.pq && (
+                      <span
+                        className="ml-2 font-sans text-green-400"
+                        title="This conversation's key mixes ML-KEM-768 with X25519, so a future quantum computer cannot read it."
+                      >
+                        Post-quantum
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <button
                   onClick={() => handleBlock(selected.address, !blocked.has(selected.address))}

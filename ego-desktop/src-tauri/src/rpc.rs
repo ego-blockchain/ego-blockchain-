@@ -1662,10 +1662,7 @@ pub async fn start_https_server() {
         None    => { eprintln!("[HTTPS] Failed to load TLS certs"); return; }
     };
 
-    let tls_config = match axum_server::tls_rustls::RustlsConfig::from_pem(
-        cert_pem.into_bytes(),
-        key_pem.into_bytes(),
-    ).await {
+    let tls_config = match crate::https_pq::config_from_pem(&cert_pem, &key_pem) {
         Ok(c)  => c,
         Err(e) => { eprintln!("[HTTPS] TLS config error: {}", e); return; }
     };
@@ -1685,8 +1682,7 @@ pub async fn start_https_server() {
     let addr = SocketAddr::from((bind_ip, port));
     eprintln!("[HTTPS] .eo gateway listening on https://{}", addr);
 
-    axum_server::bind_rustls(addr, tls_config)
-        .serve(app.into_make_service())
+    crate::https_pq::bind_and_serve(addr, tls_config, app)
         .await
         .unwrap_or_else(|e| eprintln!("[HTTPS] Server error: {}", e));
 }
