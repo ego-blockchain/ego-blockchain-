@@ -8,7 +8,7 @@ pub const CERT_DRAW_V2_FROM_HEIGHT: u64 = 32_815;
 pub const CERT_RETRY_BLOCKS: u64 = 300;
 pub const CERT_FALLBACK_BLOCKS: u64 = 2_000;
 pub const CERT_COMMITTEE: usize = 128;
-pub const CERT_PQ_FROM_HEIGHT: u64 = u64::MAX;
+pub const CERT_PQ_FROM_HEIGHT: u64 = 269_121;
 
 pub fn cert_pq_active(height: u64) -> bool {
     height >= CERT_PQ_FROM_HEIGHT
@@ -788,7 +788,8 @@ mod tests {
         let old = r#"{"body":{"index":1,"height":1,"block_hash":"","state_root":"","state_chunks":0,"contract_root":"","contract_chunks":0,"next":[]},"signers":[],"sig":""}"#;
         let parsed: StateCert = serde_json::from_str(old).unwrap();
         assert_eq!(serde_json::to_string(&parsed).unwrap(), old);
-        assert!(!cert_pq_active(u64::MAX - 1));
+        assert!(!cert_pq_active(CERT_PQ_FROM_HEIGHT - 1));
+        assert!(cert_pq_active(CERT_PQ_FROM_HEIGHT));
     }
 
     #[test]
