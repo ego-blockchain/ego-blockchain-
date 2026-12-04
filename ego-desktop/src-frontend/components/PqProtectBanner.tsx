@@ -61,8 +61,8 @@ export default function PqProtectBanner() {
       <div className="font-semibold text-sm">Protect this wallet against quantum computers</div>
       <p className="text-xs text-gray-300 leading-relaxed">
         Your address comes from an Ed25519 key, which a large quantum computer could one day break. One transaction to
-        yourself pins your Dilithium (post-quantum) key on chain, so after that only a Dilithium signature can move your
-        coins. It costs the normal fee of {fee} EGOC and moves nothing else.
+        yourself pins your Dilithium (post-quantum) key on chain now, so that once the network requires it, only a
+        Dilithium signature can move your coins. It costs the normal fee of {fee} EGOC and moves nothing else.
         {status.required_from != null && ` From block ${status.required_from.toLocaleString()}, pinned wallets must always sign with Dilithium.`}
       </p>
       {status.pending ? (

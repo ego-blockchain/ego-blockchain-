@@ -13914,12 +13914,8 @@ mod randao_v2_tests {
     }
 
     #[test]
-    fn the_switch_turns_on_at_its_epoch_boundary() {
-        use crate::drs::{RANDAO_V2_FROM_HEIGHT, RANDAO_V2_READY_FROM_HEIGHT, RULE_CHANGES, SHORT_EPOCH, SHORT_EPOCH_FROM_HEIGHT};
-        assert!(!randao_v2_active(RANDAO_V2_FROM_HEIGHT - 1));
-        assert!(randao_v2_active(RANDAO_V2_FROM_HEIGHT));
-        assert_eq!((RANDAO_V2_FROM_HEIGHT - SHORT_EPOCH_FROM_HEIGHT) % SHORT_EPOCH, 0);
-        assert!(RULE_CHANGES.contains(&RANDAO_V2_READY_FROM_HEIGHT));
-        assert_eq!(RANDAO_V2_FROM_HEIGHT, crate::state_cert::CERT_PQ_FROM_HEIGHT);
+    fn the_switch_is_off_until_a_release_sets_it() {
+        assert!(!randao_v2_active(u64::MAX - 1));
+        assert!(!crate::drs::RULE_CHANGES.iter().any(|h| *h == crate::drs::RANDAO_V2_READY_FROM_HEIGHT && *h != u64::MAX));
     }
 }
