@@ -324,7 +324,11 @@ pub fn start() {
                     eprintln!("[Contracts] the contract executor hit an internal error; trying again shortly");
                     0
                 });
-                if ran < BLOCKS_PER_PASS {
+                let named = std::panic::catch_unwind(crate::eo_names::catch_up).unwrap_or_else(|_| {
+                    eprintln!("[Names] reading .eo names hit an internal error; trying again shortly");
+                    0
+                });
+                if ran < BLOCKS_PER_PASS && named == 0 {
                     std::thread::park_timeout(std::time::Duration::from_secs(3));
                 }
             }
@@ -389,7 +393,7 @@ pub(crate) fn verify_block_txs(block: &crate::ledger::LedgerBlock, txs: Vec<Ledg
     )
 }
 
-fn fetch_verified_from(from: u64) -> Result<BTreeMap<u64, (String, Vec<LedgerTx>)>, String> {
+pub(crate) fn fetch_verified_from(from: u64) -> Result<BTreeMap<u64, (String, Vec<LedgerTx>)>, String> {
     if crate::p2p::offline_mode() {
         return Err("this node is offline".into());
     }

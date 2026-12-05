@@ -4316,6 +4316,15 @@ pub enum P2PMessage {
         cid: String,
         data_b64: String,
     },
+    SiteManifestRequest {
+        owner: String,
+        name: String,
+        requester_addr: String,
+        requester_endpoint: String,
+    },
+    SiteManifestData {
+        manifest: crate::site_mirror::SiteManifest,
+    },
     FileRequest {
         cid: String,
         requester_addr: String,
@@ -10003,6 +10012,8 @@ async fn handle_event(
                                 check_block_completes_manifests(&block_cid, app2.as_ref()).await;
                             });
                         }
+                    } else if key_str.starts_with(crate::eo_web::SEED_KEY_PREFIX) {
+                        crate::eo_web::on_seed_record(&key_str, &rec.record.value);
                     } else if key_str.starts_with("ego-relay:") {
                         let relay_ma = String::from_utf8_lossy(&rec.record.value).to_string();
                         if !relay_ma.is_empty() && relay_ma.contains("/p2p/") {
@@ -11316,7 +11327,8 @@ P2PMessage::FileRequest { cid, requester_addr, requester_endpoint } => {
             let found = tokio::task::spawn_blocking(move || {
                 let me = crate::ledger::Ledger::load().address;
                 let data = if owner == me { crate::site_mirror::own_file(&me, &c) } else { None }
-                    .or_else(|| crate::site_mirror::held_file(&c));
+                    .or_else(|| crate::site_mirror::held_file(&c))
+                    .or_else(|| crate::eo_web::cached_file(&c));
                 (me, data)
             }).await;
             if let Ok((me, Some(data))) = found {
@@ -11331,11 +11343,35 @@ P2PMessage::FileRequest { cid, requester_addr, requester_endpoint } => {
         P2PMessage::SiteFileData { cid, data_b64 } => {
             use base64::Engine as _;
             if let Ok(data) = base64::engine::general_purpose::STANDARD.decode(&data_b64) {
-                let stored = tokio::task::spawn_blocking(move || crate::site_mirror::store_file(&cid, &data)).await.unwrap_or(false);
+                let stored = tokio::task::spawn_blocking(move || {
+                    crate::eo_web::store_file(&cid, &data);
+                    crate::site_mirror::store_file(&cid, &data)
+                }).await.unwrap_or(false);
                 if stored {
                     crate::public_sites::wake_now();
                 }
             }
+        }
+
+        P2PMessage::SiteManifestRequest { owner, name, requester_addr, requester_endpoint } => {
+            if requester_addr.is_empty() || !crate::site_mirror::may_answer(&requester_addr, Utc::now().timestamp()) {
+                return;
+            }
+            let found = tokio::task::spawn_blocking(move || {
+                let me = crate::ledger::Ledger::load().address;
+                let m = crate::eo_web::manifest_to_share(&me, &owner, &name);
+                (me, m)
+            }).await;
+            if let Ok((me, Some(manifest))) = found {
+                let msg = P2PMessage::SiteManifestData { manifest };
+                if requester_endpoint.is_empty() || send_message_any(&[requester_endpoint], &msg).await.is_err() {
+                    crate::commands::messenger::deposit_in_relay_inbox(&me, &requester_addr, &msg).await;
+                }
+            }
+        }
+
+        P2PMessage::SiteManifestData { manifest } => {
+            tokio::task::spawn_blocking(move || crate::eo_web::accept_manifest(manifest)).await.ok();
         }
 
 P2PMessage::FileData { cid, enc_data_b64, file_name, key_nonce_hex } => {
@@ -13810,13 +13846,13 @@ fn remember_dht_endpoint(address: &str, endpoint: &str) {
     }
 }
 
-fn dht_endpoint(address: &str) -> Option<String> {
+pub(crate) fn dht_endpoint(address: &str) -> Option<String> {
     let now = Utc::now().timestamp();
     let map = DHT_ENDPOINTS.get()?.lock().unwrap_or_else(|e| e.into_inner());
     map.get(address).filter(|(_, t)| now - *t < 3_600).map(|(e, _)| e.clone())
 }
 
-fn lookup_dht_endpoint(address: &str) {
+pub(crate) fn lookup_dht_endpoint(address: &str) {
     if let Some(tx) = DHT_CMD_TX.get() {
         let _ = tx.try_send(DhtCommand::GetPeers { key: format!("ego-peer:{address}") });
     }
@@ -13939,7 +13975,10 @@ async fn history_run() {
     let me2 = me.clone();
     let waiting = history_waiting_chunks(now);
     let Ok(plan) = tokio::task::spawn_blocking(move || {
-        let contracts = crate::chain_db::contract_exec_height();
+        let contracts = match (crate::chain_db::contract_exec_height(), crate::eo_names::cursor_if_active()) {
+            (Some(c), Some(n)) => Some(c.min(n)),
+            (c, n) => c.or(n),
+        };
         crate::chain_db::history_plan(&me2, archive, contracts, &waiting)
     })
     .await

@@ -67,6 +67,9 @@ mod poc;
 mod proof;
 mod public_sites;
 mod site_mirror;
+mod eo_names;
+mod eo_web;
+mod phone_eo;
 mod python_host;
 mod rpc;
 mod sandbox;
@@ -994,6 +997,7 @@ fn start_node_services() {
 
     tauri::async_runtime::spawn(crate::gateway::supervise());
     tauri::async_runtime::spawn(crate::public_sites::run());
+    tauri::async_runtime::spawn(crate::eo_web::start());
     tauri::async_runtime::spawn(crate::account_record::run());
     tauri::async_runtime::spawn(crate::phone_mail::run_catch_up());
     tauri::async_runtime::spawn(crate::commands::storage::renew_loop());
@@ -1725,6 +1729,13 @@ fn main() {
             commands::hosting::get_hosting_access,
             commands::hosting::setup_eo_certificates,
             commands::hosting::open_in_browser,
+            commands::eo_name::eo_name_info,
+            commands::eo_name::my_eo_names,
+            commands::eo_name::eo_site_url,
+            commands::eo_name::eo_sharing,
+            commands::eo_name::set_eo_sharing,
+            commands::eo_name::register_eo_name,
+            commands::eo_name::give_eo_name,
             commands::hosting::approve_python_site,
             commands::hosting::revoke_python_trust,
             commands::auth::export_wallet_backup,

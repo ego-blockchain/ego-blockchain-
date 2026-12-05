@@ -4163,6 +4163,7 @@ pub fn export_state_snapshot() -> StateSnapshot {
         match db.cf_handle(cf_name) {
             Some(cf) => db.iterator_cf(cf, rocksdb::IteratorMode::Start)
                 .filter_map(|r| r.ok())
+                .filter(|(k, _)| cf_name != CF_META || !crate::eo_names::is_names_key(k))
                 .map(|(k, v)| (hex::encode(&k), hex::encode(&v)))
                 .collect(),
             None => vec![],
@@ -4212,7 +4213,7 @@ pub fn import_state_snapshot(snap: &StateSnapshot) -> Result<(), String> {
         if let Some(cf) = db.cf_handle(CF_META) {
             for (k, v) in &snap.meta {
                 let kb = hex::decode(k).map_err(|e| format!("bad meta key: {e}"))?;
-                if kb == crate::contract_exec::WATERMARK_KEY {
+                if kb == crate::contract_exec::WATERMARK_KEY || crate::eo_names::is_names_key(&kb) {
                     continue;
                 }
                 let vb = hex::decode(v).map_err(|e| format!("bad meta val: {e}"))?;
@@ -9055,6 +9056,43 @@ pub fn set_meta_u64(key: &[u8], val: u64) {
     if let Some(cf) = db.cf_handle(CF_META) {
         let _ = db.put_cf(cf, key, &val.to_le_bytes());
     }
+}
+
+pub fn meta_get(key: &[u8]) -> Option<Vec<u8>> {
+    let db = get_db().lock().unwrap_or_else(|e| e.into_inner());
+    let cf = db.cf_handle(CF_META)?;
+    db.get_cf(cf, key).ok().flatten()
+}
+
+pub fn meta_scan(prefix: &[u8], limit: usize) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let db = get_db().lock().unwrap_or_else(|e| e.into_inner());
+    let Some(cf) = db.cf_handle(CF_META) else { return vec![] };
+    let mut out = Vec::new();
+    for item in db.iterator_cf(cf, rocksdb::IteratorMode::From(prefix, rocksdb::Direction::Forward)) {
+        let Ok((k, v)) = item else { break };
+        if !k.starts_with(prefix) || out.len() >= limit {
+            break;
+        }
+        out.push((k.to_vec(), v.to_vec()));
+    }
+    out
+}
+
+pub fn commit_names(height: u64, writes: &crate::eo_names::Writes) -> Result<(), String> {
+    let db = get_db().lock().unwrap_or_else(|e| e.into_inner());
+    let cf = db.cf_handle(CF_META).ok_or("meta column is missing")?;
+    let mut batch = WriteBatch::default();
+    for (k, v) in writes {
+        if !crate::eo_names::is_names_key(k) {
+            continue;
+        }
+        match v {
+            Some(v) => batch.put_cf(cf, k, v),
+            None => batch.delete_cf(cf, k),
+        }
+    }
+    batch.put_cf(cf, crate::eo_names::CURSOR_KEY, u64_le(height));
+    db.write(batch).map_err(|e| e.to_string())
 }
 
 const META_KNOWN_VALIDATORS: &[u8] = b"known_validators_v1";

@@ -27,6 +27,7 @@ pub mod dao_chat;
 pub mod gateway;
 pub mod governance;
 pub mod hosting;
+pub mod eo_name;
 pub mod compute;
 pub mod storage_deals;
 pub mod cluster;

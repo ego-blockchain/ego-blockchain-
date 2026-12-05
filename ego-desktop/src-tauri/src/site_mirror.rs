@@ -192,7 +192,7 @@ pub fn serving_map() -> HashMap<String, String> {
         if !kept_for(&owner, &me, now) {
             continue;
         }
-        for m in manifests_of(&owner).into_iter().filter(complete) {
+        for m in manifests_of(&owner).into_iter().filter(complete).filter(|m| !is_eo_domain(&m.domain)) {
             out.insert(m.domain.clone(), format!("mirror:{}:{}", m.owner, m.name));
         }
     }
@@ -273,6 +273,10 @@ pub fn own_file(owner: &str, cid: &str) -> Option<Vec<u8>> {
     None
 }
 
+pub fn held_path(cid: &str) -> Option<PathBuf> {
+    owners().into_iter().filter_map(|owner| file_path(&owner, cid)).find(|p| p.exists())
+}
+
 pub fn held_file(cid: &str) -> Option<Vec<u8>> {
     for owner in owners() {
         let Some(path) = file_path(&owner, cid) else { continue };
@@ -283,11 +287,31 @@ pub fn held_file(cid: &str) -> Option<Vec<u8>> {
     None
 }
 
+pub fn is_eo_domain(domain: &str) -> bool {
+    domain.ends_with(".eo")
+}
+
+pub fn eo_domain(name: &str) -> String {
+    format!("{name}.eo")
+}
+
+pub fn held_manifest(owner: &str, name: &str) -> Option<SiteManifest> {
+    load(owner, name).filter(complete)
+}
+
+pub fn own_manifest(owner: &str, name: &str) -> Option<SiteManifest> {
+    own_manifests(owner).into_iter().find(|m| m.name == name)
+}
+
 pub fn own_manifests(owner: &str) -> Vec<SiteManifest> {
     let mut out = Vec::new();
     for raw in crate::chain_db::list_hosted_sites_raw(owner) {
-        let Some(domain) = raw["custom_domain"].as_str().filter(|d| crate::commands::hosting::valid_hosting_domain(d)) else { continue };
         let site_name = raw["name"].as_str().unwrap_or("");
+        let domain = match raw["custom_domain"].as_str().filter(|d| crate::commands::hosting::valid_hosting_domain(d)) {
+            Some(d) => d.to_string(),
+            None if crate::eo_names::valid_name(site_name) => eo_domain(site_name),
+            None => continue,
+        };
         if site_name.is_empty() || crate::python_host::is_python_site(&crate::commands::hosting::site_dir(owner, site_name)) {
             continue;
         }
@@ -307,7 +331,7 @@ pub fn own_manifests(owner: &str) -> Vec<SiteManifest> {
         let mut m = SiteManifest {
             owner: owner.to_string(),
             name: raw["name"].as_str().unwrap_or("").to_string(),
-            domain: domain.to_string(),
+            domain,
             files,
             updated_at: raw["updated_at"].as_i64().unwrap_or(0),
             pubkey: String::new(),

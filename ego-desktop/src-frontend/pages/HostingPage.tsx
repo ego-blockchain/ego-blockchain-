@@ -56,6 +56,24 @@ interface ActiveHostingPlan {
   tx_hash: string;
 }
 
+interface EoNameInfo {
+  name: string;
+  valid: boolean;
+  switched_on: boolean;
+  synced: boolean;
+  owner: string | null;
+  expires_at: number | null;
+  mine: boolean;
+  available: boolean;
+  in_grace: boolean;
+  pending: boolean;
+  price_per_year_uegoc: number;
+  max_years: number;
+  url: string;
+}
+
+const EO_NAME = /^[a-z0-9](?:[a-z0-9-]{1,61})[a-z0-9]$/;
+
 interface HostingAccess {
   has_access: boolean;
   in_trial: boolean;
@@ -269,6 +287,162 @@ function NsCard({ domain }: { domain: string }) {
   );
 }
 
+function EoNameCard({ name }: { name: string }) {
+  const [info, setInfo] = useState<EoNameInfo | null>(null);
+  const [years, setYears] = useState(1);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+
+  const refresh = () => {
+    invoke<EoNameInfo>('eo_name_info', { name }).then(setInfo).catch(e => setErr(String(e)));
+  };
+
+  useEffect(() => {
+    refresh();
+    const t = setInterval(refresh, 15_000);
+    return () => clearInterval(t);
+  }, [name]);
+
+  if (!info) return null;
+  const price = (info.price_per_year_uegoc * years) / 1_000_000;
+  const until = info.expires_at ? new Date(info.expires_at * 1000).toLocaleDateString() : '';
+
+  async function register() {
+    setBusy(true);
+    setErr('');
+    try {
+      await invoke<string>('register_eo_name', { name, years });
+      refresh();
+    } catch (e: any) {
+      setErr(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const open = () => invoke('open_in_browser', { url: info.url }).catch(e => setErr(String(e)));
+
+  return (
+    <div className="bg-gray-900/60 border border-gray-700 rounded-xl p-4 space-y-3 text-xs">
+      <div className="flex items-center justify-between">
+        <div className="font-semibold text-sm font-mono">{name}.eo</div>
+        <button onClick={open} className="px-2.5 py-1.5 bg-gray-700 hover:bg-gray-600 rounded-lg">Open</button>
+      </div>
+      {!info.valid ? (
+        <div className="text-gray-400">This site name can't be a .eo name. Use 3 to 63 lowercase letters, digits or hyphens.</div>
+      ) : !info.switched_on ? (
+        <div className="text-gray-400">
+          .eo names switch on with a coming release. Until then this site opens on this computer only.
+        </div>
+      ) : info.pending ? (
+        <div className="text-yellow-300">Waiting for a block to confirm {name}.eo…</div>
+      ) : info.mine && !info.in_grace ? (
+        <div className="text-green-300">
+          {name}.eo is yours until {until}. Anyone with Ego Desktop can open it, also while this computer is off if you have a hosting plan.
+        </div>
+      ) : info.available || info.mine ? (
+        <div className="text-gray-300">
+          {info.in_grace
+            ? `${name}.eo expired on ${until}. Renew it before someone else can take it.`
+            : `${name}.eo is free. Register it on the Ego chain so anyone with Ego Desktop can open this site.`}
+        </div>
+      ) : (
+        <div className="text-red-300">
+          {name}.eo belongs to {info.owner?.slice(0, 14)}… until {until}. Publish under another name.
+        </div>
+      )}
+      {info.switched_on && info.valid && !info.pending && (info.available || info.mine) && (
+        <div className="flex items-center gap-2">
+          <select
+            value={years}
+            onChange={e => setYears(Number(e.target.value))}
+            className="bg-gray-800 border border-gray-600 rounded-lg px-2 py-1.5"
+          >
+            {[1, 2, 3, 5, 10].filter(y => y <= info.max_years).map(y => (
+              <option key={y} value={y}>{y} year{y > 1 ? 's' : ''}</option>
+            ))}
+          </select>
+          <button
+            onClick={register}
+            disabled={busy || !info.synced}
+            className="flex-1 py-1.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 rounded-lg font-semibold"
+          >
+            {busy ? 'Sending…' : `${info.mine ? 'Renew' : 'Register'} for ${price.toFixed(2)} EGOC`}
+          </button>
+        </div>
+      )}
+      {info.switched_on && !info.synced && <div className="text-gray-500">Still reading .eo names from the chain…</div>}
+      {err && <div className="text-red-400">{err}</div>}
+    </div>
+  );
+}
+
+function VisitCard() {
+  const [input, setInput] = useState('');
+  const [share, setShare] = useState(true);
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    invoke<boolean>('eo_sharing').then(setShare).catch(() => {});
+  }, []);
+
+  const name = input.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/\.eo$/, '');
+  const ok = EO_NAME.test(name);
+
+  async function visit() {
+    if (!ok) return;
+    setErr('');
+    try {
+      const url = await invoke<string>('eo_site_url', { name });
+      await invoke('open_in_browser', { url });
+    } catch (e: any) {
+      setErr(String(e));
+    }
+  }
+
+  async function toggleShare(on: boolean) {
+    setShare(on);
+    try {
+      await invoke('set_eo_sharing', { on });
+    } catch (e: any) {
+      setErr(String(e));
+      setShare(!on);
+    }
+  }
+
+  return (
+    <div className="bg-gray-800 rounded-2xl border border-gray-700 p-5 space-y-3">
+      <div>
+        <div className="font-semibold text-sm">Open an Ego site</div>
+        <div className="text-xs text-gray-400 mt-0.5">
+          .eo sites come straight from the computers that keep them. No server, no domain registrar.
+        </div>
+      </div>
+      <div className="flex gap-2">
+        <input
+          value={input}
+          onChange={e => setInput(e.target.value.replace(/\s/g, ''))}
+          onKeyDown={e => { if (e.key === 'Enter') visit(); }}
+          placeholder="myshop.eo"
+          className="flex-1 bg-gray-900 border border-gray-600 focus:border-blue-500 rounded-xl px-4 py-2.5 text-sm outline-none font-mono"
+        />
+        <button
+          onClick={visit}
+          disabled={!ok}
+          className="px-4 py-2.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 rounded-xl text-sm font-semibold"
+        >
+          Open
+        </button>
+      </div>
+      <label className="flex items-start gap-2 text-xs text-gray-400 cursor-pointer">
+        <input type="checkbox" checked={share} onChange={e => toggleShare(e.target.checked)} className="mt-0.5" />
+        <span>Help serve the sites I open. Other computers can fetch them from this one, and the network can see that this computer has them.</span>
+      </label>
+      {err && <div className="text-xs text-red-400">{err}</div>}
+    </div>
+  );
+}
+
 function RemoveModal({ site, onConfirm, onCancel }: {
   site: HostedSite;
   onConfirm: () => void;
@@ -408,8 +582,10 @@ const HostingPage: React.FC = () => {
 
   const domain = domainInput.trim().toLowerCase()
     .replace(/^https?:\/\//, '').replace(/\/$/, '');
-  const isValidDomain = domain.length >= 3 && domain.includes('.');
-  const slug = isValidDomain ? slugFromDomain(domain) : '';
+  const isEo = domain.endsWith('.eo');
+  const eoName = isEo ? domain.slice(0, -3) : '';
+  const isValidDomain = isEo ? EO_NAME.test(eoName) : domain.length >= 3 && domain.includes('.');
+  const slug = isEo ? eoName : isValidDomain ? slugFromDomain(domain) : '';
   const accessOk  = !access || access.has_access;
   const canDeploy = !deploying && isValidDomain && selectedFolder !== null && accessOk;
 
@@ -449,7 +625,7 @@ const HostingPage: React.FC = () => {
 
       setDeployProgress('Publishing to network…');
       await invoke<HostedSite>('finalize_deploy', { name: slug, files: finalized });
-      await invoke('set_custom_domain', { name: slug, domain });
+      if (!isEo) await invoke('set_custom_domain', { name: slug, domain });
 
       setJustDeployed({ domain, name: slug });
       setDomainInput('');
@@ -527,7 +703,7 @@ const HostingPage: React.FC = () => {
       <div>
         <h2 className="text-xl font-bold">Web Hosting</h2>
         <p className="text-sm text-gray-400 mt-1">
-          Deploy any website to the Ego network. Bring your own domain — files are AES-256 encrypted before leaving your device. No node on the network can read your content.
+          Publish a website on the Ego network. Use a free .eo name that anyone with Ego Desktop can open, or bring your own domain.
         </p>
       </div>
 
@@ -687,9 +863,13 @@ const HostingPage: React.FC = () => {
             <div className="font-semibold text-green-300">Published to the Ego network</div>
             <button onClick={() => setJustDeployed(null)} className="text-gray-500 hover:text-white text-xl leading-none">×</button>
           </div>
-          <NsCard domain={justDeployed.domain} />
+          {justDeployed.domain.endsWith('.eo')
+            ? <EoNameCard name={justDeployed.name} />
+            : <NsCard domain={justDeployed.domain} />}
         </div>
       )}
+
+      <VisitCard />
 
       <div className="bg-gray-800 rounded-2xl border border-gray-700 p-5 space-y-4">
 
@@ -698,13 +878,15 @@ const HostingPage: React.FC = () => {
           <input
             value={domainInput}
             onChange={e => setDomainInput(e.target.value.replace(/\s/g, ''))}
-            placeholder="mysite.com"
+            placeholder="myshop.eo or mysite.com"
             disabled={deploying}
             className="w-full bg-gray-900 border border-gray-600 focus:border-blue-500 rounded-xl px-4 py-3 text-sm outline-none font-mono transition-colors disabled:opacity-50"
           />
           {isValidDomain && (
             <div className="mt-1.5 text-xs text-gray-500">
-              After publishing, you point the domain's nameservers to Ego and this computer serves the site.
+              {isEo
+                ? 'After publishing, register the name on the Ego chain. Then anyone with Ego Desktop can open it.'
+                : "After publishing, you point the domain's nameservers to Ego and this computer serves the site."}
             </div>
           )}
         </div>
@@ -759,7 +941,7 @@ const HostingPage: React.FC = () => {
             : !accessOk
               ? 'Subscribe to a plan to deploy'
               : !isValidDomain
-                ? 'Enter your domain to continue'
+                ? 'Enter a .eo name or your domain to continue'
                 : selectedFolder === null
                   ? 'Select your website folder'
                   : `Publish ${domain}`}
@@ -778,7 +960,7 @@ const HostingPage: React.FC = () => {
           ) : (
             <div className="divide-y divide-gray-700/50">
               {sites.map(site => {
-                const displayDomain = site.custom_domain ?? site.name;
+                const displayDomain = site.custom_domain ?? `${site.name}.eo`;
                 const publicUrl = site.custom_domain ? `https://${site.custom_domain}` : site.local_url;
 
                 return (
@@ -841,6 +1023,7 @@ const HostingPage: React.FC = () => {
                     {expandedSite === site.name && (
                       <div className="px-5 pb-4 space-y-3">
                         {site.custom_domain && <NsCard domain={site.custom_domain} />}
+                        <EoNameCard name={site.name} />
                         <div className="bg-gray-900 rounded-xl overflow-hidden">
                           <div className="max-h-36 overflow-y-auto divide-y divide-gray-700/30">
                             {site.files.map(f => (

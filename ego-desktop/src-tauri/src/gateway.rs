@@ -419,6 +419,7 @@ fn cost(method: &str) -> f64 {
         "shielded.lookup" => 2.0,
         "shielded.leaves" => 4.0,
         "storage.putManifest" | "storage.delete" | "storage.planStatus" => 4.0,
+        "eo.site" => 4.0,
         "storage.commitment" => 20.0,
         "account.put" => 4.0,
         "mail.get" => 2.0,
@@ -808,6 +809,9 @@ pub(crate) async fn answer(ip: IpAddr, body: Value) -> Result<Value, Value> {
             .await
             .unwrap_or_else(|| Err((-32601, NOT_HERE.to_string()))),
         m if crate::phone_mail::METHODS.contains(&m) => crate::phone_mail::dispatch(m, &params)
+            .await
+            .unwrap_or_else(|| Err((-32601, NOT_HERE.to_string()))),
+        m if crate::phone_eo::METHODS.contains(&m) => crate::phone_eo::dispatch(m, &params)
             .await
             .unwrap_or_else(|| Err((-32601, NOT_HERE.to_string()))),
         "ai.ask" => ai_ask(&params).await,
