@@ -14,6 +14,7 @@ pub const MAX_YEARS: u32 = 10;
 pub const MEMO_PREFIX: &str = "eoname:";
 pub const CURSOR_KEY: &[u8] = b"eon_height";
 pub const KEY_PREFIX: &[u8] = b"eon:";
+pub const GAP_KEY: &[u8] = b"eon:gap";
 const BLOCKS_PER_PASS: u64 = 2_000;
 const FETCH_GIVE_UP: u64 = 200;
 
@@ -78,7 +79,7 @@ pub fn give_memo(name: &str, to: &str) -> String {
 }
 
 pub fn is_name_tx(tx: &LedgerTx) -> bool {
-    tx.tx_type == "transfer" && tx.memo.as_deref().is_some_and(|m| m.starts_with(MEMO_PREFIX))
+    matches!(tx.tx_type.as_str(), "" | "transfer") && tx.memo.as_deref().is_some_and(|m| m.starts_with(MEMO_PREFIX))
 }
 
 pub fn parse(tx: &LedgerTx) -> Option<Action> {
@@ -215,6 +216,40 @@ pub fn names_of(owner: &str) -> Vec<NameRecord> {
         .collect()
 }
 
+pub fn complete() -> bool {
+    crate::chain_db::meta_get(GAP_KEY).is_none()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerAnswer {
+    pub name: String,
+    pub answerer: String,
+    pub record: Option<NameRecord>,
+    pub cursor: u64,
+    pub pubkey: String,
+    pub signature: String,
+}
+
+pub fn answer_bytes(a: &PeerAnswer) -> Vec<u8> {
+    let rec = a.record.as_ref().map(|r| serde_json::to_string(r).unwrap_or_default()).unwrap_or_default();
+    format!("ego/eo-name-answer/v1
+{}
+{}
+{}
+{}", a.name, a.answerer, a.cursor, rec).into_bytes()
+}
+
+pub fn answer_signed(a: &PeerAnswer) -> bool {
+    a.record.as_ref().map_or(true, |r| r.name == a.name) && crate::sharding::signed_by(&a.answerer, &a.pubkey, &a.signature, &answer_bytes(a))
+}
+
+pub fn agree(answers: &[PeerAnswer]) -> Option<Option<NameRecord>> {
+    let mut seen = std::collections::HashSet::new();
+    let records: Vec<&Option<NameRecord>> = answers.iter().filter(|a| seen.insert(a.answerer.as_str())).map(|a| &a.record).collect();
+    let first = *records.first()?;
+    (records.len() >= 2 && records.iter().all(|r| *r == first)).then(|| first.clone())
+}
+
 pub fn cursor() -> u64 {
     let floor = NAMES_FROM_HEIGHT.saturating_sub(1);
     crate::chain_db::get_meta_u64(CURSOR_KEY).unwrap_or(floor).max(floor)
@@ -285,7 +320,9 @@ fn backfill(from: u64) -> bool {
                 return false;
             }
             FETCH_FAILS.store(0, Ordering::Relaxed);
-            if crate::chain_db::commit_names(from, &Writes::new()).is_ok() {
+            let mut gap = Writes::new();
+            gap.insert(GAP_KEY.to_vec(), Some(from.to_le_bytes().to_vec()));
+            if crate::chain_db::commit_names(from, &gap).is_ok() {
                 eprintln!("[Names] gave up on block #{from} ({why}); .eo names registered in it are not known here");
             }
             true
@@ -301,7 +338,18 @@ fn step() -> Step {
         return Step::Idle;
     }
     let h = done + 1;
-    let Some(block) = crate::chain_db::get_block_by_height(h) else { return Step::Idle };
+    let Some(block) = crate::chain_db::get_block_by_height(h) else {
+        let floor = crate::chain_db::pruned_below();
+        if h < floor {
+            let mut gap = Writes::new();
+            gap.insert(GAP_KEY.to_vec(), Some(h.to_le_bytes().to_vec()));
+            if crate::chain_db::commit_names(floor - 1, &gap).is_ok() {
+                eprintln!("[Names] this node's history starts at block #{floor}, after .eo names began; it checks names with other computers");
+                return Step::Advanced;
+            }
+        }
+        return Step::Idle;
+    };
     let mut txs = crate::chain_db::get_txs_for_block(h);
     if (txs.len() as u32) < block.tx_count {
         if h >= crate::chain_db::pruned_below() {
@@ -396,6 +444,10 @@ mod tests {
         let mut contract = tx(&a, 1, &register_memo("shop", 1), 0);
         contract.tx_type = "call".into();
         assert!(!is_name_tx(&contract));
+        let mut untyped = tx(&a, 1, &register_memo("shop", 1), 0);
+        untyped.tx_type = String::new();
+        assert!(is_name_tx(&untyped), "plain transfers are stored with an empty type");
+        assert_eq!(LedgerTx::default().tx_type, "", "the wallet builds transfers with an empty type");
     }
 
     #[test]
@@ -452,6 +504,39 @@ mod tests {
         assert!(!has_index(&s, &a, "shop") && has_index(&s, &b, "shop"));
         run(&mut s, 13, T0 + YEAR_SECS + 1, &[tx(&b, 1, &give_memo("shop", &c), 0)]);
         assert_eq!(rec(&s, "shop").unwrap().owner, b, "an expired name cannot be given away");
+    }
+
+    fn answer(seed: u8, record: Option<NameRecord>) -> PeerAnswer {
+        let kp = ego_core::KeyPair::from_bytes(&[seed; 32]).unwrap();
+        let pk: [u8; 32] = kp.ed25519_public_key().as_bytes()[..32].try_into().unwrap();
+        let mut a = PeerAnswer {
+            name: "shop".into(),
+            answerer: crate::market_chain::address_of(&pk),
+            record,
+            cursor: 500,
+            pubkey: hex::encode(pk),
+            signature: String::new(),
+        };
+        a.signature = hex::encode(kp.sign_ed25519(&answer_bytes(&a)).as_bytes());
+        a
+    }
+
+    #[test]
+    fn a_node_without_full_history_needs_two_agreeing_signed_answers() {
+        let rec = |owner: &str| Some(NameRecord { name: "shop".into(), owner: owner.into(), expires_at: T0, since_height: 10, tx_hash: "0x1".into() });
+        let (x, y, z) = (answer(1, rec("egot1x")), answer(2, rec("egot1x")), answer(3, rec("egot1y")));
+        assert!(answer_signed(&x) && answer_signed(&y));
+        assert_eq!(agree(&[x.clone()]), None, "one computer is not enough");
+        assert_eq!(agree(&[x.clone(), x.clone()]), None, "the same computer twice is still one");
+        assert_eq!(agree(&[x.clone(), y.clone()]), Some(rec("egot1x")));
+        assert_eq!(agree(&[x.clone(), y.clone(), z]), None, "any disagreement means not confirmed");
+        assert_eq!(agree(&[answer(4, None), answer(5, None)]), Some(None), "agreeing that nobody owns it counts too");
+        let mut forged = x.clone();
+        forged.record = rec("egot1thief");
+        assert!(!answer_signed(&forged));
+        let mut wrong_name = answer(6, rec("egot1x"));
+        wrong_name.name = "other".into();
+        assert!(!answer_signed(&wrong_name));
     }
 
     #[test]

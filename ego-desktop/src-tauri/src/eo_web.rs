@@ -7,7 +7,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 
-use crate::eo_names::valid_name;
+use crate::eo_names::{valid_name, NameRecord, PeerAnswer};
 use crate::site_mirror::SiteManifest;
 
 pub const DEFAULT_PORT: u16 = 47401;
@@ -25,6 +25,9 @@ const SEED_EVERY_SECS: i64 = 1_800;
 const SEED_FRESH_SECS: i64 = 3_600;
 const UPKEEP_EVERY: Duration = Duration::from_secs(600);
 const FETCHES_AT_ONCE: usize = 16;
+const NAME_ASK_PEERS: usize = 8;
+const NAME_WAIT: Duration = Duration::from_secs(5);
+const AGREED_FRESH_SECS: i64 = 600;
 
 static PORT: OnceLock<u16> = OnceLock::new();
 
@@ -133,6 +136,115 @@ fn seeded() -> &'static Mutex<HashMap<String, i64>> {
     M.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn name_asks() -> &'static Mutex<HashMap<String, (i64, HashSet<String>, Vec<PeerAnswer>)>> {
+    static M: OnceLock<Mutex<HashMap<String, (i64, HashSet<String>, Vec<PeerAnswer>)>>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn agreed() -> &'static Mutex<HashMap<String, (Option<NameRecord>, i64)>> {
+    static M: OnceLock<Mutex<HashMap<String, (Option<NameRecord>, i64)>>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn name_answer(name: &str) -> Option<PeerAnswer> {
+    let next = crate::chain_db::latest_block_info().0.saturating_add(1);
+    if !valid_name(name) || !crate::eo_names::active_at(next) || !crate::eo_names::complete() || !crate::eo_names::synced() {
+        return None;
+    }
+    let mut a = PeerAnswer {
+        name: name.to_string(),
+        answerer: crate::ledger::Ledger::load().address,
+        record: crate::eo_names::record(name),
+        cursor: crate::eo_names::cursor(),
+        pubkey: String::new(),
+        signature: String::new(),
+    };
+    if a.answerer.is_empty() {
+        return None;
+    }
+    let (pubkey, signature) = crate::sharding::sign_as_node(&crate::eo_names::answer_bytes(&a))?;
+    a.pubkey = pubkey;
+    a.signature = signature;
+    Some(a)
+}
+
+pub fn on_name_answer(a: PeerAnswer) {
+    let now = now();
+    let mut map = name_asks().lock().unwrap_or_else(|e| e.into_inner());
+    let Some((at, asked, got)) = map.get_mut(&a.name) else { return };
+    if now - *at > WANT_SECS || !asked.contains(&a.answerer) || got.iter().any(|g| g.answerer == a.answerer) {
+        return;
+    }
+    if crate::eo_names::answer_signed(&a) {
+        got.push(a);
+    }
+}
+
+pub(crate) async fn chain_record(name: &str) -> Result<Option<NameRecord>, String> {
+    let n = name.to_string();
+    let (complete, local, me, peers) = tokio::task::spawn_blocking(move || {
+        (crate::eo_names::complete(), crate::eo_names::record(&n), crate::ledger::Ledger::load().address, crate::p2p::load_peer_cache())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if complete {
+        return Ok(local);
+    }
+    let now = now();
+    if let Some((rec, at)) = agreed().lock().unwrap_or_else(|e| e.into_inner()).get(name).cloned() {
+        if now - at < AGREED_FRESH_SECS {
+            return Ok(rec);
+        }
+    }
+    let mut by_addr: HashMap<String, Vec<String>> = HashMap::new();
+    for p in peers.into_iter().filter(|p| !p.address.is_empty() && p.address != me && !p.endpoint.is_empty()) {
+        by_addr.entry(p.address).or_default().push(p.endpoint);
+    }
+    let mut addrs: Vec<String> = by_addr.keys().cloned().collect();
+    {
+        use rand::seq::SliceRandom;
+        addrs.shuffle(&mut rand::thread_rng());
+    }
+    addrs.truncate(NAME_ASK_PEERS);
+    if addrs.len() < 2 || me.is_empty() {
+        return Err("Not enough other computers are connected yet to confirm who owns this name.".into());
+    }
+    name_asks()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(name.to_string(), (now, addrs.iter().cloned().collect(), Vec::new()));
+    let msg = crate::p2p::P2PMessage::EoNameQuery {
+        name: name.to_string(),
+        requester_addr: me,
+        requester_endpoint: crate::p2p::get_public_endpoint().await,
+    };
+    for addr in &addrs {
+        let eps = by_addr.get(addr).cloned().unwrap_or_default();
+        let msg = msg.clone();
+        tokio::spawn(async move {
+            let _ = crate::p2p::send_message_any(&eps, &msg).await;
+        });
+    }
+    let started = tokio::time::Instant::now();
+    let count = || name_asks().lock().unwrap_or_else(|e| e.into_inner()).get(name).map(|(_, _, g)| g.len()).unwrap_or(0);
+    while started.elapsed() < NAME_WAIT {
+        let n = count();
+        if n >= 3 || (n >= 2 && started.elapsed() >= Duration::from_secs(2)) {
+            break;
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    let got = name_asks().lock().unwrap_or_else(|e| e.into_inner()).get(name).map(|(_, _, g)| g.clone()).unwrap_or_default();
+    match crate::eo_names::agree(&got) {
+        Some(rec) => {
+            agreed().lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_string(), (rec.clone(), now));
+            Ok(rec)
+        }
+        None if got.len() < 2 => Err("Not enough other computers answered to confirm who owns this name. Try again shortly.".into()),
+        None => Err("Other computers disagree about this name right now. Try again shortly.".into()),
+    }
+}
+
 fn fetch_slots() -> &'static tokio::sync::Semaphore {
     static S: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
     S.get_or_init(|| tokio::sync::Semaphore::new(FETCHES_AT_ONCE))
@@ -184,7 +296,7 @@ pub fn accept_manifest(m: SiteManifest) {
         .unwrap_or_else(|e| e.into_inner())
         .get(&m.name)
         .is_some_and(|(owner, at)| *owner == m.owner && now - at < WANT_SECS);
-    if !asked || !acceptable(&m, crate::eo_names::owner_of(&m.name, now).as_deref()) {
+    if !asked || !acceptable(&m, Some(m.owner.as_str())) {
         return;
     }
     if load_cached(&m.name).is_some_and(|old| old.owner == m.owner && old.updated_at >= m.updated_at) {
@@ -463,23 +575,26 @@ pub(crate) type Failure = (StatusCode, String, String);
 
 pub(crate) async fn resolve(name: &str, own_preview: bool) -> Result<(String, String, SiteManifest), Failure> {
     let n = name.to_string();
-    let (me, owner, synced) = tokio::task::spawn_blocking(move || {
+    let (me, own_site, on, synced) = tokio::task::spawn_blocking(move || {
         let me = crate::ledger::Ledger::load().address;
-        let owner = crate::eo_names::owner_of(&n, now());
-        let owner = match owner {
-            Some(o) => Some(o),
-            None if own_preview && crate::site_mirror::own_manifest(&me, &n).is_some() => Some(me.clone()),
-            None => None,
-        };
+        let own_site = own_preview && crate::site_mirror::own_manifest(&me, &n).is_some();
         let on = crate::eo_names::active_at(crate::chain_db::latest_block_info().0.saturating_add(1));
-        (me, owner, (on, crate::eo_names::synced()))
+        (me, own_site, on, crate::eo_names::synced())
     })
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "Error".to_string(), e.to_string()))?;
+    let rec = if on { chain_record(name).await } else { Ok(None) };
+    let now = now();
+    let owner = match &rec {
+        Ok(Some(r)) if now <= r.expires_at => Some(r.owner.clone()),
+        _ => None,
+    }
+    .or_else(|| own_site.then(|| me.clone()));
     let Some(owner) = owner else {
-        let (on, synced) = synced;
         let body = if !on {
             ".eo names switch on with a coming Ego Desktop release. Until then only sites published on this computer open here.".to_string()
+        } else if let Err(e) = rec {
+            e
         } else if synced {
             format!("Nobody owns {name}.eo on the Ego chain right now.")
         } else {
@@ -551,7 +666,8 @@ fn upkeep(me: &str) {
         let touched = entry.metadata().ok().and_then(|md| md.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
         let last = used_now.get(&name).copied().unwrap_or(touched).max(touched);
         let owner_now = crate::eo_names::owner_of(&name, now);
-        if now - last > CACHE_KEEP_SECS || (crate::eo_names::synced() && owner_now.as_deref() != Some(m.owner.as_str())) {
+        let authoritative = crate::eo_names::complete() && crate::eo_names::synced();
+        if now - last > CACHE_KEEP_SECS || (authoritative && owner_now.as_deref() != Some(m.owner.as_str())) {
             let _ = std::fs::remove_file(&path);
             continue;
         }

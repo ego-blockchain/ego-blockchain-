@@ -31,9 +31,10 @@ pub async fn dispatch(method: &str, params: &Value) -> Option<RpcResult> {
 
 async fn eo_name(params: &Value) -> RpcResult {
     let name = name_param(params)?;
+    let rec = crate::eo_web::chain_record(&name).await.map_err(|e| (NOT_REACHED, e))?;
     tokio::task::spawn_blocking(move || {
         let now = chrono::Utc::now().timestamp();
-        let rec = crate::eo_names::record(&name).filter(|r| now <= r.expires_at);
+        let rec = rec.filter(|r| now <= r.expires_at);
         let next = crate::chain_db::latest_block_info().0.saturating_add(1);
         json!({
             "name": name,

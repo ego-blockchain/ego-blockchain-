@@ -4325,6 +4325,14 @@ pub enum P2PMessage {
     SiteManifestData {
         manifest: crate::site_mirror::SiteManifest,
     },
+    EoNameQuery {
+        name: String,
+        requester_addr: String,
+        requester_endpoint: String,
+    },
+    EoNameAnswer {
+        answer: crate::eo_names::PeerAnswer,
+    },
     FileRequest {
         cid: String,
         requester_addr: String,
@@ -11372,6 +11380,20 @@ P2PMessage::FileRequest { cid, requester_addr, requester_endpoint } => {
 
         P2PMessage::SiteManifestData { manifest } => {
             tokio::task::spawn_blocking(move || crate::eo_web::accept_manifest(manifest)).await.ok();
+        }
+
+        P2PMessage::EoNameQuery { name, requester_addr, requester_endpoint } => {
+            if requester_addr.is_empty() || requester_endpoint.is_empty() || !crate::site_mirror::may_answer(&requester_addr, Utc::now().timestamp()) {
+                return;
+            }
+            let found = tokio::task::spawn_blocking(move || crate::eo_web::name_answer(&name)).await.ok().flatten();
+            if let Some(answer) = found {
+                let _ = send_message_any(&[requester_endpoint], &P2PMessage::EoNameAnswer { answer }).await;
+            }
+        }
+
+        P2PMessage::EoNameAnswer { answer } => {
+            tokio::task::spawn_blocking(move || crate::eo_web::on_name_answer(answer)).await.ok();
         }
 
 P2PMessage::FileData { cid, enc_data_b64, file_name, key_nonce_hex } => {

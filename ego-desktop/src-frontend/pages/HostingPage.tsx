@@ -70,6 +70,8 @@ interface EoNameInfo {
   price_per_year_uegoc: number;
   max_years: number;
   url: string;
+  confirmed: boolean;
+  problem: string | null;
 }
 
 const EO_NAME = /^[a-z0-9](?:[a-z0-9-]{1,61})[a-z0-9]$/;
@@ -334,6 +336,8 @@ function EoNameCard({ name }: { name: string }) {
         <div className="text-gray-400">
           .eo names switch on with a coming release. Until then this site opens on this computer only.
         </div>
+      ) : !info.confirmed ? (
+        <div className="text-yellow-300">{info.problem ?? 'Could not confirm this name with other computers yet.'}</div>
       ) : info.pending ? (
         <div className="text-yellow-300">Waiting for a block to confirm {name}.eo…</div>
       ) : info.mine && !info.in_grace ? (

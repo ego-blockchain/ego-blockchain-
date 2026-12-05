@@ -20,6 +20,8 @@ pub struct EoNameInfo {
     pub price_per_year_uegoc: u64,
     pub max_years: u32,
     pub url: String,
+    pub confirmed: bool,
+    pub problem: Option<String>,
 }
 
 fn pending_for(from: &str, name: &str) -> bool {
@@ -34,10 +36,24 @@ fn switched_on() -> bool {
     eo_names::active_at(crate::chain_db::latest_block_info().0.saturating_add(1))
 }
 
-fn info(name: &str, me: &str) -> EoNameInfo {
+async fn info(name: &str) -> Result<EoNameInfo, EgoDesktopError> {
+    let n = name.to_string();
+    let (me, on) = tokio::task::spawn_blocking(move || (Ledger::load().address, switched_on()))
+        .await
+        .map_err(|e| EgoDesktopError::WalletError(e.to_string()))?;
+    let valid = eo_names::valid_name(name);
+    let looked = if valid && on { crate::eo_web::chain_record(name).await } else { Ok(None) };
+    tokio::task::spawn_blocking(move || info_from(&n, &me, looked))
+        .await
+        .map_err(|e| EgoDesktopError::WalletError(e.to_string()))
+}
+
+fn info_from(name: &str, me: &str, looked: Result<Option<NameRecord>, String>) -> EoNameInfo {
     let now = chrono::Utc::now().timestamp();
     let valid = eo_names::valid_name(name);
-    let rec = valid.then(|| eo_names::record(name)).flatten();
+    let confirmed = looked.is_ok();
+    let problem = looked.as_ref().err().cloned();
+    let rec = looked.ok().flatten();
     let mine = rec.as_ref().is_some_and(|r| r.owner == me);
     let live = rec.as_ref().is_some_and(|r| now <= r.expires_at);
     let in_grace = rec.as_ref().is_some_and(|r| now > r.expires_at && now <= r.expires_at + eo_names::GRACE_SECS);
@@ -49,21 +65,21 @@ fn info(name: &str, me: &str) -> EoNameInfo {
         owner: rec.as_ref().filter(|_| live || in_grace).map(|r| r.owner.clone()),
         expires_at: rec.as_ref().map(|r| r.expires_at),
         mine,
-        available: valid && (mine || rec.is_none() || (!live && !in_grace)),
+        available: valid && confirmed && (mine || rec.is_none() || (!live && !in_grace)),
         in_grace,
         pending: !me.is_empty() && valid && pending_for(me, name),
         price_per_year_uegoc: eo_names::FEE_PER_YEAR_UEGOC,
         max_years: eo_names::MAX_YEARS,
         url: crate::eo_web::url(name),
+        confirmed,
+        problem,
     }
 }
 
 #[tauri::command]
 pub async fn eo_name_info(name: String) -> Result<EoNameInfo, EgoDesktopError> {
     let name = name.trim().trim_end_matches(".eo").to_lowercase();
-    tokio::task::spawn_blocking(move || info(&name, &Ledger::load().address))
-        .await
-        .map_err(|e| EgoDesktopError::WalletError(e.to_string()))
+    info(&name).await
 }
 
 #[tauri::command]
@@ -159,10 +175,7 @@ pub async fn register_eo_name(name: String, years: u32, state: State<'_, AppStat
     if !(1..=eo_names::MAX_YEARS).contains(&years) {
         return Err(EgoDesktopError::InvalidInput(format!("Choose 1 to {} years.", eo_names::MAX_YEARS)));
     }
-    let n = name.clone();
-    let i = tokio::task::spawn_blocking(move || info(&n, &Ledger::load().address))
-        .await
-        .map_err(|e| EgoDesktopError::WalletError(e.to_string()))?;
+    let i = info(&name).await?;
     if !i.switched_on {
         return Err(EgoDesktopError::InvalidInput(".eo names are not switched on for this network yet.".into()));
     }
@@ -171,6 +184,9 @@ pub async fn register_eo_name(name: String, years: u32, state: State<'_, AppStat
     }
     if i.pending {
         return Err(EgoDesktopError::InvalidInput(format!("A transaction for {name}.eo is already waiting for a block.")));
+    }
+    if let Some(p) = &i.problem {
+        return Err(EgoDesktopError::InvalidInput(p.clone()));
     }
     if !i.available {
         return Err(EgoDesktopError::InvalidInput(format!("{name}.eo belongs to someone else.")));
@@ -194,13 +210,10 @@ pub async fn give_eo_name(name: String, to: String, state: State<'_, AppState>) 
     if !eo_names::valid_addr(&to) {
         return Err(EgoDesktopError::InvalidInput("That is not an Ego address.".into()));
     }
-    let n = name.clone();
-    let (i, me) = tokio::task::spawn_blocking(move || {
-        let me = Ledger::load().address;
-        (info(&n, &me), me)
-    })
-    .await
-    .map_err(|e| EgoDesktopError::WalletError(e.to_string()))?;
+    let i = info(&name).await?;
+    let me = tokio::task::spawn_blocking(|| Ledger::load().address)
+        .await
+        .map_err(|e| EgoDesktopError::WalletError(e.to_string()))?;
     if to == me {
         return Err(EgoDesktopError::InvalidInput("The name is already yours.".into()));
     }
