@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/tauri';
 import PasswordRules from './PasswordRules';
 import { passwordProblem } from '../lib/password';
@@ -20,16 +20,25 @@ const RegistrationFlow: React.FC<Props> = ({ address, onComplete }) => {
   const [recovery, setRecovery] = useState<string[]>([]);
   const [seedHex, setSeedHex]   = useState('');
   const [showSeed, setShowSeed] = useState(false);
+  const [hasPwd, setHasPwd]     = useState(false);
+
+  useEffect(() => {
+    invoke<{ has_pin: boolean }>('get_password_status').then(s => setHasPwd(!!s?.has_pin)).catch(() => {});
+  }, []);
   const [checked, setChecked]   = useState(false);
 
   async function handleCreateAccount() {
     if (!name.trim()) { setError('Please enter your name.'); return; }
-    { const problem = passwordProblem(pwd); if (problem) { setError(problem); return; } }
-    if (pwd !== pwd2)   { setError('Passwords do not match.'); return; }
+    const existing = await invoke<{ has_pin: boolean }>('get_password_status').then(s => !!s?.has_pin).catch(() => hasPwd);
+    if (existing !== hasPwd) setHasPwd(existing);
+    if (!existing) {
+      const problem = passwordProblem(pwd); if (problem) { setError(problem); return; }
+      if (pwd !== pwd2) { setError('Passwords do not match.'); return; }
+    } else if (!pwd) { setError('Type the password this wallet already has.'); return; }
 
     setLoading(true); setError('');
     try {
-      await invoke('set_password', { password: pwd });
+      if (!existing) await invoke('set_password', { password: pwd });
       if (name.trim()) localStorage.setItem('ego-my-display-name', name.trim());
 
       const info = await invoke<{ recovery_phrase: string[]; seed_hex: string }>(
@@ -39,7 +48,9 @@ const RegistrationFlow: React.FC<Props> = ({ address, onComplete }) => {
       setSeedHex(info.seed_hex);
       setStep('recovery');
     } catch (e) {
-      setError('Failed to create account: ' + String(e));
+      setError(existing
+        ? 'This wallet already has a password from before, and that is not it: ' + String(e)
+        : 'Failed to create account: ' + String(e));
     } finally {
       setLoading(false);
     }
@@ -63,6 +74,11 @@ const RegistrationFlow: React.FC<Props> = ({ address, onComplete }) => {
           <p className="text-sm text-gray-400 mt-1 text-center">Step 1 of 2 — Create Your Account</p>
         </div>
         <div className="px-8 py-6 space-y-5">
+          {hasPwd && (
+            <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl px-4 py-3 text-xs text-amber-300">
+              This wallet already has a password, set earlier on this computer. Type that same password to continue.
+            </div>
+          )}
           <p className="text-sm text-gray-300 leading-relaxed">
             Choose a display name and a password. Your password protects your private keys on this device
             and confirms transactions. If you forget it, you can reset it using your 24-word recovery phrase.
@@ -87,9 +103,9 @@ const RegistrationFlow: React.FC<Props> = ({ address, onComplete }) => {
                 placeholder="10+ characters, a capital, a small letter, a number"
                 className="w-full bg-gray-900 border border-gray-700 focus:border-blue-500 rounded-xl px-4 py-3 text-sm outline-none transition text-white"
               />
-              <PasswordRules value={pwd} />
+              {!hasPwd && <PasswordRules value={pwd} />}
             </div>
-            <div>
+            {!hasPwd && <div>
               <label className="text-xs text-gray-400 block mb-1.5">Confirm Password</label>
               <input
                 type="password"
@@ -99,7 +115,7 @@ const RegistrationFlow: React.FC<Props> = ({ address, onComplete }) => {
                 className="w-full bg-gray-900 border border-gray-700 focus:border-blue-500 rounded-xl px-4 py-3 text-sm outline-none transition text-white"
                 onKeyDown={e => e.key === 'Enter' && !loading && handleCreateAccount()}
               />
-            </div>
+            </div>}
           </div>
           <div className="bg-blue-500/10 border border-blue-500/30 rounded-xl px-4 py-3 text-xs text-blue-300">
             🔒 Your password is hashed with Argon2id and stored only on this device. We never see it.
@@ -107,7 +123,7 @@ const RegistrationFlow: React.FC<Props> = ({ address, onComplete }) => {
           {error && <div className="bg-red-500/20 text-red-400 text-xs px-3 py-2 rounded-lg">{error}</div>}
           <button
             onClick={handleCreateAccount}
-            disabled={loading || !name || !pwd || !pwd2}
+            disabled={loading || !name || !pwd || (!hasPwd && !pwd2)}
             className="w-full py-3 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 rounded-xl font-semibold text-sm transition"
           >
             {loading ? 'Creating account…' : 'Create Account →'}
