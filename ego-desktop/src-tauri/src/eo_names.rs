@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ledger::LedgerTx;
 
-pub const NAMES_FROM_HEIGHT: u64 = u64::MAX;
+pub const NAMES_FROM_HEIGHT: u64 = 276_251;
 pub const FEE_PER_YEAR_UEGOC: u64 = 5_000_000;
 pub const YEAR_SECS: i64 = 365 * 86_400;
 pub const GRACE_SECS: i64 = 30 * 86_400;
@@ -541,10 +541,9 @@ mod tests {
 
     #[test]
     fn nothing_counts_before_the_switch() {
-        assert_eq!(NAMES_FROM_HEIGHT, u64::MAX);
         let a = addr('a');
         let store: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
-        assert!(apply_block(&store, 300_000, T0, &[tx(&a, 1, &register_memo("shop", 1), price_uegoc(1))]).is_empty());
+        assert!(apply_block(&store, NAMES_FROM_HEIGHT - 1, T0, &[tx(&a, 1, &register_memo("shop", 1), price_uegoc(1))]).is_empty());
         assert!(is_names_key(b"eon:n:shop"));
         assert!(is_names_key(CURSOR_KEY));
         assert!(!crate::state_cert::is_state_meta(b"eon:n:shop"), "names stay outside the certified state");
