@@ -67,6 +67,8 @@ mod poc;
 mod proof;
 mod public_sites;
 mod site_mirror;
+mod site_db;
+mod ego_browser;
 mod eo_names;
 mod eo_web;
 mod phone_eo;
@@ -738,6 +740,8 @@ fn start_node_services() {
             .await.ok();
     });
 
+    tauri::async_runtime::spawn(crate::site_db::sync_loop());
+
     tauri::async_runtime::spawn(async move {
         use futures::FutureExt;
         let ran = std::panic::AssertUnwindSafe(crate::p2p::start_p2p_server(crate::ui::handle().cloned())).catch_unwind().await;
@@ -1375,7 +1379,12 @@ fn main() {
         .system_tray(tray)
         .menu(menu)
 
+        .on_page_load(|window, payload| crate::ego_browser::page_load(&window, payload.url()))
         .on_window_event(|event| {
+            if crate::ego_browser::is_tab(event.window().label()) {
+                crate::ego_browser::window_event(&event);
+                return;
+            }
             match event.event() {
                 tauri::WindowEvent::CloseRequested { api, .. } => {
                     hide_main(event.window());
@@ -1734,6 +1743,7 @@ fn main() {
             commands::eo_name::eo_site_url,
             commands::eo_name::eo_sharing,
             commands::eo_name::set_eo_sharing,
+            ego_browser::open_ego_browser,
             commands::eo_name::register_eo_name,
             commands::eo_name::give_eo_name,
             commands::hosting::approve_python_site,

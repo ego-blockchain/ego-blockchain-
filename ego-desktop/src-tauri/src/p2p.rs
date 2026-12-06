@@ -4325,6 +4325,32 @@ pub enum P2PMessage {
     SiteManifestData {
         manifest: crate::site_mirror::SiteManifest,
     },
+    SiteDbWrite {
+        record: crate::site_db::DbRecord,
+        requester_addr: String,
+        requester_endpoint: String,
+    },
+    SiteDbAck {
+        site: String,
+        col: String,
+        author: String,
+        key: String,
+        ts: i64,
+        ok: bool,
+        error: String,
+    },
+    SiteDbQuery {
+        site: String,
+        cols: Vec<String>,
+        since: i64,
+        limit: u32,
+        requester_addr: String,
+        requester_endpoint: String,
+    },
+    SiteDbData {
+        site: String,
+        records: Vec<crate::site_db::DbRecord>,
+    },
     EoNameQuery {
         name: String,
         requester_addr: String,
@@ -11380,6 +11406,51 @@ P2PMessage::FileRequest { cid, requester_addr, requester_endpoint } => {
 
         P2PMessage::SiteManifestData { manifest } => {
             tokio::task::spawn_blocking(move || crate::eo_web::accept_manifest(manifest)).await.ok();
+        }
+
+        P2PMessage::SiteDbWrite { record, requester_addr, requester_endpoint } => {
+            if requester_addr.is_empty() || !crate::site_mirror::may_answer(&requester_addr, Utc::now().timestamp()) {
+                return;
+            }
+            let (site, col, author, key, ts) = (record.site.clone(), record.col.clone(), record.author.clone(), record.key.clone(), record.ts);
+            let outcome = tokio::task::spawn_blocking(move || {
+                let me = crate::ledger::Ledger::load().address;
+                (me, crate::site_db::host_write(record))
+            }).await;
+            let Ok((me, outcome)) = outcome else { return };
+            let (ok, error) = match outcome {
+                Ok(_) => (true, String::new()),
+                Err(e) => (false, e),
+            };
+            let msg = P2PMessage::SiteDbAck { site, col, author, key, ts, ok, error };
+            if requester_endpoint.is_empty() || send_message_any(&[requester_endpoint], &msg).await.is_err() {
+                crate::commands::messenger::deposit_in_relay_inbox(&me, &requester_addr, &msg).await;
+            }
+        }
+
+        P2PMessage::SiteDbAck { site, col, author, key, ts, ok, error } => {
+            crate::site_db::on_ack(site, col, author, key, ts, ok, error);
+        }
+
+        P2PMessage::SiteDbQuery { site, cols, since, limit, requester_addr, requester_endpoint } => {
+            if requester_addr.is_empty() || !crate::site_mirror::may_answer(&requester_addr, Utc::now().timestamp()) {
+                return;
+            }
+            let found = tokio::task::spawn_blocking(move || {
+                let me = crate::ledger::Ledger::load().address;
+                let records = crate::site_db::host_answer(&site, &cols, since, limit as usize);
+                (me, site, records)
+            }).await;
+            if let Ok((me, site, Some(records))) = found {
+                let msg = P2PMessage::SiteDbData { site, records };
+                if requester_endpoint.is_empty() || send_message_any(&[requester_endpoint], &msg).await.is_err() {
+                    crate::commands::messenger::deposit_in_relay_inbox(&me, &requester_addr, &msg).await;
+                }
+            }
+        }
+
+        P2PMessage::SiteDbData { site, records } => {
+            tokio::task::spawn_blocking(move || crate::site_db::on_data(site, records)).await.ok();
         }
 
         P2PMessage::EoNameQuery { name, requester_addr, requester_endpoint } => {

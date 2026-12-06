@@ -401,7 +401,7 @@ fn endpoints_for(peers: &[crate::p2p::PeerEntry], addr: &str) -> Vec<String> {
     eps
 }
 
-async fn send_all(me: &str, to: &[String], msg: &crate::p2p::P2PMessage, last_try: bool) {
+pub(crate) async fn send_all(me: &str, to: &[String], msg: &crate::p2p::P2PMessage, last_try: bool) {
     let peers = tokio::task::spawn_blocking(crate::p2p::load_peer_cache).await.unwrap_or_default();
     for addr in to {
         let eps = endpoints_for(&peers, addr);
@@ -543,6 +543,13 @@ fn page(status: StatusCode, title: &str, body: &str) -> Response {
     resp
 }
 
+fn start_page() -> Response {
+    let html = "<!doctype html><meta charset=utf-8><title>New tab</title><body style=\"font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#0b0f14;color:#e5e7eb;display:flex;align-items:center;justify-content:center;height:calc(100vh - 80px);margin:0\"><div style=\"max-width:520px;text-align:center\"><div style=\"font-size:34px;font-weight:700;letter-spacing:-0.5px\">Ego <span style=\"color:#d2eb2b\">Browser</span></div><p style=\"color:#9ca3af;font-size:15px;line-height:1.6\">Type a .eo name, a web address or a search in the bar above.</p><p style=\"color:#6b7280;font-size:13px\">.eo sites come straight from the computers that keep them.</p></div></body>";
+    let mut resp = (StatusCode::OK, html).into_response();
+    resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+    resp
+}
+
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
@@ -550,6 +557,9 @@ fn html_escape(s: &str) -> String {
 async fn handler(headers: HeaderMap, uri: Uri) -> Response {
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
     let Some(name) = name_from_host(host) else {
+        if uri.path() == "/" && host.split(':').next() == Some("localhost") {
+            return start_page();
+        }
         return page(
             StatusCode::NOT_FOUND,
             "Ego sites",

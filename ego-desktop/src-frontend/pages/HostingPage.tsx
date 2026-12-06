@@ -74,6 +74,14 @@ interface EoNameInfo {
   problem: string | null;
 }
 
+interface EoNameRecord {
+  name: string;
+  owner: string;
+  expires_at: number;
+  since_height: number;
+  tx_hash: string;
+}
+
 const EO_NAME = /^[a-z0-9](?:[a-z0-9-]{1,61})[a-z0-9]$/;
 
 interface HostingAccess {
@@ -390,11 +398,23 @@ function VisitCard() {
     invoke<boolean>('eo_sharing').then(setShare).catch(() => {});
   }, []);
 
-  const name = input.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/\.eo$/, '');
-  const ok = EO_NAME.test(name);
+  const host = input.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/[\/?#].*$/, '');
+  const name = host.replace(/^www\./, '').replace(/\.eo$/, '');
+  const isEo = host.endsWith('.eo') && EO_NAME.test(name);
+  const ok = input.trim().length > 0;
 
   async function visit() {
     if (!ok) return;
+    setErr('');
+    try {
+      await invoke('open_ego_browser', { address: input.trim() });
+    } catch (e: any) {
+      setErr(String(e));
+    }
+  }
+
+  async function visitOutside() {
+    if (!isEo) return;
     setErr('');
     try {
       const url = await invoke<string>('eo_site_url', { name });
@@ -417,17 +437,17 @@ function VisitCard() {
   return (
     <div className="bg-gray-800 rounded-2xl border border-gray-700 p-5 space-y-3">
       <div>
-        <div className="font-semibold text-sm">Open an Ego site</div>
+        <div className="font-semibold text-sm">Ego Browser</div>
         <div className="text-xs text-gray-400 mt-0.5">
-          .eo sites come straight from the computers that keep them. No server, no domain registrar.
+          Open .eo sites and any other website. .eo sites come straight from the computers that keep them, with no server and no domain registrar.
         </div>
       </div>
       <div className="flex gap-2">
         <input
           value={input}
-          onChange={e => setInput(e.target.value.replace(/\s/g, ''))}
+          onChange={e => setInput(e.target.value)}
           onKeyDown={e => { if (e.key === 'Enter') visit(); }}
-          placeholder="myshop.eo"
+          placeholder="myshop.eo, google.com or a search"
           className="flex-1 bg-gray-900 border border-gray-600 focus:border-blue-500 rounded-xl px-4 py-2.5 text-sm outline-none font-mono"
         />
         <button
@@ -438,6 +458,11 @@ function VisitCard() {
           Open
         </button>
       </div>
+      {isEo && (
+        <button onClick={visitOutside} className="text-xs text-gray-400 hover:text-white underline">
+          Open {name}.eo in my own browser instead
+        </button>
+      )}
       <label className="flex items-start gap-2 text-xs text-gray-400 cursor-pointer">
         <input type="checkbox" checked={share} onChange={e => toggleShare(e.target.checked)} className="mt-0.5" />
         <span>Help serve the sites I open. Other computers can fetch them from this one, and the network can see that this computer has them.</span>
@@ -510,6 +535,114 @@ function RemoveModal({ site, onConfirm, onCancel }: {
   );
 }
 
+function MyEoNames({ sites, onPublish }: { sites: HostedSite[]; onPublish: (name: string) => void }) {
+  const [names, setNames] = useState<EoNameRecord[] | null>(null);
+  const [renewing, setRenewing] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [err, setErr] = useState('');
+
+  const refresh = () => {
+    invoke<EoNameRecord[]>('my_eo_names')
+      .then(list => setNames([...list].sort((a, b) => a.name.localeCompare(b.name))))
+      .catch(e => setErr(String(e)));
+  };
+
+  useEffect(() => {
+    refresh();
+    const t = setInterval(refresh, 20_000);
+    return () => clearInterval(t);
+  }, []);
+
+  const wanted = search.trim().toLowerCase().replace(/\.eo$/, '');
+  const owned = names?.some(n => n.name === wanted) ?? false;
+  const now = Date.now() / 1000;
+  const visit = (name: string) => invoke('open_ego_browser', { address: `${name}.eo` }).catch(e => setErr(String(e)));
+
+  return (
+    <div className="bg-gray-800 rounded-2xl border border-gray-700 overflow-hidden">
+      <div className="px-5 py-4 border-b border-gray-700 flex items-center justify-between">
+        <h3 className="font-semibold text-sm">My .eo names</h3>
+        <span className="text-xs text-gray-500">
+          {names ? `${names.length} name${names.length !== 1 ? 's' : ''}` : ''}
+        </span>
+      </div>
+
+      {names === null ? (
+        <div className="px-5 py-6 text-center text-gray-500 text-sm animate-pulse">Reading your names from the chain…</div>
+      ) : names.length === 0 ? (
+        <div className="px-5 py-6 text-center text-sm text-gray-400">
+          You don't own a .eo name yet. Search for one below. It shows up here as soon as a block confirms it.
+        </div>
+      ) : (
+        <div className="divide-y divide-gray-700/50">
+          {names.map(n => {
+            const site = sites.find(s => s.name === n.name && !s.custom_domain);
+            const days = Math.floor((n.expires_at - now) / 86_400);
+            const until = new Date(n.expires_at * 1000).toLocaleDateString();
+            return (
+              <div key={n.name}>
+                <div className="px-5 py-3 flex items-center gap-3">
+                  <div className={`w-2.5 h-2.5 rounded-full shrink-0 ${site ? 'bg-green-400' : 'bg-gray-500'}`} />
+                  <div className="flex-1 min-w-0">
+                    <div className="font-mono text-sm font-semibold truncate">{n.name}.eo</div>
+                    <div className="text-xs text-gray-500">
+                      <span className={site ? 'text-green-400' : 'text-gray-400'}>{site ? 'Site published' : 'No site yet'}</span>
+                      {' · '}
+                      <span className={days < 0 ? 'text-red-300' : days < 30 ? 'text-yellow-300' : ''}>
+                        {days < 0 ? `expired on ${until}, renew it now` : days < 30 ? `expires in ${days} day${days !== 1 ? 's' : ''}` : `yours until ${until}`}
+                      </span>
+                    </div>
+                  </div>
+                  {site ? (
+                    <button onClick={() => visit(n.name)} className="px-3 py-1.5 bg-gray-700 hover:bg-gray-600 rounded-lg text-xs">
+                      Open
+                    </button>
+                  ) : (
+                    <button onClick={() => onPublish(n.name)} className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 rounded-lg text-xs font-semibold">
+                      Publish a site
+                    </button>
+                  )}
+                  <button
+                    onClick={() => setRenewing(renewing === n.name ? null : n.name)}
+                    className="px-3 py-1.5 bg-gray-700 hover:bg-gray-600 rounded-lg text-xs"
+                  >
+                    {renewing === n.name ? 'Close' : 'Renew'}
+                  </button>
+                </div>
+                {renewing === n.name && (
+                  <div className="px-5 pb-4">
+                    <EoNameCard name={n.name} />
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="px-5 py-4 border-t border-gray-700 space-y-3">
+        <label className="text-xs font-medium text-gray-400 block">Get a new .eo name</label>
+        <div className="flex items-center bg-gray-900 border border-gray-600 focus-within:border-blue-500 rounded-xl overflow-hidden">
+          <input
+            value={search}
+            onChange={e => setSearch(e.target.value.replace(/\s/g, '').toLowerCase())}
+            placeholder="myshop"
+            className="flex-1 bg-transparent px-4 py-2.5 text-sm outline-none font-mono"
+          />
+          <span className="pr-4 text-sm text-gray-500 font-mono">.eo</span>
+        </div>
+        {wanted && !EO_NAME.test(wanted) && (
+          <div className="text-xs text-gray-500">Use 3 to 63 lowercase letters, digits or hyphens.</div>
+        )}
+        {EO_NAME.test(wanted) && !owned && <EoNameCard name={wanted} />}
+        {owned && <div className="text-xs text-green-300">{wanted}.eo is already yours. It is in the list above.</div>}
+      </div>
+
+      {err && <div className="px-5 pb-4 text-xs text-red-400">{err}</div>}
+    </div>
+  );
+}
+
 const HostingPage: React.FC = () => {
   const [sites, setSites]         = useState<HostedSite[]>([]);
   const [loading, setLoading]     = useState(true);
@@ -535,6 +668,12 @@ const HostingPage: React.FC = () => {
   const [access, setAccess]           = useState<HostingAccess | null>(null);
   const [previewSite, setPreviewSite] = useState<HostedSite | null>(null);
   const [previewInput, setPreviewInput] = useState('');
+  const publishForm = useRef<HTMLDivElement>(null);
+
+  const publishTo = (name: string) => {
+    setDomainInput(`${name}.eo`);
+    publishForm.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
 
   const load = () => {
     invoke<HostedSite[]>('get_hosted_sites')
@@ -875,7 +1014,9 @@ const HostingPage: React.FC = () => {
 
       <VisitCard />
 
-      <div className="bg-gray-800 rounded-2xl border border-gray-700 p-5 space-y-4">
+      <MyEoNames sites={sites} onPublish={publishTo} />
+
+      <div ref={publishForm} className="bg-gray-800 rounded-2xl border border-gray-700 p-5 space-y-4">
 
         <div>
           <label className="text-xs font-medium text-gray-400 block mb-1.5">Your domain</label>

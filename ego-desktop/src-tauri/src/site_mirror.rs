@@ -11,6 +11,7 @@ const FETCH_PER_TICK: usize = 32;
 const ASK_AGAIN_SECS: i64 = 600;
 const PUSH_EVERY_SECS: i64 = 1_800;
 const ANSWERS_PER_MINUTE: u32 = 120;
+pub const DILITHIUM_REQUIRED_FROM: i64 = 1_798_761_600;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MirrorFile {
@@ -29,6 +30,10 @@ pub struct SiteManifest {
     pub updated_at: i64,
     pub pubkey: String,
     pub signature: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dil_pubkey: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dil_signature: String,
 }
 
 pub fn signing_bytes(m: &SiteManifest) -> Vec<u8> {
@@ -62,8 +67,40 @@ pub fn well_formed(m: &SiteManifest) -> bool {
         })
 }
 
+pub fn owner_pin(owner: &str) -> Option<[u8; 32]> {
+    crate::pq_chain::pinned(&crate::drs::Ov::new(crate::chain_db::global_db()), owner)
+}
+
+pub fn pq_signature_ok(pk_hex: &str, sig_hex: &str, bytes: &[u8], pin: Option<[u8; 32]>, now: i64) -> bool {
+    let Some(pin) = pin else { return true };
+    if pk_hex.is_empty() && sig_hex.is_empty() {
+        return now < DILITHIUM_REQUIRED_FROM;
+    }
+    let (Ok(pk), Ok(sig)) = (hex::decode(pk_hex), hex::decode(sig_hex)) else { return false };
+    *blake3::hash(&pk).as_bytes() == pin && ego_core::dilithium_verify(&pk, bytes, &sig).unwrap_or(false)
+}
+
+pub fn dilithium_matches(m: &SiteManifest, pin: Option<[u8; 32]>, now: i64) -> bool {
+    pq_signature_ok(&m.dil_pubkey, &m.dil_signature, &signing_bytes(m), pin, now)
+}
+
+pub fn signed_at(m: &SiteManifest, pin: Option<[u8; 32]>, now: i64) -> bool {
+    crate::sharding::signed_by(&m.owner, &m.pubkey, &m.signature, &signing_bytes(m)) && dilithium_matches(m, pin, now)
+}
+
+pub fn signed_with(m: &SiteManifest, pin: Option<[u8; 32]>) -> bool {
+    signed_at(m, pin, chrono::Utc::now().timestamp())
+}
+
 pub fn signed_by_owner(m: &SiteManifest) -> bool {
-    crate::sharding::signed_by(&m.owner, &m.pubkey, &m.signature, &signing_bytes(m))
+    signed_with(m, owner_pin(&m.owner))
+}
+
+fn sign_pq(m: &mut SiteManifest) {
+    let Some(kp) = crate::commands::hosting::hosting_keypair() else { return };
+    let bytes = signing_bytes(m);
+    m.dil_pubkey = hex::encode(kp.dilithium_public_key().as_bytes());
+    m.dil_signature = hex::encode(kp.sign_dilithium(&bytes).signature_data);
 }
 
 fn root() -> PathBuf {
@@ -105,7 +142,7 @@ fn manifests_of(owner: &str) -> Vec<SiteManifest> {
         .unwrap_or_default()
 }
 
-fn plan_bytes(owner: &str, now: i64) -> u64 {
+pub(crate) fn plan_bytes(owner: &str, now: i64) -> u64 {
     crate::chain_db::hosting_plan_on_chain(owner, now)
         .and_then(|p| crate::storage_pay::hosting_tier(&p.tier))
         .map(|(_, gb)| gb * 1_000_000_000)
@@ -114,6 +151,30 @@ fn plan_bytes(owner: &str, now: i64) -> u64 {
 
 fn kept_for(owner: &str, me: &str, now: i64) -> bool {
     plan_bytes(owner, now) > 0 && crate::chain_db::hosting_plan_hosts(owner).iter().any(|h| h == me)
+}
+
+pub fn keeps(owner: &str, me: &str, now: i64) -> bool {
+    kept_for(owner, me, now)
+}
+
+pub fn held_site_bytes(owner: &str) -> u64 {
+    manifests_of(owner).iter().flat_map(|m| m.files.iter().map(|f| f.size)).sum()
+}
+
+pub fn held_site_names(owner: &str) -> Vec<String> {
+    manifests_of(owner).into_iter().map(|m| m.name).collect()
+}
+
+pub fn held_sites() -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = owners()
+        .into_iter()
+        .flat_map(|o| manifests_of(&o).into_iter().filter(|m| is_eo_domain(&m.domain)).map(move |m| (o.clone(), m.name)))
+        .collect();
+    let me = crate::ledger::Ledger::load().address;
+    if !me.is_empty() {
+        out.extend(own_manifests(&me).into_iter().filter(|m| is_eo_domain(&m.domain)).map(|m| (me.clone(), m.name)));
+    }
+    out
 }
 
 pub fn fits(incoming: &SiteManifest, existing: &[SiteManifest], allowed_bytes: u64) -> bool {
@@ -334,8 +395,7 @@ pub fn own_manifests(owner: &str) -> Vec<SiteManifest> {
             domain,
             files,
             updated_at: raw["updated_at"].as_i64().unwrap_or(0),
-            pubkey: String::new(),
-            signature: String::new(),
+            ..SiteManifest::default()
         };
         if !well_formed(&m) {
             continue;
@@ -343,6 +403,7 @@ pub fn own_manifests(owner: &str) -> Vec<SiteManifest> {
         let Some((pubkey, signature)) = crate::sharding::sign_as_node(&signing_bytes(&m)) else { continue };
         m.pubkey = pubkey;
         m.signature = signature;
+        sign_pq(&mut m);
         out.push(m);
     }
     out
@@ -491,6 +552,30 @@ mod tests {
         let mut swapped = m.clone();
         swapped.files[0].cid = b.clone();
         assert!(!signed_by_owner(&swapped), "a copy holder cannot change what the owner published");
+
+        let pin = Some(*blake3::hash(kp.dilithium_public_key().as_bytes()).as_bytes());
+        let strict = DILITHIUM_REQUIRED_FROM;
+        assert!(signed_at(&m, None, strict));
+        assert!(signed_at(&m, pin, strict - 1), "owners on older versions get time to update");
+        assert!(!signed_at(&m, pin, strict), "once the owner's Dilithium key is pinned, Ed25519 alone is not enough");
+        let bytes = signing_bytes(&m);
+        m.dil_pubkey = hex::encode(kp.dilithium_public_key().as_bytes());
+        m.dil_signature = hex::encode(kp.sign_dilithium(&bytes).signature_data);
+        assert!(signed_at(&m, pin, strict));
+        assert!(signed_at(&m, pin, strict - 1));
+        let other = ego_core::KeyPair::from_bytes(&[6; 32]).unwrap();
+        let mut imposter = m.clone();
+        imposter.dil_pubkey = hex::encode(other.dilithium_public_key().as_bytes());
+        imposter.dil_signature = hex::encode(other.sign_dilithium(&bytes).signature_data);
+        assert!(!signed_at(&imposter, pin, strict - 1), "only the pinned Dilithium key counts, even before the deadline");
+        let mut changed = m.clone();
+        changed.files[0].cid = b.clone();
+        changed.signature = hex::encode(kp.sign_ed25519(&signing_bytes(&changed)).as_bytes());
+        assert!(!signed_at(&changed, pin, strict - 1), "breaking Ed25519 alone cannot change a protected site");
+        let back: SiteManifest = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        assert!(signed_at(&back, pin, strict));
+        let old: SiteManifest = serde_json::from_str(r#"{"owner":"o","name":"n","domain":"n.eo","files":[],"updated_at":1,"pubkey":"","signature":""}"#).unwrap();
+        assert!(old.dil_pubkey.is_empty() && old.dil_signature.is_empty());
     }
 
     #[test]

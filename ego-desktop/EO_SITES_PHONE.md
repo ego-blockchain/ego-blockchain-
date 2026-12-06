@@ -32,9 +32,13 @@ The manifest:
   "files": [{"path": "/index.html", "cid": "egocid1…", "mime": "text/html", "size": 14}],
   "updated_at": 1800000000,
   "pubkey": "<32-byte Ed25519 key, hex>",
-  "signature": "<64-byte Ed25519 signature, hex>"
+  "signature": "<64-byte Ed25519 signature, hex>",
+  "dil_pubkey": "<1,312-byte ML-DSA-44 key, hex>",
+  "dil_signature": "<2,420-byte ML-DSA-44 signature, hex>"
 }
 ```
+
+`dil_pubkey` and `dil_signature` are left out when the owner's node did not sign with Dilithium (versions before 0.3.712).
 
 If the site uses its own domain, `domain` can be that domain instead of `name.eo`. Ignore `domain`; the site is identified by `name` and `owner`.
 
@@ -47,6 +51,7 @@ A gateway can lie. It can't fake a signature or a file, but it could claim the w
    - `manifest.name == name` and `manifest.owner == owner` from step 1;
    - `EgoAddress.from(publicKey: hex(pubkey)) == owner`;
    - the Ed25519 signature verifies (CryptoKit `Curve25519.Signing.PublicKey(rawRepresentation:)`) over the signing bytes below;
+   - if the owner's Dilithium key is pinned on chain (`pq:{owner}` holds blake3 of the key), `blake3(dil_pubkey)` equals the pin and `dil_signature` verifies as ML-DSA-44 over the same signing bytes. Desktop nodes from 0.3.712 refuse a wrong one at once, and from January 1, 2027 (unix 1798761600) also a pinned owner's site without one, so a broken Ed25519 key can't replace the site. Until the phone can read the pin, check `dil_signature` against `dil_pubkey` whenever both are present;
    - every `path` starts with `/` and has no `..` segment, every `cid` is `egocid1` plus 64 hex characters, at most 5,000 files and at most 50 MB per file.
 3. **Files.** After joining the chunks, check `"egocid1" + hex(Blake2s.hash(data)) == cid` and `data.count == size`. Throw the file away otherwise.
 
@@ -63,7 +68,7 @@ ego/site-manifest/v1
 
 ## 3. The in-app browser
 
-- A new "Sites" entry with an address bar. Typing `myshop` or `myshop.eo` opens it.
+- Built (2026-12-06, not yet run on a device): the **Explorer** tab between Storage and Chat, in `ego-ios/EgoWallet/Explorer/ExplorerView.swift`, with the checks in `EgoKit/Sources/EgoKit/EoSites.swift`. Typing `myshop.eo` opens a site; other words search the web.
 - Use `WKWebView` with a `WKURLSchemeHandler` for a custom scheme, for example `eo://myshop/`. The site's name is the URL host, so absolute links like `/style.css` and `/about` keep working.
 - **Path to file, like the desktop:**
   - strip the query;
@@ -74,7 +79,7 @@ ego/site-manifest/v1
   - anything else is a 404.
 - Answer with the file's `mime`, or a type guessed from the extension when it is empty. Set `X-Content-Type-Options: nosniff`.
 - Each name is its own origin (`eo://name`), so sites can't read each other's storage.
-- Links to `http(s)://` addresses open in Safari, not inside the Ego browser.
+- `https://` pages open inside Explorer too, like Ego Desktop's browser; `http://` is upgraded to https, and other schemes (mail, phone) open outside the app.
 - Never give a site access to the wallet. No JavaScript bridge in this browser.
 
 ## 4. Cache
