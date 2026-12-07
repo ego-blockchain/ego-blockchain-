@@ -9,6 +9,119 @@ pub fn has_any_word(q: &str, words: &[&str]) -> bool {
     words.iter().any(|w| has_word(q, w))
 }
 
+const HOSTING: &str = r#"### .eo names
+A `.eo` name like `myshop.eo` is yours on the Ego chain. There is no registrar or company in between: only your wallet controls it.
+- **Get one**: Hosting → **My .eo names** → *Get a new .eo name* → type the name → **Register**. About 5 EGOC per year. It shows in your list once a block confirms it, and the list warns you before it expires.
+- Names are 3 to 63 lowercase letters, digits or hyphens. You can renew a name or give it to another wallet.
+
+### Publish a website
+1. In Hosting press **Publish a site** next to your name, or type `myshop.eo` under *Your domain*.
+2. Pick the folder with your site, with `index.html` at the top. Any static files work: HTML, CSS, JavaScript, images, fonts, JSON.
+3. Press **Publish**. **Open** shows it in Ego Browser.
+
+A domain you already own, like `myshop.com`, works too: publish under it and point its nameservers to Ego.
+
+### Who serves it
+- Your computer, while Ego Desktop runs.
+- The **3 hosts of your hosting plan**, so it stays online while your PC is off.
+- Visitors: anyone who opens it keeps a copy and helps serve it (on by default).
+
+### Why it's safe
+- Every file is checked against its fingerprint (BLAKE2s) before it is shown, so no computer in between can change a page.
+- The file list is signed by the owner's wallet with **Ed25519 and Dilithium** (post-quantum).
+- Ego computers talk over X25519 + ML-KEM-768, a post-quantum key exchange.
+- No SSL certificate is needed: in Ego Browser the page reaches the window from inside your own computer.
+
+### Opening .eo sites
+- **Ego Desktop**: Hosting → **Ego Browser**, then type `myshop.eo`.
+- **iPhone**: the **Explorer** tab in Ego Wallet. It checks the owner's signature and every file itself.
+- Normal browsers can't open `.eo` sites on their own.
+
+Sites are static files. For data, use **Ego DB**; for rules everyone must trust, use a **Urego contract**. Ask me about either."#;
+
+const EGO_BROWSER: &str = r#"**Ego Browser** is the browser built into Ego Desktop (Hosting → **Ego Browser**). It opens `.eo` sites at clean addresses like `myshop.eo`, and any normal website.
+
+### Using it
+- Type a `.eo` name, a web address or a search in the address bar.
+- Tabs: **+** or Ctrl+T opens one, Ctrl+W closes it, Ctrl+Tab and Ctrl+1 to 9 switch. Ctrl+click or middle-click opens a link in a background tab.
+
+### The security label
+It sits left of the address; click it for details.
+- **Quantum-safe** (lime): a `.eo` site whose owner signed it with Ed25519 and Dilithium.
+- **Verified** (teal): a `.eo` site signed with Ed25519 only, because the owner runs an older version.
+- **Your site**: your own `.eo` site.
+- **Secure** (green): an HTTPS site with a checked SSL certificate.
+- **Not secure**: plain HTTP. Don't type passwords or card numbers there.
+
+### For site builders
+On `.eo` pages Ego Browser offers `window.ego`: `ego.db` for data on Ego storage, and `ego.read` / `ego.send` for Urego contracts. Every contract transaction opens an Ego window for the visitor to approve, and pages never touch the wallet's keys.
+
+On iPhone the same idea is the **Explorer** tab in Ego Wallet (without `window.ego` for now)."#;
+
+const EGO_DB: &str = r#"**Ego DB** gives `.eo` sites a database on Ego storage, so a site can keep comments, reviews, settings or saved items without a server.
+
+### 1. Rules
+Add `ego-db.json` to the site's folder:
+```json
+{ "collections": {
+  "reviews": { "write": "anyone", "max_bytes": 1000 },
+  "notes":   { "write": "anyone", "private": true },
+  "news":    { "write": "owner" }
+} }
+```
+- `anyone`: any Ego wallet can add records, and change or delete its own.
+- `owner`: only the site owner writes.
+- `private`: encrypted for the writer; only their wallet can read it, on any device.
+
+### 2. Use it in the page (Ego Browser)
+```js
+await ego.db.add('reviews', { stars: 5, text: 'Great' });
+const rows = await ego.db.list('reviews', { limit: 50 });   // newest first
+await ego.db.put('notes', 'todo', { items: [] });
+await ego.db.delete('reviews', key);
+await ego.db.hide('reviews', author, key);                 // owner only
+```
+The first write asks the visitor in an Ego window. Until they allow it, the site can read public data but can't tell who they are.
+
+### Where the data lives, and how much fits
+It depends on what the site owner pays for:
+- **No plan**: only the owner's computer keeps it. 100 MB, 20,000 records per collection.
+- **Hosting plan** or **storage plan**: the plan's 3 hosts keep it too, and the database uses the plan's free space. A storage subscription counts as database space even without hosting. With both, both add up.
+- Bigger plans get more: 250,000 records per collection under 200 GB, 2 million from 200 GB, 10 million from 1 TB, and faster write limits.
+
+Every record is signed by its writer with Ed25519 and Dilithium, so nobody can fake or change one. The owner can hide records but not edit them. A record holds at most 64 KB. It is for site data, not money: balances belong on the chain.
+
+The chain itself keeps blocks in RocksDB on every node; Ego DB is the database for websites."#;
+
+const EGO_APPS: &str = r#"A `.eo` site can use a **Urego smart contract**. The page uses the same `window.ego` calls as the dApp IDE's Preview, so what works in Preview works on your site.
+
+### 1. Contract
+dApp IDE → write one (or start from the **Guestbook** template) → **Compile** → **Deploy**.
+
+### 2. Page
+Put the page in the project's `frontend/` folder and try it in **Preview**:
+```js
+const count = await ego.read('entries');          // free, runs on your node: { value }
+const sent  = await ego.send('sign', 'Hello!');   // a transaction the visitor approves
+const log   = await ego.activity(100);            // recent calls: sender, time, arguments
+const me    = await ego.account();                // the visitor's address
+```
+Arguments are text, a number, a list of numbers, or `{ hex }`.
+
+### 3. Publish
+Deploy tab → **Publish as .eo site** → pick your `.eo` name → **Publish**. The IDE uploads the page plus an `ego-app.json` holding the contract's address, so nobody can point your site at another contract. Then **Open in Ego Browser**.
+
+### Safety for visitors
+Every `ego.send` opens an Ego window with the site, contract, function, arguments and fee (0.6 EGOC). Nothing is sent without a yes, and the page never sees the wallet's keys. A call that would fail is not sent.
+
+### Example
+DocScan's **Notarize** puts a document's SHA-256 fingerprint into a Notary contract, so anyone can later prove the file existed at that block time and hasn't changed.
+
+### Limits today
+Contracts can't move EGOC yet (a send only pays its fee), stored values are numbers, and text goes in the call's arguments and activity log. The iPhone Explorer has no `window.ego` yet.
+
+For data that doesn't need a contract, **Ego DB** is free for visitors. Ask me about it."#;
+
 pub fn answer(question: &str, last_user_question: Option<&str>) -> String {
     let exact_q = question.to_lowercase().trim().to_string();
     let mut q = exact_q.clone();
@@ -25,6 +138,25 @@ pub fn answer(question: &str, last_user_question: Option<&str>) -> String {
         "Hello! I am Ego AI. How can I help you with Ego Blockchain today?"
     } else if q.contains("who made you") || q.contains("creator") {
         "I'm Ego AI, built by the Ego Blockchain team."
+
+    } else if q.contains("ego-app") || q.contains("ego.read") || q.contains("ego.send") || q.contains("publish as") || q.contains("notariz")
+        || ((q.contains("contract") || has_word(&q, "urego") || has_any_word(&q, &["dapp", "dapps"]))
+            && (q.contains(".eo") || has_any_word(&q, &["website", "websites", "site", "sites", "page", "browser"]))
+            && !(q.contains("build an app") || q.contains("create an app") || q.contains("make an app") || q.contains("build a dapp")
+                || q.contains("create a dapp") || q.contains("make a dapp") || has_word(&q, "launch"))) {
+        EGO_APPS
+
+    } else if q.contains("ego.db") || q.contains("ego-db") || q.contains("ego db") || has_any_word(&q, &["database", "databases"]) {
+        EGO_DB
+
+    } else if !q.contains("extension") && (q.contains("ego browser") || q.contains("explorer tab")
+        || (has_any_word(&q, &["browser", "tab", "tabs"]) && q.contains(".eo"))
+        || (has_word(&q, "browser") && has_any_word(&q, &["tab", "tabs", "padlock", "ssl", "secure", "security"]))) {
+        EGO_BROWSER
+
+    } else if q.contains(".eo") || has_any_word(&q, &["hosting", "domain", "domains", "ssl"]) || q.contains("host a site") || q.contains("host my")
+        || q.contains("host a website") || q.contains("publish a site") || q.contains("publish my site") || q.contains("publish a website") {
+        HOSTING
 
     } else if q.contains("vault") || q.contains("second key") || has_any_word(&q, &["guardian", "guardians", "sweep"])
         || q.contains("recovery address") || q.contains("freeze my wallet") || q.contains("self-freeze") || q.contains("self freeze") {
@@ -249,7 +381,8 @@ Anything you want callable from a web page must be `pub fn` — only those becom
 Add `frontend/index.html` to the same project — a plain web page, no framework required. The **Preview** tab renders it right next to your editor, so you can iterate on the contract and the UI together.
 
 ### 4. Connect the page to the chain
-Three options, easiest first:
+Four options, easiest first:
+- **Ego Browser**: on a `.eo` site the page calls `ego.read('fn')` and `ego.send('fn', args)`, the same as in Preview. The visitor approves every transaction in an Ego window.
 - **JSON-RPC** — `POST http://127.0.0.1:47395` with `contract.getState` to read and `tx.submit` to write. Plain `fetch()`, no library.
 - **TypeScript SDK** — `npm install @ego-blockchain/sdk`, then `callContract`, `getContractState`, `subscribeToBlocks` with real types.
 - **Browser extension** — for a public site where *visitors* use their own wallets. The Ego Wallet extension injects `window.ego` (and `window.ethereum` for Ethereum-style code). Your page requests a signature; the user approves it in their wallet. Your site never touches anyone's private key.
@@ -259,7 +392,8 @@ const accounts = await window.ego.request({ method: "ego_getAccounts" });
 ```
 
 ### 5. Put it online
-- **Ego hosting** — the **Hosting** page uploads your site files and serves them at a `.eo` domain, or a custom domain you own. Decentralized, no server to rent.
+- **Publish as .eo site**: in the dApp IDE's Deploy tab. It uploads the page and links it to your contract, and anyone opens it in Ego Browser. Register the `.eo` name in Hosting first.
+- **Ego hosting** — the **Hosting** page uploads any site folder and serves it at a `.eo` name, or a custom domain you own. Decentralized, no server to rent.
 - **Any normal host** — it's ordinary HTML/JS, so Netlify, Vercel, GitHub Pages or your existing site all work. Visitors need the Ego Wallet extension to sign transactions.
 
 ### The shortest possible first project
@@ -866,7 +1000,7 @@ No validator may hold more than half of what every other validator holds combine
     } else if q.contains("multichain") || q.contains("bridge") || q.contains("swap") {
         "The Ego Desktop wallet natively supports Bitcoin, Ethereum, Solana, Cardano, and more. It includes a built-in cross-chain swap feature powered by ChangeNow to seamlessly trade assets, plus an upcoming native EGOC bridge."
     } else if q.contains("host") || q.contains("website") || q.contains("domain") || q.contains(".eo") {
-        "Ego offers decentralized Web3 hosting for static sites and Python Flask apps. Sites are accessible via `.eo` domains (e.g., `mysite.eo`) using the local HTTPS gateway and TLS certificates."
+        HOSTING
     } else if q.contains("dao") || q.contains("govern") || q.contains("vote") {
         r#"Ego's DAO is **on chain since v0.3.672 (block 65,103)**: proposals and votes are transactions, so every node counts the same result and nobody can override it.
 
@@ -958,5 +1092,24 @@ mod tests {
         assert!(answer("where is the developer api", None).contains("api.egoblockchain.com"));
         assert!(answer("hello", None).starts_with("Hello! I am Ego AI"));
         assert!(answer("tell me more about it", Some("how does dao voting work")).contains("block 65,103"));
+    }
+
+    #[test]
+    fn websites_names_databases_and_contracts_get_current_answers() {
+        assert!(answer("how do i get a .eo domain", None).contains("My .eo names"));
+        assert!(answer("is a .eo website safe, does it have ssl?", None).contains("Dilithium"));
+        assert!(answer("how do i host my website on ego", None).contains("3 hosts of your hosting plan"));
+        assert!(answer("how can i add a database to my site", None).contains("ego-db.json"));
+        assert!(answer("can i use my storage plan as a database", None).contains("storage subscription counts"));
+        assert!(answer("how do i use a smart contract in my website", None).contains("Publish as .eo site"));
+        assert!(answer("how to integrate urego into a .eo site", None).contains("ego.send"));
+        assert!(answer("does ego browser have tabs", None).contains("Ctrl+T"));
+        assert!(answer("what does the security label in the browser mean", None).contains("Quantum-safe"));
+        assert!(answer("how do i build a dapp", None).contains("Publish as .eo site"));
+        let launch = answer("How do I build an app with a smart contract and launch it on my website?", None);
+        assert!(launch.contains("Put it online") && launch.contains("Publish as .eo site"), "the build-and-launch starter keeps its full guide");
+        assert!(answer("what is a dapp", None).contains("What a dApp is"));
+        assert!(answer("how do i install the browser extension", None).contains("extension"));
+        assert!(!answer("how do i install the browser extension", None).contains("Ctrl+T"));
     }
 }

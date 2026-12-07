@@ -396,7 +396,7 @@ fn validate_name(name: &str) -> Result<(), EgoDesktopError> {
 }
 
 #[tauri::command]
-pub fn deploy_site_begin(name: String) -> Result<(), EgoDesktopError> {
+pub fn deploy_site_begin(name: String, keep_key: Option<bool>) -> Result<(), EgoDesktopError> {
     let name = name.trim().to_lowercase();
     validate_name(&name)?;
 
@@ -414,13 +414,8 @@ pub fn deploy_site_begin(name: String) -> Result<(), EgoDesktopError> {
     }
     let owner = ledger.address.clone();
 
-    {
-        use rand::{rngs::OsRng, RngCore};
-        let mut key = [0u8; 32];
-        OsRng.fill_bytes(&mut key);
-        pending_keys().insert(name.clone(), key);
-    }
-    if let Some(raw) = crate::chain_db::get_hosted_site_raw(&name) {
+    let existing = crate::chain_db::get_hosted_site_raw(&name);
+    if let Some(raw) = &existing {
         let existing_owner = raw["owner"].as_str().unwrap_or("").to_string();
         if existing_owner != owner {
             return Err(EgoDesktopError::PermissionDenied(
@@ -428,21 +423,49 @@ pub fn deploy_site_begin(name: String) -> Result<(), EgoDesktopError> {
             ));
         }
     }
+    if keep_key.unwrap_or(false) && existing.is_some() {
+        let old_key = existing
+            .as_ref()
+            .and_then(|raw| raw["site_key_hex"].as_str().map(str::to_string))
+            .and_then(|h| hex::decode(h).ok())
+            .and_then(|v| <[u8; 32]>::try_from(v).ok());
+        match old_key {
+            Some(key) => {
+                pending_keys().insert(name.clone(), key);
+            }
+            None => {
+                pending_keys().remove(&name);
+            }
+        }
+    } else {
+        use rand::{rngs::OsRng, RngCore};
+        let mut key = [0u8; 32];
+        OsRng.fill_bytes(&mut key);
+        pending_keys().insert(name.clone(), key);
+    }
     let _ = site_dir(&owner, &name);
     Ok(())
 }
 
 #[tauri::command]
 pub fn deploy_site_file(name: String, file: SiteFileInput) -> Result<SiteFileResult, EgoDesktopError> {
+    let content = std::fs::read(&file.source_path)
+        .map_err(|e| EgoDesktopError::FileSystemError(format!("Cannot read {}: {}", file.source_path, e)))?;
+    store_site_bytes(&name, &file.path, content)
+}
+
+#[tauri::command]
+pub fn deploy_site_text(name: String, path: String, content: String) -> Result<SiteFileResult, EgoDesktopError> {
+    store_site_bytes(&name, &path, content.into_bytes())
+}
+
+fn store_site_bytes(name: &str, path: &str, content: Vec<u8>) -> Result<SiteFileResult, EgoDesktopError> {
     let name  = name.trim().to_lowercase();
     let owner = Ledger::load().address;
     let dir   = site_dir(&owner, &name);
 
-    let content = std::fs::read(&file.source_path)
-        .map_err(|e| EgoDesktopError::FileSystemError(format!("Cannot read {}: {}", file.source_path, e)))?;
-
     let cid  = cid_of(&content);
-    let rel_path = sanitize_site_relative_path(&file.path)?;
+    let rel_path = sanitize_site_relative_path(path)?;
     let dest = dir.join(&rel_path);
     if let Some(p) = dest.parent() {
         std::fs::create_dir_all(p)
@@ -569,7 +592,7 @@ pub async fn deploy_site(name: String, files: Vec<SiteFileInput>) -> Result<Host
             ));
         }
     }
-    deploy_site_begin(name.clone())?;
+    deploy_site_begin(name.clone(), None)?;
     let mut entries: Vec<FinalizeFileEntry> = Vec::new();
     for f in files {
         let result = deploy_site_file(name.clone(), f.clone())?;

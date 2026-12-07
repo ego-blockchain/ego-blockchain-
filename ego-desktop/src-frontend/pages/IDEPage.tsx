@@ -128,7 +128,7 @@ function card(from, when, message, waiting) {
 
 async function refresh() {
   if (!window.ego) {
-    $('note').textContent = 'Open this page in the Ego Desktop dApp IDE preview.';
+    $('note').textContent = 'Open this page in Ego Browser, or in the Ego Desktop dApp IDE preview.';
     return;
   }
   try {
@@ -177,6 +177,112 @@ setInterval(refresh, 8000);
 </html>
 `;
 
+const NOTARY_CONTRACT = `contract Notary {
+    pub fn init() {
+        storage.set("count", 0);
+    }
+
+    pub fn notarize(fingerprint: String) {
+        let n: u64 = storage.get_u64("count");
+        storage.set("count", n + 1);
+        events.emit("notarized", n + 1);
+    }
+
+    pub fn count() -> u64 {
+        return storage.get_u64("count");
+    }
+}
+`;
+
+const NOTARY_FRONTEND = `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Notary</title>
+<style>
+  body{font-family:system-ui,sans-serif;max-width:560px;margin:32px auto;padding:0 16px;background:#0f1117;color:#e7e9ee}
+  h1{font-size:22px;margin:0 0 4px}
+  .sub{color:#8b93a7;font-size:13px;margin:0 0 20px}
+  .card{border:1px solid #232838;border-radius:12px;padding:14px;background:#131722;margin-top:12px}
+  .fp{font:12px ui-monospace,Consolas,monospace;color:#2dd4bf;word-break:break-all}
+  .ok{color:#c6f432;font-weight:600}
+  button{padding:9px 16px;border:0;border-radius:10px;background:#3b82f6;color:#fff;font-weight:600;cursor:pointer;margin-top:10px}
+  button:disabled{opacity:.5;cursor:default}
+  .note{font-size:12px;color:#f59e0b;margin-top:8px;min-height:16px}
+</style>
+</head>
+<body>
+<h1>Notary</h1>
+<p class="sub"><span id="count">…</span> documents notarized. Only a file's SHA-256 fingerprint goes on chain, never the file.</p>
+<input type="file" id="file">
+<div class="card" id="result" hidden>
+  <div class="fp" id="fp"></div>
+  <div id="status"></div>
+  <button id="go" hidden>Notarize</button>
+</div>
+<div class="note" id="note"></div>
+<script>
+const $ = id => document.getElementById(id);
+let fp = '';
+
+function text(hex) {
+  const bytes = new Uint8Array((hex.match(/.{2}/g) || []).map(b => parseInt(b, 16)));
+  return new TextDecoder().decode(bytes);
+}
+
+async function proof(f) {
+  const list = await ego.activity(1000);
+  const hits = list.filter(a => a.ok && a.entrypoint === 'notarize' && text(a.args_hex) === 'sha256:' + f);
+  return hits.sort((a, b) => a.height - b.height)[0];
+}
+
+async function check() {
+  if (!fp) return;
+  $('result').hidden = false;
+  $('fp').textContent = 'SHA-256 ' + fp;
+  const p = await proof(fp);
+  if (p) {
+    $('status').textContent = 'Notarized on ' + new Date(p.timestamp * 1000).toLocaleString() + ' in block ' + p.height + ' by ' + p.from;
+    $('status').className = 'ok';
+    $('go').hidden = true;
+  } else {
+    $('status').textContent = 'Not notarized yet.';
+    $('status').className = '';
+    $('go').hidden = false;
+  }
+  $('count').textContent = (await ego.read('count')).value;
+}
+
+$('file').addEventListener('change', async () => {
+  const f = $('file').files[0];
+  if (!f) return;
+  const digest = await crypto.subtle.digest('SHA-256', await f.arrayBuffer());
+  fp = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+  try { await check(); } catch (e) { $('note').textContent = e.message; }
+});
+
+$('go').addEventListener('click', async () => {
+  $('go').disabled = true;
+  try {
+    await ego.send('notarize', 'sha256:' + fp);
+    $('status').textContent = 'Sent. Waiting for its block to be final…';
+    const wait = setInterval(async () => {
+      if (await proof(fp)) { clearInterval(wait); check(); }
+    }, 6000);
+  } catch (e) {
+    $('note').textContent = e.message;
+  } finally {
+    $('go').disabled = false;
+  }
+});
+
+if (window.ego) ego.read('count').then(c => { $('count').textContent = c.value; }).catch(e => { $('note').textContent = e.message; });
+else $('note').textContent = 'Open this page in Ego Browser, or in the Ego Desktop dApp IDE preview.';
+</script>
+</body>
+</html>
+`;
+
 const TEMPLATES = [
   {
     name: 'Guestbook',
@@ -186,6 +292,22 @@ const TEMPLATES = [
       'src/main.urego': GUESTBOOK_CONTRACT,
       'frontend/index.html': GUESTBOOK_FRONTEND,
       'ego.toml': `[project]\nname = "guestbook"\nversion = "0.1.0"\n\n[network]\ntestnet = "https://rpc.egoblockchain.com"\n`,
+    },
+  },
+  {
+    name: 'Notary',
+    icon: '🧾',
+    description: "Proves a document existed: keeps its fingerprint with the block time. DocScan's Notarize uses it.",
+    files: {
+      'src/main.urego': NOTARY_CONTRACT,
+      'frontend/index.html': NOTARY_FRONTEND,
+      'ego.toml': `[project]
+name = "notary"
+version = "0.1.0"
+
+[network]
+testnet = "https://rpc.egoblockchain.com"
+`,
     },
   },
   {
@@ -952,6 +1074,121 @@ interface PendingSend {
   decide: (ok: boolean) => void;
 }
 
+const SITE_TEXT_FILE = /\.(html?|css|js|mjs|json|svg|txt|xml)$/i;
+
+function siteMime(path: string): string {
+  const ext = (path.split('.').pop() || '').toLowerCase();
+  const map: Record<string, string> = {
+    html: 'text/html', htm: 'text/html', css: 'text/css', js: 'application/javascript', mjs: 'application/javascript',
+    json: 'application/json', svg: 'image/svg+xml', txt: 'text/plain', xml: 'application/xml',
+  };
+  return map[ext] ?? 'text/plain';
+}
+
+function siteFilesFrom(files: Record<string, ProjectFile>): { path: string; content: string }[] {
+  const web = Object.entries(files).filter(([p]) => SITE_TEXT_FILE.test(p) && !/(^|\/)ego-app\.json$/i.test(p));
+  const front = web.filter(([p]) => p.startsWith('frontend/'));
+  const chosen = front.length ? front.map(([p, f]) => [p.slice('frontend/'.length), f] as const) : web;
+  const out = chosen.map(([p, f]) => ({ path: '/' + p.replace(/^\/+/, ''), content: f.content }));
+  if (!out.some(f => f.path === '/index.html')) {
+    const first = out.find(f => /\.html?$/i.test(f.path));
+    if (first) out.push({ path: '/index.html', content: first.content });
+  }
+  return out;
+}
+
+function PublishEoCard({ files, projectName, contract }: { files: Record<string, ProjectFile>; projectName: string; contract: string }) {
+  const [names, setNames] = useState<string[]>([]);
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [published, setPublished] = useState('');
+
+  useEffect(() => {
+    invoke<{ name: string }[]>('my_eo_names')
+      .then(list => {
+        const n = list.map(r => r.name).sort();
+        setNames(n);
+        setName(cur => cur || n[0] || '');
+      })
+      .catch(() => {});
+  }, []);
+
+  const pages = siteFilesFrom(files);
+  const addr = contract.trim().toLowerCase();
+  const contractOk = /^[0-9a-f]{40}$/.test(addr) || (/^egot1[0-9a-z]+$/.test(addr) && addr.length <= 100);
+  const clean = name.trim().toLowerCase().replace(/\.eo$/, '');
+  const nameOk = /^[a-z0-9](?:[a-z0-9-]{1,61})[a-z0-9]$/.test(clean);
+  const owned = names.includes(clean);
+
+  async function publish() {
+    setBusy(true);
+    setMsg(null);
+    try {
+      await invoke('deploy_site_begin', { name: clean });
+      const app = { path: '/ego-app.json', content: JSON.stringify({ contract: addr, name: projectName, made_with: 'Ego dApp IDE' }, null, 2) + '\n' };
+      const finalized: { path: string; cid: string; mime_type: string; size: number }[] = [];
+      for (const f of [...pages, app]) {
+        const r = await invoke<{ cid: string; size: number }>('deploy_site_text', { name: clean, path: f.path, content: f.content });
+        finalized.push({ path: f.path, cid: r.cid, mime_type: siteMime(f.path), size: r.size });
+      }
+      await invoke('finalize_deploy', { name: clean, files: finalized });
+      setPublished(clean);
+      setMsg({ ok: true, text: `Published ${finalized.length} files to ${clean}.eo, linked to contract ${addr.slice(0, 8)}…${addr.slice(-6)}.` });
+    } catch (e) {
+      setMsg({ ok: false, text: plainError(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="mt-4 p-3 bg-gray-900/60 border border-gray-700 rounded-lg space-y-2">
+      <div className="text-xs font-semibold text-gray-200">Publish as .eo site</div>
+      <div className="text-[11px] text-gray-400">
+        Puts this project's page on the Ego network. Anyone can open it in Ego Browser, and it talks to your contract through the same window.ego calls as the Preview.
+      </div>
+      <input
+        list="ide-eo-names"
+        value={name}
+        onChange={e => setName(e.target.value.replace(/\s/g, '').toLowerCase())}
+        placeholder="myapp"
+        className="w-full bg-gray-900 text-white text-xs font-mono px-2 py-1.5 rounded border border-gray-600 focus:outline-none focus:border-blue-500"
+      />
+      <datalist id="ide-eo-names">
+        {names.map(n => <option key={n} value={n} />)}
+      </datalist>
+      <div className="text-[10px] text-gray-500">
+        {pages.length} page file{pages.length !== 1 ? 's' : ''}
+        {contractOk ? ` · contract ${addr.slice(0, 8)}…${addr.slice(-6)}` : ''}
+      </div>
+      {!contractOk && <div className="text-[11px] text-yellow-300">Deploy the contract first, or paste its address above the Preview.</div>}
+      {pages.length === 0 && <div className="text-[11px] text-yellow-300">Add an .html file to the project.</div>}
+      {nameOk && !owned && (
+        <div className="text-[11px] text-yellow-300">
+          You don't own {clean}.eo yet. It will open on this computer only until you register it in Hosting.
+        </div>
+      )}
+      <button
+        onClick={publish}
+        disabled={busy || !contractOk || !nameOk || pages.length === 0}
+        className="w-full py-2 bg-lime-600 hover:bg-lime-500 disabled:bg-gray-700 disabled:text-gray-400 text-white rounded-lg text-xs font-semibold transition-colors"
+      >
+        {busy ? 'Publishing…' : nameOk ? `Publish to ${clean}.eo` : 'Type a .eo name'}
+      </button>
+      {msg && <div className={`text-[11px] ${msg.ok ? 'text-green-300' : 'text-red-300'}`}>{msg.text}</div>}
+      {published && (
+        <button
+          onClick={() => invoke('open_ego_browser', { address: `${published}.eo` }).catch(e => setMsg({ ok: false, text: plainError(e) }))}
+          className="w-full py-1.5 bg-gray-700 hover:bg-gray-600 text-white rounded-lg text-xs"
+        >
+          Open {published}.eo in Ego Browser
+        </button>
+      )}
+    </div>
+  );
+}
+
 interface RightPanelProps {
   tab: RightTab;
   onTabChange: (t: RightTab) => void;
@@ -975,6 +1212,8 @@ interface RightPanelProps {
   onNodeUrlChange: (v: string) => void;
   onInitArgsChange: (v: string) => void;
   onNavigate: (path: string, state?: any) => void;
+  projectFiles: Record<string, ProjectFile>;
+  projectName: string;
 }
 
 const TESTNET_RPC = 'https://rpc.egoblockchain.com';
@@ -982,7 +1221,7 @@ const TESTNET_RPC = 'https://rpc.egoblockchain.com';
 function RightPanel({
   tab, onTabChange, compiling, compileResult, deployResult, deployLive, dryRunResult,
   previewContract, onPreviewContractChange, deploying,
-  deployNetwork, nodeUrl, initArgs, activeFile, currentContent,
+  deployNetwork, nodeUrl, initArgs, activeFile, currentContent, projectFiles, projectName,
   onCompile, onDeploy, onDryRun, onNetworkChange, onNodeUrlChange, onInitArgsChange, onNavigate,
 }: RightPanelProps) {
   const { theme } = useTheme();
@@ -1316,6 +1555,7 @@ function RightPanel({
                 </div>
               </div>
             )}
+            <PublishEoCard files={projectFiles} projectName={projectName} contract={previewContract} />
           </div>
         )}
 
@@ -2364,6 +2604,8 @@ export default function IDEPage() {
           onNodeUrlChange={setNodeUrl}
           onInitArgsChange={setInitArgs}
           onNavigate={navigate}
+          projectFiles={currentProject?.files ?? {}}
+          projectName={currentProject?.name ?? activeProject ?? ''}
         />
       </div>
 

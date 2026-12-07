@@ -55,6 +55,36 @@ interface LedgerTx {
   fee_uegoc?: number;
   priority_fee_uegoc?: number;
   is_private?: boolean;
+  contract_addr?: string;
+  entrypoint?: string;
+  call_args?: string;
+}
+
+function callArgsText(hex?: string): string | null {
+  if (!hex || hex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(hex)) return null;
+  try {
+    const bytes = new Uint8Array((hex.match(/.{2}/g) ?? []).map((b) => parseInt(b, 16)));
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return Array.from(text).some((ch) => { const c = ch.charCodeAt(0); return c < 32 && c !== 9 && c !== 10 && c !== 13; }) ? null : text;
+  } catch {
+    return null;
+  }
+}
+
+function callRows(tx: LedgerTx): DetailRow[] {
+  if (!tx.contract_addr) return [];
+  const rows: DetailRow[] = [{ label: 'Contract', val: tx.contract_addr, mono: true }];
+  if (tx.entrypoint) rows.push({ label: 'Function', val: `${tx.entrypoint}()`, mono: true });
+  const text = callArgsText(tx.call_args);
+  const prints = text ? Array.from(text.matchAll(/sha256:([0-9a-f]{64})/g), (m) => m[1]) : [];
+  if (prints.length) {
+    prints.forEach((fp, i) => rows.push({ label: i === 0 ? 'Document SHA-256' : prints.length === 2 ? 'Certified copy SHA-256' : `Document ${i + 1} SHA-256`, val: fp, mono: true }));
+  } else if (text) {
+    rows.push({ label: 'Arguments', val: text.length > 300 ? `${text.slice(0, 300)}…` : text, mono: true });
+  } else if (tx.call_args) {
+    rows.push({ label: 'Arguments', val: tx.call_args.length > 128 ? `${tx.call_args.slice(0, 128)}…` : tx.call_args, mono: true });
+  }
+  return rows;
 }
 
 interface FileEvent {
@@ -906,6 +936,7 @@ const ExplorerPage: React.FC = () => {
                 { label: 'Timestamp', val: sfTime(selectedTx.timestamp) },
                 { label: 'Signature', val: selectedTx.signature.slice(0, 32) + '…', mono: true },
                 ...(selectedTx.memo ? [{ label: 'Memo', val: selectedTx.memo }] : []),
+                ...callRows(selectedTx),
               ] as DetailRow[]).map(({ label, val, mono, href }) => (
                 <div key={label} className="flex justify-between items-start gap-4 py-1.5 border-b border-gray-700/50 last:border-0">
                   <span className="text-gray-400 shrink-0">{label}</span>

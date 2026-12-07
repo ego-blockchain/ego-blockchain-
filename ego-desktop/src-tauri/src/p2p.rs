@@ -11413,6 +11413,7 @@ P2PMessage::FileRequest { cid, requester_addr, requester_endpoint } => {
                 return;
             }
             let (site, col, author, key, ts) = (record.site.clone(), record.col.clone(), record.author.clone(), record.key.clone(), record.ts);
+            crate::site_db::prepare_host(&site).await;
             let outcome = tokio::task::spawn_blocking(move || {
                 let me = crate::ledger::Ledger::load().address;
                 (me, crate::site_db::host_write(record))

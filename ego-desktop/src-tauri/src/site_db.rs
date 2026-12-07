@@ -17,10 +17,8 @@ pub const MAX_VALUE_BYTES: usize = 64 * 1024;
 const DEFAULT_VALUE_BYTES: usize = 4 * 1024;
 const MAX_KEY: usize = 128;
 const MAX_COLLECTIONS: usize = 32;
-const MAX_RECORDS_PER_COLLECTION: usize = 20_000;
 const OWN_SITE_BYTES: u64 = 100 * 1024 * 1024;
-const AUTHOR_WRITES_PER_MINUTE: u32 = 30;
-const SITE_WRITES_PER_MINUTE: u32 = 600;
+const GB: u64 = 1_000_000_000;
 const MAX_ANSWER_BYTES: usize = 2 * 1024 * 1024;
 const MAX_LIST: usize = 500;
 const CLOCK_SKEW_MS: i64 = 10 * 60 * 1000;
@@ -151,8 +149,69 @@ fn root() -> PathBuf {
     crate::ledger::data_dir().join("sitedb")
 }
 
-fn table_path(site: &str, col: &str) -> Option<PathBuf> {
-    (crate::eo_names::valid_name(site) && (col == HIDDEN || valid_col_name(col))).then(|| root().join(site).join(format!("{col}.json")))
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Limits {
+    pub records_per_collection: u64,
+    pub site_writes_per_minute: u32,
+    pub author_writes_per_minute: u32,
+}
+
+pub fn limits(paid_bytes: u64) -> Limits {
+    let (records_per_collection, site_writes_per_minute, author_writes_per_minute) = match paid_bytes {
+        0 => (20_000, 600, 30),
+        b if b < 200 * GB => (250_000, 3_000, 60),
+        b if b < 1_000 * GB => (2_000_000, 12_000, 120),
+        _ => (10_000_000, 30_000, 120),
+    };
+    Limits { records_per_collection, site_writes_per_minute, author_writes_per_minute }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Plans {
+    pub hosting_bytes: u64,
+    pub hosting_hosts: Vec<String>,
+    pub storage_bytes: u64,
+    pub storage_hosts: Vec<String>,
+    pub stored_files: u64,
+}
+
+impl Plans {
+    pub fn paid(&self) -> u64 {
+        self.hosting_bytes.saturating_add(self.storage_bytes)
+    }
+
+    pub fn keeps(&self, owner: &str, me: &str) -> bool {
+        !me.is_empty() && (owner == me || self.hosting_hosts.iter().any(|h| h == me) || self.storage_hosts.iter().any(|h| h == me))
+    }
+
+    pub fn keepers(&self, owner: &str) -> Vec<String> {
+        let mut out = vec![owner.to_string()];
+        out.extend(self.hosting_hosts.iter().cloned());
+        out.extend(self.storage_hosts.iter().cloned());
+        let mut seen = HashSet::new();
+        out.retain(|a| !a.is_empty() && seen.insert(a.clone()));
+        out
+    }
+
+    pub fn allowance(&self, site_files: u64, own_node: bool) -> u64 {
+        let paid = self.hosting_bytes.saturating_sub(site_files).saturating_add(self.storage_bytes.saturating_sub(self.stored_files));
+        if own_node {
+            paid.max(OWN_SITE_BYTES)
+        } else {
+            paid
+        }
+    }
+}
+
+pub fn plans_of(owner: &str, now: i64) -> Plans {
+    let hosting_bytes = crate::site_mirror::plan_bytes(owner, now);
+    let hosting_hosts = if hosting_bytes > 0 { crate::chain_db::hosting_plan_hosts(owner) } else { Vec::new() };
+    let ov = crate::drs::Ov::new(crate::chain_db::global_db());
+    let (storage_bytes, storage_hosts, stored_files) = match crate::storage_pay::active_plan(&ov, owner, now) {
+        Some(p) if p.bytes > 0 => (p.bytes, crate::storage_pay::plan_hosts(&ov, owner), crate::storage_pay::owned_bytes(&ov, owner)),
+        _ => (0, Vec::new(), 0),
+    };
+    Plans { hosting_bytes, hosting_hosts, storage_bytes, storage_hosts, stored_files }
 }
 
 fn store_lock() -> &'static Mutex<()> {
@@ -160,17 +219,151 @@ fn store_lock() -> &'static Mutex<()> {
     L.get_or_init(Default::default)
 }
 
-fn load_table(site: &str, col: &str) -> Table {
-    table_path(site, col).and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+pub fn open_store(path: &std::path::Path) -> Result<rocksdb::DB, String> {
+    let mut o = rocksdb::Options::default();
+    o.create_if_missing(true);
+    o.set_max_open_files(64);
+    o.set_write_buffer_size(8 * 1024 * 1024);
+    o.set_compression_type(rocksdb::DBCompressionType::Lz4);
+    rocksdb::DB::open(&o, path).map_err(|e| e.to_string())
 }
 
-fn save_table(site: &str, col: &str, t: &Table) -> Result<(), String> {
-    let path = table_path(site, col).ok_or("Bad collection name.")?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+fn store() -> Option<&'static rocksdb::DB> {
+    static S: OnceLock<Option<rocksdb::DB>> = OnceLock::new();
+    S.get_or_init(|| {
+        let _ = std::fs::create_dir_all(root());
+        let db = open_store(&root().join("store")).ok()?;
+        import_old_tables(&db);
+        Some(db)
+    })
+    .as_ref()
+}
+
+fn import_old_tables(db: &rocksdb::DB) {
+    let Ok(sites) = std::fs::read_dir(root()) else { return };
+    for site in sites.flatten().filter(|e| e.path().is_dir()) {
+        let Ok(files) = std::fs::read_dir(site.path()) else { continue };
+        for f in files.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")) {
+            let table: Table = std::fs::read(f.path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            for r in table.into_values() {
+                let _ = put_record(db, r, u64::MAX);
+            }
+            let _ = std::fs::rename(f.path(), f.path().with_extension("json.imported"));
+        }
     }
-    let bytes = serde_json::to_vec(t).map_err(|e| e.to_string())?;
-    crate::utils::atomic_write(&path, &bytes).map_err(|e| e.to_string())
+}
+
+fn joined(tag: &[u8], parts: &[&[u8]]) -> Vec<u8> {
+    let mut k = tag.to_vec();
+    for p in parts {
+        k.push(0);
+        k.extend_from_slice(p);
+    }
+    k
+}
+
+fn record_key(site: &str, col: &str, author: &str, key: &str) -> Vec<u8> {
+    joined(b"r", &[site.as_bytes(), col.as_bytes(), author.as_bytes(), key.as_bytes()])
+}
+
+fn time_prefix(site: &str, col: &str) -> Vec<u8> {
+    let mut k = joined(b"t", &[site.as_bytes(), col.as_bytes()]);
+    k.push(0);
+    k
+}
+
+fn time_key(site: &str, col: &str, ts: i64, author: &str, key: &str) -> Vec<u8> {
+    let mut k = time_prefix(site, col);
+    k.extend_from_slice(&(ts.max(0) as u64).to_be_bytes());
+    k.extend_from_slice(author.as_bytes());
+    k.push(0);
+    k.extend_from_slice(key.as_bytes());
+    k
+}
+
+fn bytes_key(site: &str) -> Vec<u8> {
+    joined(b"b", &[site.as_bytes()])
+}
+
+fn count_key(site: &str, col: &str) -> Vec<u8> {
+    joined(b"n", &[site.as_bytes(), col.as_bytes()])
+}
+
+fn read_u64(db: &rocksdb::DB, key: &[u8]) -> u64 {
+    db.get(key).ok().flatten().and_then(|v| v.get(..8).and_then(|b| b.try_into().ok())).map(u64::from_le_bytes).unwrap_or(0)
+}
+
+pub fn site_bytes(db: &rocksdb::DB, site: &str) -> u64 {
+    read_u64(db, &bytes_key(site))
+}
+
+pub fn record_count(db: &rocksdb::DB, site: &str, col: &str) -> u64 {
+    read_u64(db, &count_key(site, col))
+}
+
+pub fn put_record(db: &rocksdb::DB, r: DbRecord, max_records: u64) -> Result<bool, String> {
+    let rk = record_key(&r.site, &r.col, &r.author, &r.key);
+    let old_raw = db.get(&rk).map_err(|e| e.to_string())?;
+    let old: Option<DbRecord> = old_raw.as_deref().and_then(|b| serde_json::from_slice(b).ok());
+    if old.as_ref().is_some_and(|o| o.ts >= r.ts) {
+        return Ok(false);
+    }
+    if old.is_none() && record_count(db, &r.site, &r.col) >= max_records {
+        return Err(format!("\"{}\" is full ({max_records} records). A bigger hosting or storage plan raises the limit.", r.col));
+    }
+    let raw = serde_json::to_vec(&r).map_err(|e| e.to_string())?;
+    let mut batch = rocksdb::WriteBatch::default();
+    if let Some(o) = &old {
+        batch.delete(time_key(&o.site, &o.col, o.ts, &o.author, &o.key));
+    } else {
+        batch.put(count_key(&r.site, &r.col), (record_count(db, &r.site, &r.col) + 1).to_le_bytes());
+    }
+    let used = site_bytes(db, &r.site) as i128 - old_raw.map_or(0, |b| b.len() as i128) + raw.len() as i128;
+    batch.put(bytes_key(&r.site), (used.max(0) as u64).to_le_bytes());
+    batch.put(time_key(&r.site, &r.col, r.ts, &r.author, &r.key), b"");
+    batch.put(&rk, raw);
+    db.write(batch).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+pub fn newest_records(db: &rocksdb::DB, site: &str, col: &str, since: i64, limit: usize, max_bytes: usize) -> Vec<DbRecord> {
+    let prefix = time_prefix(site, col);
+    let mut upper = prefix.clone();
+    upper.push(0xFF);
+    let mut out = Vec::new();
+    let mut bytes = 0usize;
+    for item in db.iterator(rocksdb::IteratorMode::From(&upper, rocksdb::Direction::Reverse)) {
+        let Ok((k, _)) = item else { break };
+        if !k.starts_with(&prefix) || k.len() < prefix.len() + 8 {
+            break;
+        }
+        let ts = u64::from_be_bytes(k[prefix.len()..prefix.len() + 8].try_into().unwrap_or([0; 8])) as i64;
+        if ts <= since || out.len() >= limit {
+            break;
+        }
+        let rest = &k[prefix.len() + 8..];
+        let Some(cut) = rest.iter().position(|b| *b == 0) else { continue };
+        let (author, key) = (String::from_utf8_lossy(&rest[..cut]), String::from_utf8_lossy(&rest[cut + 1..]));
+        let Some(raw) = db.get(record_key(site, col, &author, &key)).ok().flatten() else { continue };
+        bytes += raw.len();
+        if bytes > max_bytes && !out.is_empty() {
+            break;
+        }
+        if let Ok(r) = serde_json::from_slice::<DbRecord>(&raw) {
+            out.push(r);
+        }
+    }
+    out
+}
+
+fn stored_sites(db: &rocksdb::DB) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in db.iterator(rocksdb::IteratorMode::From(b"b\0", rocksdb::Direction::Forward)) {
+        let Ok((k, _)) = item else { break };
+        let Some(site) = k.strip_prefix(b"b\0") else { break };
+        out.push(String::from_utf8_lossy(site).to_string());
+    }
+    out
 }
 
 fn row_key(r: &DbRecord) -> String {
@@ -186,23 +379,12 @@ pub fn merge(table: &mut Table, r: DbRecord) -> bool {
     true
 }
 
-fn site_db_bytes(site: &str) -> u64 {
-    std::fs::read_dir(root().join(site))
-        .map(|d| d.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum())
-        .unwrap_or(0)
-}
-
 fn record_bytes(r: &DbRecord) -> u64 {
     (r.value.len() + r.key.len() + r.author.len() + r.pubkey.len() + r.sig.len() + r.dil_pubkey.len() + r.dil_sig.len() + 200) as u64
 }
 
-fn allowed_bytes(owner: &str, me: &str, site: &str, now: i64) -> u64 {
-    let plan = crate::site_mirror::plan_bytes(owner, now);
-    if plan == 0 {
-        return if owner == me { OWN_SITE_BYTES } else { 0 };
-    }
-    let used = crate::site_mirror::held_site_bytes(owner).saturating_add(crate::site_mirror::held_site_names(owner).iter().filter(|n| n.as_str() != site).map(|n| site_db_bytes(n)).sum());
-    plan.saturating_sub(used)
+fn owner_db_bytes(db: &rocksdb::DB, owner: &str) -> u64 {
+    crate::eo_names::names_of(owner).iter().map(|n| site_bytes(db, &n.name)).sum()
 }
 
 fn writes() -> &'static Mutex<HashMap<String, (i64, u32)>> {
@@ -225,15 +407,30 @@ fn under_limit(key: String, limit: u32, now: i64) -> bool {
 }
 
 pub fn i_keep(owner: &str, me: &str, now: i64) -> bool {
-    !me.is_empty() && (owner == me || crate::site_mirror::keeps(owner, me, now))
+    !me.is_empty() && (owner == me || plans_of(owner, now).keeps(owner, me))
 }
 
 fn local_rules(owner: &str, me: &str, site: &str) -> Result<Rules, String> {
     let m = if owner == me { crate::site_mirror::own_manifest(me, site) } else { crate::site_mirror::held_manifest(owner, site) };
-    let m = m.ok_or("This computer doesn't have the site's files yet.")?;
+    let m = m.or_else(|| crate::eo_web::load_cached(site).filter(|m| m.owner == owner)).ok_or("This computer doesn't have the site's files yet.")?;
     let f = m.files.iter().find(|f| f.path == RULES_PATH).ok_or("This site has no ego-db.json, so it has no database.")?;
     let bytes = if owner == me { crate::site_mirror::own_file(me, &f.cid) } else { crate::site_mirror::held_file(&f.cid) };
-    parse_rules(&bytes.ok_or("ego-db.json isn't on this computer yet.")?)
+    let bytes = bytes.or_else(|| crate::eo_web::verified_cached_file(&f.cid)).ok_or("ego-db.json isn't on this computer yet.")?;
+    parse_rules(&bytes)
+}
+
+pub async fn prepare_host(site: &str) {
+    let me = crate::ledger::Ledger::load().address;
+    let s = site.to_string();
+    let missing = tokio::task::spawn_blocking(move || {
+        let now = chrono::Utc::now().timestamp();
+        crate::eo_names::owner_of(&s, now).filter(|o| i_keep(o, &me, now)).is_some_and(|o| local_rules(&o, &me, &s).is_err())
+    })
+    .await
+    .unwrap_or(false);
+    if missing {
+        let _ = site_rules(site).await;
+    }
 }
 
 fn check(r: &DbRecord, owner: &str, rules: &Rules, now_ms: i64) -> Result<(), String> {
@@ -255,30 +452,26 @@ fn check(r: &DbRecord, owner: &str, rules: &Rules, now_ms: i64) -> Result<(), St
 fn keep(r: DbRecord, me: &str, now_ms: i64, rate_limited: bool) -> Result<bool, String> {
     let now = now_ms / 1000;
     let owner = crate::eo_names::owner_of(&r.site, now).ok_or("Nobody owns this .eo name.")?;
-    if !i_keep(&owner, me, now) {
-        return Err("This computer doesn't keep this site.".into());
+    let plans = plans_of(&owner, now);
+    if !(owner == me || plans.keeps(&owner, me)) {
+        return Err("This computer doesn't keep this site's database.".into());
     }
     let rules = local_rules(&owner, me, &r.site)?;
     check(&r, &owner, &rules, now_ms)?;
+    let lim = limits(plans.paid());
     if rate_limited
-        && (!under_limit(format!("{}|{}", r.site, r.author), AUTHOR_WRITES_PER_MINUTE, now) || !under_limit(r.site.clone(), SITE_WRITES_PER_MINUTE, now))
+        && (!under_limit(format!("{}|{}", r.site, r.author), lim.author_writes_per_minute, now)
+            || !under_limit(r.site.clone(), lim.site_writes_per_minute, now))
     {
         return Err("Too many writes right now. Try again in a minute.".into());
     }
+    let db = store().ok_or("This computer's site database could not be opened.")?;
     let _guard = store_lock().lock().unwrap_or_else(|e| e.into_inner());
-    if site_db_bytes(&r.site).saturating_add(record_bytes(&r)) > allowed_bytes(&owner, me, &r.site, now) {
-        return Err("This site's database is full. The owner needs a bigger hosting plan.".into());
+    let site_files = crate::site_mirror::held_site_bytes(&owner);
+    if owner_db_bytes(db, &owner).saturating_add(record_bytes(&r)) > plans.allowance(site_files, owner == me) {
+        return Err("This site's database is full. A bigger hosting or storage plan gives it more room.".into());
     }
-    let mut table = load_table(&r.site, &r.col);
-    if table.len() >= MAX_RECORDS_PER_COLLECTION && !table.contains_key(&row_key(&r)) {
-        return Err(format!("\"{}\" is full ({MAX_RECORDS_PER_COLLECTION} records).", r.col));
-    }
-    let (site, col) = (r.site.clone(), r.col.clone());
-    let changed = merge(&mut table, r);
-    if changed {
-        save_table(&site, &col, &table)?;
-    }
-    Ok(changed)
+    put_record(db, r, lim.records_per_collection)
 }
 
 pub fn host_write(r: DbRecord) -> Result<bool, String> {
@@ -288,20 +481,23 @@ pub fn host_write(r: DbRecord) -> Result<bool, String> {
 
 pub fn host_answer(site: &str, cols: &[String], since: i64, limit: usize) -> Option<Vec<DbRecord>> {
     let me = crate::ledger::Ledger::load().address;
-    let owner = crate::eo_names::owner_of(site, chrono::Utc::now().timestamp())?;
-    if !i_keep(&owner, &me, chrono::Utc::now().timestamp()) {
+    let now = chrono::Utc::now().timestamp();
+    let owner = crate::eo_names::owner_of(site, now)?;
+    if !i_keep(&owner, &me, now) {
         return None;
     }
+    let db = store()?;
+    let limit = limit.clamp(1, MAX_LIST * 2);
     let mut all: Vec<DbRecord> = cols
         .iter()
         .take(4)
-        .flat_map(|c| load_table(site, c).into_values())
-        .filter(|r| r.ts > since && r.owner == owner)
+        .flat_map(|c| newest_records(db, site, c, since, limit, MAX_ANSWER_BYTES))
+        .filter(|r| r.owner == owner)
         .collect();
     all.sort_by(|a, b| b.ts.cmp(&a.ts));
     let mut out = Vec::new();
     let mut bytes = 0usize;
-    for r in all.into_iter().take(limit.clamp(1, MAX_LIST * 2)) {
+    for r in all.into_iter().take(limit) {
         bytes += record_bytes(&r) as usize;
         if bytes > MAX_ANSWER_BYTES {
             break;
@@ -309,6 +505,35 @@ pub fn host_answer(site: &str, cols: &[String], since: i64, limit: usize) -> Opt
         out.push(r);
     }
     Some(out)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Usage {
+    pub has_database: bool,
+    pub used_bytes: u64,
+    pub allowed_bytes: u64,
+    pub hosting_bytes: u64,
+    pub storage_bytes: u64,
+    pub keepers: usize,
+    pub limits: Limits,
+}
+
+pub fn usage(site: &str) -> Usage {
+    let me = crate::ledger::Ledger::load().address;
+    let now = chrono::Utc::now().timestamp();
+    let owner = crate::eo_names::owner_of(site, now).unwrap_or_else(|| me.clone());
+    let plans = plans_of(&owner, now);
+    let has_database = local_rules(&owner, &me, site).is_ok();
+    let used_bytes = store().map(|db| site_bytes(db, site)).unwrap_or(0);
+    Usage {
+        has_database,
+        used_bytes,
+        allowed_bytes: plans.allowance(crate::site_mirror::held_site_bytes(&owner), owner == me),
+        hosting_bytes: plans.hosting_bytes,
+        storage_bytes: plans.storage_bytes,
+        keepers: plans.keepers(&owner).len(),
+        limits: limits(plans.paid()),
+    }
 }
 
 fn cache() -> &'static Mutex<HashMap<(String, String), Table>> {
@@ -375,10 +600,8 @@ pub fn on_ack(site: String, col: String, author: String, key: String, ts: i64, o
 }
 
 fn hosts_of(owner: &str, me: &str) -> Vec<String> {
-    let mut out = vec![owner.to_string()];
-    out.extend(crate::chain_db::hosting_plan_hosts(owner));
-    let mut seen = HashSet::new();
-    out.retain(|a| a != me && !a.is_empty() && seen.insert(a.clone()));
+    let mut out = plans_of(owner, chrono::Utc::now().timestamp()).keepers(owner);
+    out.retain(|a| a != me);
     out
 }
 
@@ -628,18 +851,39 @@ pub fn set_consent(site: &str, allow: bool) {
 }
 
 fn newest(site: &str, cols: &[String]) -> i64 {
-    cols.iter().flat_map(|c| load_table(site, c).into_values().map(|r| r.ts)).max().unwrap_or(0)
+    let Some(db) = store() else { return 0 };
+    cols.iter().filter_map(|c| newest_records(db, site, c, 0, 1, usize::MAX).first().map(|r| r.ts)).max().unwrap_or(0)
 }
 
 pub async fn sync_loop() {
     tokio::time::sleep(Duration::from_secs(120)).await;
     loop {
-        let jobs = tokio::task::spawn_blocking(|| {
+        let sites = tokio::task::spawn_blocking(|| {
+            let me = crate::ledger::Ledger::load().address;
+            let mut sites: Vec<String> = crate::site_mirror::held_sites().into_iter().map(|(_, s)| s).collect();
+            sites.extend(store().map(stored_sites).unwrap_or_default());
+            if !me.is_empty() {
+                let ov = crate::drs::Ov::new(crate::chain_db::global_db());
+                for owner in crate::storage_pay::host_plans(&ov, &me) {
+                    sites.extend(crate::eo_names::names_of(&owner).into_iter().map(|n| n.name));
+                }
+            }
+            let mut seen = HashSet::new();
+            sites.retain(|s| seen.insert(s.clone()));
+            sites
+        })
+        .await
+        .unwrap_or_default();
+        for site in &sites {
+            prepare_host(site).await;
+        }
+        let jobs = tokio::task::spawn_blocking(move || {
             let me = crate::ledger::Ledger::load().address;
             let now = chrono::Utc::now().timestamp();
             let mut jobs = Vec::new();
-            for (owner, site) in crate::site_mirror::held_sites() {
-                if crate::eo_names::owner_of(&site, now).as_deref() != Some(owner.as_str()) || !i_keep(&owner, &me, now) {
+            for site in sites {
+                let Some(owner) = crate::eo_names::owner_of(&site, now) else { continue };
+                if !i_keep(&owner, &me, now) {
                     continue;
                 }
                 let Ok(rules) = local_rules(&owner, &me, &site) else { continue };
@@ -758,6 +1002,64 @@ mod tests {
         del.deleted = true;
         merge(&mut t, del);
         assert!(view(&t, &hidden, "comments", "", &me, true, None, 10).is_empty());
+    }
+
+    fn temp_store(tag: &str) -> (rocksdb::DB, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("ego-sitedb-{tag}-{}-{}", std::process::id(), rand::random::<u32>()));
+        (open_store(&dir).unwrap(), dir)
+    }
+
+    #[test]
+    fn the_store_keeps_the_newest_write_and_counts_bytes_and_records() {
+        let (db, dir) = temp_store("newest");
+        let (owner_seed, a, b) = ([5u8; 32], [6u8; 32], [7u8; 32]);
+        let owner = author_of(&owner_seed).unwrap();
+        assert!(put_record(&db, signed(&a, &owner, "comments", "k", r#""v1""#, 10), 100).unwrap());
+        let after_one = site_bytes(&db, "myshop");
+        assert!(after_one > 0);
+        assert!(put_record(&db, signed(&a, &owner, "comments", "k", r#""v2""#, 20), 100).unwrap());
+        assert!(!put_record(&db, signed(&a, &owner, "comments", "k", r#""old""#, 15), 100).unwrap(), "an older write never replaces a newer one");
+        assert_eq!(record_count(&db, "myshop", "comments"), 1, "replacing a record doesn't count it twice");
+        assert!(put_record(&db, signed(&b, &owner, "comments", "k", r#""bob""#, 30), 100).unwrap());
+        assert_eq!(record_count(&db, "myshop", "comments"), 2);
+        let rows = newest_records(&db, "myshop", "comments", 0, 10, usize::MAX);
+        assert_eq!(rows.iter().map(|r| r.ts).collect::<Vec<_>>(), vec![30, 20], "newest first, and the replaced version is gone from the index");
+        assert_eq!(newest_records(&db, "myshop", "comments", 20, 10, usize::MAX).len(), 1, "only records newer than since");
+        assert_eq!(newest_records(&db, "myshop", "comments", 0, 1, usize::MAX).len(), 1);
+        assert!(newest_records(&db, "myshop", "other", 0, 10, usize::MAX).is_empty());
+        assert!(newest_records(&db, "othershop", "comments", 0, 10, usize::MAX).is_empty());
+        assert!(put_record(&db, signed(&owner_seed, &owner, "comments", "z", r#""x""#, 40), 2).is_err(), "a full collection refuses new records");
+        assert!(put_record(&db, signed(&a, &owner, "comments", "k", r#""v3""#, 50), 2).unwrap(), "but its existing records can still change");
+        assert_eq!(stored_sites(&db), vec!["myshop".to_string()]);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn paying_for_hosting_or_storage_buys_room_and_speed() {
+        let free = limits(0);
+        let small = limits(50 * GB);
+        let big = limits(500 * GB);
+        let huge = limits(5_000 * GB);
+        assert!(free.records_per_collection < small.records_per_collection);
+        assert!(small.records_per_collection < big.records_per_collection && big.records_per_collection < huge.records_per_collection);
+        assert!(free.site_writes_per_minute < small.site_writes_per_minute && small.site_writes_per_minute < big.site_writes_per_minute);
+
+        let nothing = Plans::default();
+        assert_eq!(nothing.allowance(0, true), OWN_SITE_BYTES, "without a plan the owner's computer still keeps 100 MB");
+        assert_eq!(nothing.allowance(0, false), 0, "and no other computer keeps anything");
+
+        let hosting = Plans { hosting_bytes: 50 * GB, hosting_hosts: vec!["h1".into(), "h2".into(), "h3".into()], ..Default::default() };
+        assert_eq!(hosting.allowance(10 * GB, false), 40 * GB, "site files come out of the hosting plan first");
+
+        let storage = Plans { storage_bytes: 200 * GB, storage_hosts: vec!["s1".into(), "s2".into(), "s3".into()], stored_files: 150 * GB, ..Default::default() };
+        assert_eq!(storage.allowance(0, false), 50 * GB, "a storage plan's free space counts too");
+        assert!(storage.keeps("owner", "s2") && !storage.keeps("owner", "h1"));
+
+        let both = Plans { hosting_bytes: 50 * GB, hosting_hosts: vec!["h1".into(), "x".into()], storage_bytes: 200 * GB, storage_hosts: vec!["s1".into(), "x".into()], stored_files: 0 };
+        assert_eq!(both.allowance(0, false), 250 * GB);
+        assert_eq!(both.paid(), 250 * GB);
+        assert_eq!(both.keepers("owner"), vec!["owner".to_string(), "h1".into(), "x".into(), "s1".into()], "each keeper once, the owner first");
     }
 
     #[test]

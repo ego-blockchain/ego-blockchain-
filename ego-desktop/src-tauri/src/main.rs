@@ -1385,6 +1385,10 @@ fn main() {
                 crate::ego_browser::window_event(&event);
                 return;
             }
+            if crate::ego_browser::is_prompt(event.window().label()) {
+                crate::ego_browser::prompt_event(&event);
+                return;
+            }
             match event.event() {
                 tauri::WindowEvent::CloseRequested { api, .. } => {
                     hide_main(event.window());
@@ -1721,6 +1725,7 @@ fn main() {
             commands::hosting::deploy_site,
             commands::hosting::deploy_site_begin,
             commands::hosting::deploy_site_file,
+            commands::hosting::deploy_site_text,
             commands::hosting::finalize_deploy,
             commands::hosting::get_hosted_sites,
             commands::hosting::undeploy_site,
@@ -1740,10 +1745,14 @@ fn main() {
             commands::hosting::open_in_browser,
             commands::eo_name::eo_name_info,
             commands::eo_name::my_eo_names,
+            commands::eo_name::eo_db_usage,
             commands::eo_name::eo_site_url,
             commands::eo_name::eo_sharing,
             commands::eo_name::set_eo_sharing,
             ego_browser::open_ego_browser,
+            ego_browser::ego_browser_prompt,
+            ego_browser::ego_browser_prompt_ready,
+            ego_browser::ego_browser_answer,
             commands::eo_name::register_eo_name,
             commands::eo_name::give_eo_name,
             commands::hosting::approve_python_site,

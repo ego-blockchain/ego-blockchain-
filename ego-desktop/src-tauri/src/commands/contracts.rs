@@ -91,7 +91,7 @@ fn err(msg: impl Into<String>) -> EgoDesktopError {
     EgoDesktopError::WalletError(msg.into())
 }
 
-fn is_contract_address(addr: &str) -> bool {
+pub(crate) fn is_contract_address(addr: &str) -> bool {
     (addr.len() == 40 && addr.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
         || (addr.starts_with("egot1") && addr.len() <= 100)
 }

@@ -80,9 +80,9 @@ Formatting: use `###` for section/category headers in responses. Use `-` bullet 
 - `run_view_change_monitor()` background task checks every 3s.
 
 ## WASM Smart Contracts (ego-vm)
-- Runtime: wasmtime 25 with fuel metering (gas limit). Cross-contract calls supported.
-- Parallel batch scheduling via rayon. Deploy TX = WASM bytecode on-chain. Call TX = entrypoint + args.
-- `ego-vm` already complete. Contracts stored at `%LOCALAPPDATA%/EgoDesktop/contracts/`.
+- Runtime: wasmtime 40 with fuel metering. Deploy TX = WASM bytecode on chain (0.8 EGOC). Call TX = entrypoint + args (0.6 EGOC).
+- Every node runs deploy and call transactions from final blocks and keeps contract state in RocksDB, so all nodes hold the same state. A call is dry-run on your own node first; if it would fail it is not sent.
+- Limits today: contracts can't move EGOC yet (a call only pays its fee); stored values are u64 numbers under literal string keys; text lives in the signed call arguments and the contract's activity log (the guestbook pattern).
 
 ## dApp IDE — Deploy Tab
 - **Network selector**: Testnet (default) or Mainnet.
@@ -92,20 +92,26 @@ Formatting: use `###` for section/category headers in responses. Use `-` bullet 
 - Workflow: Write Urego → Compile → Dry Run (optional) → Deploy to Testnet → Deploy to Mainnet.
 
 ## Urego (smart contract language)
-Rust-inspired, compiles to WASM/EGO bytecode. Key concepts:
-- `state` = on-chain storage. `msg.sender` = caller. `require(cond, "msg")` = revert. `emit Event(...)` = log.
-- Types: u64, u128, address, bool, string, bytes, map<K,V>. Public fns by default; `priv fn` for private.
+Rust-inspired, compiles to WASM. Only `pub fn` functions are callable (they form the ABI). Write code in this style, which the compiler accepts (it is what the dApp IDE templates use):
 ```urego
-contract Token {
-  state balance: map<address, u64>;
-  fn init(supply: u64) { self.balance[msg.sender] = supply; }
-  fn transfer(to: address, amt: u64) {
-    require(self.balance[msg.sender] >= amt, "low balance");
-    self.balance[msg.sender] -= amt; self.balance[to] += amt;
-    emit Transfer(msg.sender, to, amt);
-  }
+contract Guestbook {
+    pub fn init() {
+        storage.set("entries", 0);
+    }
+
+    pub fn sign(message: String) {
+        let n: u64 = storage.get_u64("entries");
+        storage.set("entries", n + 1);
+        events.emit("signed", n + 1);
+    }
+
+    pub fn entries() -> u64 {
+        return storage.get_u64("entries");
+    }
 }
 ```
+- `storage.set("key", value)` / `storage.get_u64("key")`: keys are string literals, values u64. `assert(cond, "message")` stops a call. `events.emit("topic", value)` logs.
+- `String` arguments are kept in the call's signed arguments and the activity log, which pages read back.
 
 ## TypeScript / JS SDK (@ego-blockchain/sdk)
 - Located at `sdk/src/index.ts`. `createClient(options?)` factory, default endpoint `http://127.0.0.1:47395`.
@@ -252,7 +258,37 @@ Advanced: EGO-50 MEV Protection, EGO-51 Fee Market, EGO-52 Governance, EGO-53 DI
 - **Not implemented**: Shielded-to-shielded transfers, which would hide amounts too and remove the need for denominations.
 
 ## App pages
-Wallet (send/receive/QR), Storage (AES-256-GCM upload/download), EgoSafe (encrypt+share egoshare1 bundles), Explorer (live blocks/txs from RocksDB), Earnings (rewards + session counter), Messenger (P2P E2E encrypted chat via DHT inbox), Settings (PIN/recovery/QR keys), Contracts (deploy/call Urego with testnet/mainnet selector + dry run), Coverage, Staking, Market (live prices & charts), Governance (DAO proposals + two-type voting), Compute (GPU/CPU rental marketplace, AI Workspace, GPU clusters).
+Wallet (send/receive/QR), Storage (AES-256-GCM upload/download), EgoSafe (encrypt+share egoshare1 bundles), Explorer (live blocks/txs from RocksDB), Earnings (rewards + session counter), Messenger (P2P E2E encrypted chat via DHT inbox), Settings (PIN/recovery/QR keys), Contracts (deploy/call Urego with testnet/mainnet selector + dry run), dApp IDE (write, compile, deploy, preview, publish as .eo site), Hosting (.eo names, publish websites, hosting plans, Ego Browser), Coverage, Staking, Market (live prices & charts), Governance (DAO proposals + two-type voting), Compute (GPU/CPU rental marketplace, AI Workspace, GPU clusters).
+
+## Websites: .eo names and Hosting
+- A `.eo` name (like `myshop.eo`) is registered on the Ego chain: Hosting → My .eo names → Get a new .eo name → Register. About 5 EGOC per year; 3 to 63 lowercase letters, digits or hyphens; renew or give to another wallet. No registrar or company in between.
+- Publish: Hosting → Publish a site next to the name (or type the name under Your domain) → pick the folder with `index.html` at the top → Publish. Static files only (HTML, CSS, JS, images, fonts, JSON). A domain you own (like `myshop.com`) works too: publish under it and point its nameservers to Ego.
+- Who serves it: the owner's computer while Ego Desktop runs, the 3 hosts of the owner's hosting plan (keeps it online while the PC is off), and visitors who opened it (help serve is on by default).
+- Safety: every file is checked against its BLAKE2s fingerprint before showing; the file list is signed by the owner with Ed25519 and Dilithium (a wrong Dilithium signature is always refused; from 2027-01-01 a pinned owner's list without one is refused too); node links use X25519 + ML-KEM-768. No SSL certificate is needed because the page reaches the browser from inside the same computer.
+- Opening .eo sites: Ego Desktop's Ego Browser, or the Explorer tab (between Storage and Chat) in Ego Wallet on iPhone, which checks the owner's signature (two gateways must agree on the owner) and every file itself. Normal browsers can't open .eo on their own.
+- Sites are static. For data use Ego DB; for rules everyone must trust use a Urego contract.
+
+## Ego Browser
+- Built into Ego Desktop (Hosting → Ego Browser). Opens `.eo` sites at clean addresses like `myshop.eo`, plus any normal website or a Google search.
+- Tabs: + or Ctrl+T, Ctrl+W closes, Ctrl+Tab and Ctrl+1 to 9 switch, Ctrl+click or middle-click opens a background tab. The window's close button closes the whole browser.
+- Security label left of the address, click for details: Quantum-safe (lime, .eo signed with Ed25519 + Dilithium), Verified (teal, Ed25519 only), Your site, Secure (green, HTTPS with a checked certificate), Not secure (plain HTTP).
+- On `.eo` pages it offers `window.ego` (Ego DB and contract calls). Pages never get wallet keys.
+
+## Ego DB (databases for .eo sites)
+- The site adds `ego-db.json`: `{"collections": {"reviews": {"write": "anyone", "max_bytes": 1000}, "notes": {"write": "anyone", "private": true}, "news": {"write": "owner"}}}`. `anyone` = any wallet adds records and edits only its own; `owner` = only the site owner writes; `private` = encrypted for the writer, only their wallet reads it.
+- Page API in Ego Browser: `ego.db.add(col, value)`, `ego.db.put(col, key, value)`, `ego.db.get(col, key, author?)`, `ego.db.list(col, {author, limit})` (newest first, rows `{key, author, value, ts, mine}`), `ego.db.delete(col, key)`, `ego.db.hide(col, author, key)` (owner moderation), `ego.db.me()`. Values are any JSON.
+- The first write asks the visitor in a native Ego window; until then the site can read public data but `mine` stays false, so it can't tell who the visitor is.
+- Who keeps it depends on the owner's plans: without a plan only the owner's computer (100 MB, 20,000 records per collection, 600 writes/min per site, 30 per visitor). A hosting plan adds its 3 hosts and its space minus the site files; a storage plan adds its 3 hosts and its space minus files already stored, so a storage subscription works as database space even without hosting. Both add up. Tiers by total plan size: under 200 GB 250,000 records per collection (3,000/60 writes per minute), from 200 GB 2 million (12,000/120), from 1 TB 10 million (30,000/120).
+- Every record is signed by its writer (Ed25519 + Dilithium); the newest write per author and key wins; hosts keep records in their own RocksDB (apart from the chain DB) and sync every 10 minutes. The owner can hide but not edit records. Hosting → My .eo names shows each site's database use and room.
+- Limits: 64 KB per record, list returns at most 500. Not for money.
+
+## Contracts in websites (Ego apps)
+- A `.eo` site links to its contract with `ego-app.json` (`{"contract": "<address>"}`), signed with the site.
+- Page API in Ego Browser, the same as the dApp IDE Preview: `ego.read(fn, args)` (free, returns `{value, raw}`), `ego.send(fn, args)` (returns `{txHash, status}`), `ego.activity(limit)` (recent calls with `from`, `entrypoint`, `args_hex`, `ok`, `height`, `timestamp`), `ego.state(key)`, `ego.account()`, `ego.app()`. Args: text, a number, a list of numbers, or `{hex}`. Another contract: last argument `{contract: "<address>"}`.
+- Every `ego.send` opens a native Ego window with site, contract, function, arguments and fee (0.6 EGOC). Nothing is sent without approval; pages never see keys.
+- Publish from the dApp IDE: Deploy tab → Publish as .eo site → pick the .eo name → Publish. It uploads the `frontend/` files plus `ego-app.json`, then offers Open in Ego Browser.
+- Example: DocScan's Notarize writes a document's SHA-256 fingerprint into a Notary contract, so anyone can later prove the file existed at that block time and is unchanged.
+- The iPhone Explorer has no `window.ego` yet.
 
 ## Messenger
 - Bundle: `egocontact1:{addr}:{ed25519_hex}:{kyber_hex}:{name_b64}:{shared_key_hex}`. Encryption: AES-256-GCM.

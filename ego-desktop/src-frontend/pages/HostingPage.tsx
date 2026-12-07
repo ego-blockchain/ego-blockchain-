@@ -94,6 +94,190 @@ interface HostingAccess {
 }
 
 
+async function uploadFolder(
+  slug: string,
+  folder: string,
+  onProgress: (text: string) => void,
+): Promise<FinalizeFileEntry[]> {
+  const entries = await readDir(folder, { recursive: true });
+  const files = flattenDir(entries, folder, folder);
+  if (files.length === 0) throw new Error('No files found in selected folder.');
+  const finalized: FinalizeFileEntry[] = [];
+  let totalSize = 0;
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+    const label = file.name.length > 30 ? '…' + file.name.slice(-27) : file.name;
+    onProgress(`Uploading ${i + 1} / ${files.length}: ${label}`);
+    const result = await invoke<{ cid: string; size: number }>('deploy_site_file', {
+      name: slug,
+      file: { path: file.relativePath, source_path: file.absolutePath, mime_type: mimeForFile(file.name) },
+    });
+    totalSize += result.size;
+    if (totalSize > MAX_SITE_SIZE) throw new Error('Total site size exceeds 2 GB.');
+    finalized.push({ path: file.relativePath, cid: result.cid, mime_type: mimeForFile(file.name), size: result.size });
+  }
+  return finalized;
+}
+
+type UpdateMode = 'replace' | 'merge';
+
+function UpdateSitePanel({ site, onDone, onClose }: { site: HostedSite; onDone: () => void; onClose: () => void }) {
+  const [mode, setMode] = useState<UpdateMode>('merge');
+  const [folder, setFolder] = useState<string | null>(null);
+  const [picked, setPicked] = useState<FlatFile[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState('');
+  const [err, setErr] = useState('');
+  const [done, setDone] = useState('');
+  const label = site.custom_domain ?? `${site.name}.eo`;
+
+  async function pick() {
+    setErr('');
+    setDone('');
+    try {
+      const result = await dialogOpen({ directory: true, recursive: true, multiple: false, title: `Choose the folder for ${label}` });
+      if (!result || Array.isArray(result)) return;
+      const entries = await readDir(result as string, { recursive: true });
+      setFolder(result as string);
+      setPicked(flattenDir(entries, result as string, result as string));
+    } catch (e) {
+      setErr(String(e));
+    }
+  }
+
+  const existing = new Map(site.files.map(f => [f.path, f]));
+  const newPaths = new Set(picked.map(f => f.relativePath));
+  const added = picked.filter(f => !existing.has(f.relativePath)).length;
+  const changed = picked.length - added;
+  const removed = mode === 'replace' ? site.files.filter(f => !newPaths.has(f.path)).length : 0;
+  const kept = mode === 'merge' ? site.files.filter(f => !newPaths.has(f.path)).length : 0;
+  const keepsIndex = mode === 'merge' ? existing.has('/index.html') || newPaths.has('/index.html') : newPaths.has('/index.html');
+
+  async function update() {
+    if (!folder) return;
+    setBusy(true);
+    setErr('');
+    setDone('');
+    try {
+      setProgress('Preparing…');
+      await invoke('deploy_site_begin', { name: site.name, keepKey: mode === 'merge' });
+      const uploaded = await uploadFolder(site.name, folder, setProgress);
+      const uploadedPaths = new Set(uploaded.map(f => f.path));
+      const files = mode === 'merge'
+        ? [...site.files.filter(f => !uploadedPaths.has(f.path)), ...uploaded]
+        : uploaded;
+      setProgress('Publishing the new version…');
+      await invoke<HostedSite>('finalize_deploy', { name: site.name, files });
+      setDone(`${label} is updated: ${files.length} files. Visitors get the new version within a few minutes.`);
+      setFolder(null);
+      setPicked([]);
+      onDone();
+    } catch (e) {
+      setErr(String(e));
+    } finally {
+      setBusy(false);
+      setProgress('');
+    }
+  }
+
+  const choice = (m: UpdateMode, title: string, text: string) => (
+    <button
+      onClick={() => setMode(m)}
+      disabled={busy}
+      className={`flex-1 text-left rounded-xl border p-3 transition-colors ${mode === m ? 'border-lime-400 bg-lime-400/10' : 'border-gray-600 hover:border-gray-500'}`}
+    >
+      <div className={`text-sm font-semibold ${mode === m ? 'text-lime-300' : 'text-gray-200'}`}>{title}</div>
+      <div className="text-xs text-gray-400 mt-0.5">{text}</div>
+    </button>
+  );
+
+  return (
+    <div className="rounded-xl border border-gray-700 bg-gray-900/70 p-4 space-y-3">
+      <div className="flex items-center justify-between">
+        <div className="text-sm font-semibold">Update {label}</div>
+        <button onClick={onClose} disabled={busy} className="text-gray-500 hover:text-white text-lg leading-none">×</button>
+      </div>
+      <div className="flex gap-2">
+        {choice('merge', 'Add or change files', 'Files in the folder are added, or replace the ones with the same path. Everything else stays.')}
+        {choice('replace', 'Replace all files', 'The folder becomes the whole site. Files that are not in it are removed.')}
+      </div>
+      <div className="text-xs text-gray-500">
+        The name, domain, database and contract link stay the same. You don't need to remove the site first.
+      </div>
+      {busy ? (
+        <div className="text-sm text-blue-300 animate-pulse">{progress}</div>
+      ) : (
+        <button onClick={pick} className="w-full border-2 border-dashed border-gray-600 hover:border-lime-400/60 rounded-xl py-4 text-sm text-gray-300 transition-colors">
+          {folder ? `${folder.replace(/\\/g, '/').split('/').pop()} · ${picked.length} file${picked.length !== 1 ? 's' : ''} · choose another` : 'Choose the folder'}
+        </button>
+      )}
+      {folder && !busy && (
+        <div className="text-xs text-gray-400">
+          {added} new · {changed} replaced{mode === 'replace' ? ` · ${removed} removed` : ` · ${kept} kept as they are`}
+        </div>
+      )}
+      {folder && !busy && !keepsIndex && (
+        <div className="text-xs text-yellow-300">After this update the site has no index.html, so its home page won't open.</div>
+      )}
+      {err && <div className="text-xs text-red-400">{err}</div>}
+      {done && <div className="text-xs text-green-300">{done}</div>}
+      <button
+        onClick={update}
+        disabled={busy || !folder || picked.length === 0}
+        className="w-full py-2.5 bg-lime-600 hover:bg-lime-500 disabled:bg-gray-700 disabled:text-gray-400 rounded-xl text-sm font-semibold transition-colors"
+      >
+        {busy ? 'Updating…' : `Update ${label}`}
+      </button>
+    </div>
+  );
+}
+
+function SiteFileList({ site, onChanged }: { site: HostedSite; onChanged: () => void }) {
+  const [confirming, setConfirming] = useState('');
+  const [busy, setBusy] = useState('');
+  const [err, setErr] = useState('');
+
+  async function remove(path: string) {
+    setBusy(path);
+    setErr('');
+    try {
+      await invoke('deploy_site_begin', { name: site.name, keepKey: true });
+      await invoke<HostedSite>('finalize_deploy', { name: site.name, files: site.files.filter(f => f.path !== path) });
+      onChanged();
+    } catch (e) {
+      setErr(String(e));
+    } finally {
+      setBusy('');
+      setConfirming('');
+    }
+  }
+
+  return (
+    <div className="bg-gray-900 rounded-xl overflow-hidden">
+      <div className="max-h-48 overflow-y-auto divide-y divide-gray-700/30">
+        {site.files.map(f => (
+          <div key={f.path} className="flex items-center justify-between px-3 py-1.5 text-xs gap-3">
+            <span className="font-mono text-gray-300 truncate">{f.path}</span>
+            <span className="flex items-center gap-2 shrink-0">
+              <span className="text-gray-500">{fmtBytes(f.size)}</span>
+              {f.path !== '/index.html' && site.files.length > 1 && (
+                confirming === f.path ? (
+                  <button onClick={() => remove(f.path)} disabled={!!busy} className="text-red-400 hover:text-red-300">
+                    {busy === f.path ? 'Removing…' : 'Remove?'}
+                  </button>
+                ) : (
+                  <button onClick={() => setConfirming(f.path)} className="text-gray-500 hover:text-red-400" title="Remove this file from the site">×</button>
+                )
+              )}
+            </span>
+          </div>
+        ))}
+      </div>
+      {err && <div className="px-3 py-2 text-xs text-red-400">{err}</div>}
+    </div>
+  );
+}
+
 function slugFromDomain(domain: string): string {
   return domain
     .replace(/^https?:\/\//, '')
@@ -389,89 +573,6 @@ function EoNameCard({ name }: { name: string }) {
   );
 }
 
-function VisitCard() {
-  const [input, setInput] = useState('');
-  const [share, setShare] = useState(true);
-  const [err, setErr] = useState('');
-
-  useEffect(() => {
-    invoke<boolean>('eo_sharing').then(setShare).catch(() => {});
-  }, []);
-
-  const host = input.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/[\/?#].*$/, '');
-  const name = host.replace(/^www\./, '').replace(/\.eo$/, '');
-  const isEo = host.endsWith('.eo') && EO_NAME.test(name);
-  const ok = input.trim().length > 0;
-
-  async function visit() {
-    if (!ok) return;
-    setErr('');
-    try {
-      await invoke('open_ego_browser', { address: input.trim() });
-    } catch (e: any) {
-      setErr(String(e));
-    }
-  }
-
-  async function visitOutside() {
-    if (!isEo) return;
-    setErr('');
-    try {
-      const url = await invoke<string>('eo_site_url', { name });
-      await invoke('open_in_browser', { url });
-    } catch (e: any) {
-      setErr(String(e));
-    }
-  }
-
-  async function toggleShare(on: boolean) {
-    setShare(on);
-    try {
-      await invoke('set_eo_sharing', { on });
-    } catch (e: any) {
-      setErr(String(e));
-      setShare(!on);
-    }
-  }
-
-  return (
-    <div className="bg-gray-800 rounded-2xl border border-gray-700 p-5 space-y-3">
-      <div>
-        <div className="font-semibold text-sm">Ego Browser</div>
-        <div className="text-xs text-gray-400 mt-0.5">
-          Open .eo sites and any other website. .eo sites come straight from the computers that keep them, with no server and no domain registrar.
-        </div>
-      </div>
-      <div className="flex gap-2">
-        <input
-          value={input}
-          onChange={e => setInput(e.target.value)}
-          onKeyDown={e => { if (e.key === 'Enter') visit(); }}
-          placeholder="myshop.eo, google.com or a search"
-          className="flex-1 bg-gray-900 border border-gray-600 focus:border-blue-500 rounded-xl px-4 py-2.5 text-sm outline-none font-mono"
-        />
-        <button
-          onClick={visit}
-          disabled={!ok}
-          className="px-4 py-2.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 rounded-xl text-sm font-semibold"
-        >
-          Open
-        </button>
-      </div>
-      {isEo && (
-        <button onClick={visitOutside} className="text-xs text-gray-400 hover:text-white underline">
-          Open {name}.eo in my own browser instead
-        </button>
-      )}
-      <label className="flex items-start gap-2 text-xs text-gray-400 cursor-pointer">
-        <input type="checkbox" checked={share} onChange={e => toggleShare(e.target.checked)} className="mt-0.5" />
-        <span>Help serve the sites I open. Other computers can fetch them from this one, and the network can see that this computer has them.</span>
-      </label>
-      {err && <div className="text-xs text-red-400">{err}</div>}
-    </div>
-  );
-}
-
 function RemoveModal({ site, onConfirm, onCancel }: {
   site: HostedSite;
   onConfirm: () => void;
@@ -535,15 +636,60 @@ function RemoveModal({ site, onConfirm, onCancel }: {
   );
 }
 
-function MyEoNames({ sites, onPublish }: { sites: HostedSite[]; onPublish: (name: string) => void }) {
+interface DbUsage {
+  has_database: boolean;
+  used_bytes: number;
+  allowed_bytes: number;
+  hosting_bytes: number;
+  storage_bytes: number;
+  keepers: number;
+  limits: { records_per_collection: number; site_writes_per_minute: number; author_writes_per_minute: number };
+}
+
+function DbLine({ name }: { name: string }) {
+  const [u, setU] = useState<DbUsage | null>(null);
+
+  useEffect(() => {
+    invoke<DbUsage>('eo_db_usage', { name }).then(setU).catch(() => {});
+  }, [name]);
+
+  if (!u || !u.has_database) return null;
+  const source = u.hosting_bytes && u.storage_bytes
+    ? 'your hosting and storage plans'
+    : u.hosting_bytes
+      ? 'your hosting plan'
+      : u.storage_bytes
+        ? 'your storage plan'
+        : '';
+  const pct = u.allowed_bytes > 0 ? Math.min(100, (u.used_bytes / u.allowed_bytes) * 100) : 0;
+  const title = source
+    ? `Room comes from ${source}. Up to ${u.limits.records_per_collection.toLocaleString()} records per collection.`
+    : 'Free: 100 MB on this computer only. A hosting or storage plan adds its space, faster limits and 3 more computers that keep it.';
+  return (
+    <div className="flex items-center gap-2 text-[11px] text-gray-400" title={title}>
+      <span className="text-gray-500">Database</span>
+      <div className="h-1.5 w-20 rounded-full bg-gray-700 overflow-hidden">
+        <div className={`h-full rounded-full ${pct > 90 ? 'bg-red-400' : 'bg-lime-400'}`} style={{ width: `${Math.max(pct, 2)}%` }} />
+      </div>
+      <span>{fmtBytes(u.used_bytes)} of {fmtBytes(u.allowed_bytes)}</span>
+      <span className="text-gray-600">·</span>
+      <span>{source ? `uses free space in ${source}, no extra cost` : 'free, this computer only'}</span>
+      <span className="text-gray-600">·</span>
+      <span>on {u.keepers} computer{u.keepers !== 1 ? 's' : ''}</span>
+    </div>
+  );
+}
+
+function useMyEoNames() {
   const [names, setNames] = useState<EoNameRecord[] | null>(null);
-  const [renewing, setRenewing] = useState<string | null>(null);
-  const [search, setSearch] = useState('');
   const [err, setErr] = useState('');
 
   const refresh = () => {
     invoke<EoNameRecord[]>('my_eo_names')
-      .then(list => setNames([...list].sort((a, b) => a.name.localeCompare(b.name))))
+      .then(list => {
+        setNames([...list].sort((a, b) => a.name.localeCompare(b.name)));
+        setErr('');
+      })
       .catch(e => setErr(String(e)));
   };
 
@@ -553,127 +699,345 @@ function MyEoNames({ sites, onPublish }: { sites: HostedSite[]; onPublish: (name
     return () => clearInterval(t);
   }, []);
 
-  const wanted = search.trim().toLowerCase().replace(/\.eo$/, '');
-  const owned = names?.some(n => n.name === wanted) ?? false;
-  const now = Date.now() / 1000;
-  const visit = (name: string) => invoke('open_ego_browser', { address: `${name}.eo` }).catch(e => setErr(String(e)));
+  return { names, err, refresh };
+}
+
+function MoreMenu({ items }: { items: { label: string; onClick: () => void; danger?: boolean }[] }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [open]);
 
   return (
-    <div className="bg-gray-800 rounded-2xl border border-gray-700 overflow-hidden">
-      <div className="px-5 py-4 border-b border-gray-700 flex items-center justify-between">
-        <h3 className="font-semibold text-sm">My .eo names</h3>
-        <span className="text-xs text-gray-500">
-          {names ? `${names.length} name${names.length !== 1 ? 's' : ''}` : ''}
-        </span>
-      </div>
-
-      {names === null ? (
-        <div className="px-5 py-6 text-center text-gray-500 text-sm animate-pulse">Reading your names from the chain…</div>
-      ) : names.length === 0 ? (
-        <div className="px-5 py-6 text-center text-sm text-gray-400">
-          You don't own a .eo name yet. Search for one below. It shows up here as soon as a block confirms it.
-        </div>
-      ) : (
-        <div className="divide-y divide-gray-700/50">
-          {names.map(n => {
-            const site = sites.find(s => s.name === n.name && !s.custom_domain);
-            const days = Math.floor((n.expires_at - now) / 86_400);
-            const until = new Date(n.expires_at * 1000).toLocaleDateString();
-            return (
-              <div key={n.name}>
-                <div className="px-5 py-3 flex items-center gap-3">
-                  <div className={`w-2.5 h-2.5 rounded-full shrink-0 ${site ? 'bg-green-400' : 'bg-gray-500'}`} />
-                  <div className="flex-1 min-w-0">
-                    <div className="font-mono text-sm font-semibold truncate">{n.name}.eo</div>
-                    <div className="text-xs text-gray-500">
-                      <span className={site ? 'text-green-400' : 'text-gray-400'}>{site ? 'Site published' : 'No site yet'}</span>
-                      {' · '}
-                      <span className={days < 0 ? 'text-red-300' : days < 30 ? 'text-yellow-300' : ''}>
-                        {days < 0 ? `expired on ${until}, renew it now` : days < 30 ? `expires in ${days} day${days !== 1 ? 's' : ''}` : `yours until ${until}`}
-                      </span>
-                    </div>
-                  </div>
-                  {site ? (
-                    <button onClick={() => visit(n.name)} className="px-3 py-1.5 bg-gray-700 hover:bg-gray-600 rounded-lg text-xs">
-                      Open
-                    </button>
-                  ) : (
-                    <button onClick={() => onPublish(n.name)} className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 rounded-lg text-xs font-semibold">
-                      Publish a site
-                    </button>
-                  )}
-                  <button
-                    onClick={() => setRenewing(renewing === n.name ? null : n.name)}
-                    className="px-3 py-1.5 bg-gray-700 hover:bg-gray-600 rounded-lg text-xs"
-                  >
-                    {renewing === n.name ? 'Close' : 'Renew'}
-                  </button>
-                </div>
-                {renewing === n.name && (
-                  <div className="px-5 pb-4">
-                    <EoNameCard name={n.name} />
-                  </div>
-                )}
-              </div>
-            );
-          })}
+    <div ref={ref} className="relative">
+      <button
+        onClick={() => setOpen(!open)}
+        title="More"
+        className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${open ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white hover:bg-gray-700'}`}
+      >
+        <svg className="w-4 h-4" viewBox="0 0 20 20" fill="currentColor">
+          <circle cx="4" cy="10" r="1.6" />
+          <circle cx="10" cy="10" r="1.6" />
+          <circle cx="16" cy="10" r="1.6" />
+        </svg>
+      </button>
+      {open && (
+        <div className="absolute right-0 top-10 z-30 w-48 rounded-xl border border-gray-700 bg-gray-900 shadow-2xl py-1.5">
+          {items.map(i => (
+            <button
+              key={i.label}
+              onClick={() => {
+                setOpen(false);
+                i.onClick();
+              }}
+              className={`w-full text-left px-3.5 py-2 text-xs transition-colors hover:bg-gray-800 ${i.danger ? 'text-red-400' : 'text-gray-200'}`}
+            >
+              {i.label}
+            </button>
+          ))}
         </div>
       )}
-
-      <div className="px-5 py-4 border-t border-gray-700 space-y-3">
-        <label className="text-xs font-medium text-gray-400 block">Get a new .eo name</label>
-        <div className="flex items-center bg-gray-900 border border-gray-600 focus-within:border-blue-500 rounded-xl overflow-hidden">
-          <input
-            value={search}
-            onChange={e => setSearch(e.target.value.replace(/\s/g, '').toLowerCase())}
-            placeholder="myshop"
-            className="flex-1 bg-transparent px-4 py-2.5 text-sm outline-none font-mono"
-          />
-          <span className="pr-4 text-sm text-gray-500 font-mono">.eo</span>
-        </div>
-        {wanted && !EO_NAME.test(wanted) && (
-          <div className="text-xs text-gray-500">Use 3 to 63 lowercase letters, digits or hyphens.</div>
-        )}
-        {EO_NAME.test(wanted) && !owned && <EoNameCard name={wanted} />}
-        {owned && <div className="text-xs text-green-300">{wanted}.eo is already yours. It is in the list above.</div>}
-      </div>
-
-      {err && <div className="px-5 pb-4 text-xs text-red-400">{err}</div>}
     </div>
   );
 }
 
+type Panel = 'update' | 'files' | 'name' | 'domain' | null;
+type Focus = { name: string; panel: Panel; at: number } | null;
+
+function Pill({ tone, children }: { tone: 'green' | 'yellow' | 'gray' | 'red'; children: React.ReactNode }) {
+  const tones = {
+    green: 'text-green-300 bg-green-400/10 border-green-400/25',
+    yellow: 'text-yellow-300 bg-yellow-400/10 border-yellow-400/25',
+    gray: 'text-gray-400 bg-gray-700/40 border-gray-600',
+    red: 'text-red-300 bg-red-400/10 border-red-400/25',
+  };
+  const dots = { green: 'bg-green-400', yellow: 'bg-yellow-400', gray: 'bg-gray-500', red: 'bg-red-400' };
+  return (
+    <span className={`shrink-0 inline-flex items-center gap-1.5 text-[11px] font-medium border rounded-full px-2 py-0.5 ${tones[tone]}`}>
+      <span className={`w-1.5 h-1.5 rounded-full ${dots[tone]}`} />
+      {children}
+    </span>
+  );
+}
+
+function SiteCard({ site, record, dns, focus, onChanged, onPublish, onPreview, onRemove }: {
+  site: HostedSite | null;
+  record: EoNameRecord | null;
+  dns?: 'pending' | 'live' | 'checking';
+  focus: Focus;
+  onChanged: () => void;
+  onPublish: (name: string) => void;
+  onPreview: (site: HostedSite) => void;
+  onRemove: (site: HostedSite) => void;
+}) {
+  const [panel, setPanel] = useState<Panel>(null);
+  const [copied, setCopied] = useState(false);
+  const [err, setErr] = useState('');
+  const box = useRef<HTMLDivElement>(null);
+  const name = site ? site.name : record ? record.name : '';
+  const custom = site?.custom_domain;
+  const address = custom ?? `${name}.eo`;
+  const now = Date.now() / 1000;
+  const days = record ? Math.floor((record.expires_at - now) / 86_400) : null;
+  const until = record ? new Date(record.expires_at * 1000).toLocaleDateString() : '';
+
+  useEffect(() => {
+    if (focus && focus.name === name) {
+      setPanel(focus.panel);
+      setTimeout(() => box.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 60);
+    }
+  }, [focus, name]);
+
+  const toggle = (p: Panel) => setPanel(panel === p ? null : p);
+  const open = () => invoke('open_ego_browser', { address }).catch(e => setErr(String(e)));
+  const copy = () => {
+    navigator.clipboard.writeText(custom ? `https://${custom}` : address).catch(() => {});
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1600);
+  };
+
+  const pill = !site
+    ? <Pill tone="gray">No site yet</Pill>
+    : custom
+      ? dns === 'live' ? <Pill tone="green">Live</Pill> : <Pill tone="yellow">Waiting for DNS</Pill>
+      : record
+        ? days !== null && days < 0 ? <Pill tone="red">Name expired</Pill> : <Pill tone="green">Live</Pill>
+        : <Pill tone="yellow">This computer only</Pill>;
+
+  const nameLine = record ? (
+    <span className={days !== null && days < 0 ? 'text-red-300' : days !== null && days < 30 ? 'text-yellow-300' : 'text-gray-500'}>
+      {days !== null && days < 0
+        ? `Name expired on ${until}. Renew it now.`
+        : days !== null && days < 30
+          ? `Name expires in ${days} day${days !== 1 ? 's' : ''}`
+          : `Name yours until ${until}`}
+    </span>
+  ) : site && !custom ? (
+    <button onClick={() => setPanel('name')} className="text-yellow-300 hover:text-yellow-200 underline-offset-2 hover:underline">
+      Register {name}.eo so everyone can open it
+    </button>
+  ) : null;
+
+  const menu: { label: string; onClick: () => void; danger?: boolean }[] = [];
+  if (site) {
+    menu.push({ label: copied ? 'Copied' : 'Copy address', onClick: copy });
+    menu.push({ label: 'Preview here', onClick: () => onPreview(site) });
+    menu.push({ label: 'Files', onClick: () => toggle('files') });
+    if (!custom) menu.push({ label: record ? 'Renew name' : 'Register name', onClick: () => toggle('name') });
+    if (custom) menu.push({ label: 'Domain setup', onClick: () => toggle('domain') });
+    menu.push({ label: 'Remove site', onClick: () => onRemove(site), danger: true });
+  }
+
+  return (
+    <div ref={box} id={`site-${name}`} className={`bg-gray-800 border rounded-2xl transition-colors ${panel ? 'border-gray-600' : 'border-gray-700'}`}>
+      <div className="p-4 flex items-start gap-4">
+        <div className={`w-11 h-11 rounded-xl flex items-center justify-center text-base font-bold shrink-0 ${site ? (custom ? 'bg-gradient-to-br from-blue-500 to-cyan-600 text-white' : 'bg-gradient-to-br from-lime-300 to-emerald-600 text-gray-950') : 'bg-gray-700 text-gray-400'}`}>
+          {address.charAt(0).toUpperCase()}
+        </div>
+        <div className="flex-1 min-w-0 space-y-1">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="font-mono font-semibold text-[15px] truncate">{address}</span>
+            {pill}
+          </div>
+          <div className="text-xs text-gray-400">
+            {site
+              ? `${site.file_count} file${site.file_count !== 1 ? 's' : ''} · ${fmtBytes(site.total_size)} · updated ${timeAgo(site.updated_at)}`
+              : 'Registered on the Ego chain. Nothing published on it yet.'}
+          </div>
+          {nameLine && <div className="text-xs">{nameLine}</div>}
+          {site && !custom && <DbLine name={name} />}
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {site ? (
+            <>
+              <button
+                onClick={() => (custom ? onPreview(site) : open())}
+                className="px-3 py-1.5 bg-gray-700 hover:bg-gray-600 rounded-lg text-xs font-medium transition-colors"
+              >
+                Open
+              </button>
+              <button
+                onClick={() => toggle('update')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${panel === 'update' ? 'bg-lime-400 text-gray-950' : 'bg-lime-500/15 hover:bg-lime-500/25 text-lime-300'}`}
+              >
+                Update
+              </button>
+              <MoreMenu items={menu} />
+            </>
+          ) : (
+            <>
+              <button
+                onClick={() => onPublish(name)}
+                className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 rounded-lg text-xs font-semibold transition-colors"
+              >
+                Publish a site
+              </button>
+              <button
+                onClick={() => toggle('name')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${panel === 'name' ? 'bg-gray-600' : 'bg-gray-700 hover:bg-gray-600'}`}
+              >
+                Renew
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {panel && (
+        <div className="px-4 pb-4">
+          {panel === 'update' && site && <UpdateSitePanel site={site} onDone={onChanged} onClose={() => setPanel(null)} />}
+          {panel === 'files' && site && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-gray-300">Files of {address}</span>
+                <button onClick={() => setPanel(null)} className="text-gray-500 hover:text-white">Close</button>
+              </div>
+              <SiteFileList site={site} onChanged={onChanged} />
+            </div>
+          )}
+          {panel === 'name' && <EoNameCard name={name} />}
+          {panel === 'domain' && custom && <NsCard domain={custom} />}
+        </div>
+      )}
+      {err && <div className="px-4 pb-3 text-xs text-red-400">{err}</div>}
+    </div>
+  );
+}
+
+function BrowserBar() {
+  const [input, setInput] = useState('');
+  const [share, setShare] = useState(true);
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    invoke<boolean>('eo_sharing').then(setShare).catch(() => {});
+  }, []);
+
+  const host = input.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/[\/?#].*$/, '');
+  const name = host.replace(/^www\./, '').replace(/\.eo$/, '');
+  const isEo = host.endsWith('.eo') && EO_NAME.test(name);
+  const ok = input.trim().length > 0;
+
+  async function visit() {
+    if (!ok) return;
+    setErr('');
+    try {
+      await invoke('open_ego_browser', { address: input.trim() });
+    } catch (e: any) {
+      setErr(String(e));
+    }
+  }
+
+  async function visitOutside() {
+    setErr('');
+    try {
+      const url = await invoke<string>('eo_site_url', { name });
+      await invoke('open_in_browser', { url });
+    } catch (e: any) {
+      setErr(String(e));
+    }
+  }
+
+  async function toggleShare(on: boolean) {
+    setShare(on);
+    try {
+      await invoke('set_eo_sharing', { on });
+    } catch (e: any) {
+      setErr(String(e));
+      setShare(!on);
+    }
+  }
+
+  return (
+    <div className="bg-gray-800/70 border border-gray-700 rounded-2xl p-3 space-y-2">
+      <div className="flex items-center gap-2">
+        <div className="flex-1 flex items-center gap-2.5 bg-gray-900 border border-gray-700 focus-within:border-blue-500 rounded-xl px-3 transition-colors">
+          <svg className="w-4 h-4 text-gray-500 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+            <circle cx="12" cy="12" r="9" />
+            <path strokeLinecap="round" d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z" />
+          </svg>
+          <input
+            value={input}
+            onChange={e => setInput(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter') visit(); }}
+            placeholder="Open a .eo site, a web address or a search"
+            className="flex-1 bg-transparent py-2.5 text-sm outline-none font-mono min-w-0"
+          />
+        </div>
+        <button
+          onClick={visit}
+          disabled={!ok}
+          className="px-4 py-2.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 rounded-xl text-sm font-semibold transition-colors whitespace-nowrap"
+        >
+          Open in Ego Browser
+        </button>
+      </div>
+      <div className="flex items-center justify-between gap-3 px-1 text-[11px] text-gray-500">
+        <label
+          className="flex items-center gap-2 cursor-pointer hover:text-gray-300"
+          title="Other computers can fetch the .eo sites you open from this one, and the network can see that this computer has them."
+        >
+          <input type="checkbox" checked={share} onChange={e => toggleShare(e.target.checked)} />
+          Help serve the .eo sites I open
+        </label>
+        {isEo && (
+          <button onClick={visitOutside} className="hover:text-white underline-offset-2 hover:underline">
+            Open {name}.eo in my own browser instead
+          </button>
+        )}
+      </div>
+      {err && <div className="px-1 text-xs text-red-400">{err}</div>}
+    </div>
+  );
+}
+
+function StepTitle({ n, title, done }: { n: number; title: string; done: boolean }) {
+  return (
+    <div className="flex items-center gap-2.5">
+      <span className={`w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center ${done ? 'bg-lime-400 text-gray-950' : 'bg-gray-700 text-gray-300'}`}>
+        {done ? '✓' : n}
+      </span>
+      <span className="text-sm font-semibold">{title}</span>
+    </div>
+  );
+}
+
+type TabKey = 'sites' | 'publish' | 'plan';
+
 const HostingPage: React.FC = () => {
+  const [tab, setTab]             = useState<TabKey>('sites');
   const [sites, setSites]         = useState<HostedSite[]>([]);
   const [loading, setLoading]     = useState(true);
   const [deploying, setDeploying] = useState(false);
   const [deployProgress, setDeployProgress] = useState('');
   const [error, setError]         = useState('');
-  const [domainInput, setDomainInput] = useState('');
+  const [mode, setMode]           = useState<'eo' | 'domain'>('eo');
+  const [nameInput, setNameInput] = useState('');
+  const [domainText, setDomainText] = useState('');
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
   const [folderName, setFolderName]         = useState('');
   const [folderFileCount, setFolderFileCount] = useState(0);
-  const [expandedSite, setExpandedSite] = useState<string | null>(null);
   const [justDeployed, setJustDeployed] = useState<{ domain: string; name: string } | null>(null);
-  const [copiedUrl, setCopiedUrl] = useState('');
   const [removingSite, setRemovingSite] = useState<HostedSite | null>(null);
   const [dnsStatuses, setDnsStatuses] = useState<Record<string, 'pending' | 'live' | 'checking'>>({});
   const [plans, setPlans]             = useState<HostingPlanOption[]>([]);
   const [myPlan, setMyPlan]           = useState<ActiveHostingPlan | null>(null);
   const [planMonths, setPlanMonths]   = useState(1);
-
   const [purchasing, setPurchasing]   = useState('');
   const [planError, setPlanError]     = useState('');
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [access, setAccess]           = useState<HostingAccess | null>(null);
   const [previewSite, setPreviewSite] = useState<HostedSite | null>(null);
   const [previewInput, setPreviewInput] = useState('');
-  const publishForm = useRef<HTMLDivElement>(null);
-
-  const publishTo = (name: string) => {
-    setDomainInput(`${name}.eo`);
-    publishForm.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  };
+  const [focus, setFocus]             = useState<Focus>(null);
+  const { names, err: namesErr, refresh: refreshNames } = useMyEoNames();
 
   const load = () => {
     invoke<HostedSite[]>('get_hosted_sites')
@@ -707,6 +1071,17 @@ const HostingPage: React.FC = () => {
     return () => clearInterval(interval);
   }, [sites]);
 
+  const publishTo = (name: string) => {
+    setMode('eo');
+    setNameInput(name);
+    setTab('publish');
+  };
+
+  const openPanel = (name: string, panel: Panel) => {
+    setTab('sites');
+    setFocus({ name, panel, at: Date.now() });
+  };
+
   async function pickFolder() {
     try {
       const result = await dialogOpen({ directory: true, recursive: true, multiple: false, title: 'Select website folder' });
@@ -723,14 +1098,18 @@ const HostingPage: React.FC = () => {
     }
   }
 
-  const domain = domainInput.trim().toLowerCase()
-    .replace(/^https?:\/\//, '').replace(/\/$/, '');
+  const domain = mode === 'eo'
+    ? (nameInput ? `${nameInput}.eo` : '')
+    : domainText.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/$/, '');
   const isEo = domain.endsWith('.eo');
   const eoName = isEo ? domain.slice(0, -3) : '';
   const isValidDomain = isEo ? EO_NAME.test(eoName) : domain.length >= 3 && domain.includes('.');
   const slug = isEo ? eoName : isValidDomain ? slugFromDomain(domain) : '';
   const accessOk  = !access || access.has_access;
   const canDeploy = !deploying && isValidDomain && selectedFolder !== null && accessOk;
+  const ownsName  = isEo && !!names?.some(n => n.name === eoName);
+  const existing  = isValidDomain ? sites.find(s => s.name === slug) : undefined;
+  const freeNames = (names ?? []).filter(n => !sites.some(s => s.name === n.name && !s.custom_domain));
 
   async function deploy() {
     if (!canDeploy || !selectedFolder) return;
@@ -740,52 +1119,27 @@ const HostingPage: React.FC = () => {
     try {
       setDeployProgress('Preparing…');
       await invoke('deploy_site_begin', { name: slug });
+      const finalized = await uploadFolder(slug, selectedFolder, setDeployProgress);
 
-      const entries = await readDir(selectedFolder, { recursive: true });
-      const files   = flattenDir(entries, selectedFolder, selectedFolder);
-
-      if (files.length === 0) { throw new Error('No files found in selected folder.'); }
-      console.log('[deploy] files:', files.map(f => f.relativePath));
-
-      const finalized: FinalizeFileEntry[] = [];
-      let totalSize = 0;
-
-      for (let i = 0; i < files.length; i++) {
-        const file  = files[i];
-        const label = file.name.length > 30 ? '…' + file.name.slice(-27) : file.name;
-        setDeployProgress(`Uploading ${i + 1} / ${files.length} — ${label}`);
-
-        const result = await invoke<{ cid: string; size: number }>('deploy_site_file', {
-          name: slug,
-          file: { path: file.relativePath, source_path: file.absolutePath, mime_type: mimeForFile(file.name) },
-        });
-        totalSize += result.size;
-
-        if (totalSize > MAX_SITE_SIZE) { throw new Error('Total site size exceeds 2 GB.'); }
-
-        finalized.push({ path: file.relativePath, cid: result.cid, mime_type: mimeForFile(file.name), size: result.size });
-      }
-
-      setDeployProgress('Publishing to network…');
+      setDeployProgress('Publishing to the network…');
       await invoke<HostedSite>('finalize_deploy', { name: slug, files: finalized });
       if (!isEo) await invoke('set_custom_domain', { name: slug, domain });
 
       setJustDeployed({ domain, name: slug });
-      setDomainInput('');
+      setNameInput('');
+      setDomainText('');
       setSelectedFolder(null);
       setFolderName('');
       setFolderFileCount(0);
       load();
+      refreshNames();
+      setTab('sites');
     } catch (e: any) {
       setError(String(e));
     } finally {
       setDeploying(false);
       setDeployProgress('');
     }
-  }
-
-  async function undeploy(site: HostedSite) {
-    setRemovingSite(site);
   }
 
   async function confirmUndeploy() {
@@ -806,6 +1160,7 @@ const HostingPage: React.FC = () => {
       await invoke('cancel_hosting_plan');
       setMyPlan(null);
       setConfirmCancel(false);
+      invoke<HostingAccess>('get_hosting_access').then(setAccess).catch(() => {});
     } catch (e: any) {
       setPlanError(String(e));
     }
@@ -826,14 +1181,37 @@ const HostingPage: React.FC = () => {
     }
   }
 
-  function copyUrl(url: string) {
-    navigator.clipboard.writeText(url).catch(() => {});
-    setCopiedUrl(url);
-    setTimeout(() => setCopiedUrl(''), 2000);
-  }
+  const entries: { key: string; site: HostedSite | null; record: EoNameRecord | null }[] = [
+    ...[...sites]
+      .sort((a, b) => b.updated_at - a.updated_at)
+      .map(s => ({ key: `s-${s.name}`, site: s, record: s.custom_domain ? null : names?.find(n => n.name === s.name) ?? null })),
+    ...freeNames.map(n => ({ key: `n-${n.name}`, site: null, record: n })),
+  ];
+
+  const activePlan = plans.find(p => p.tier === myPlan?.tier);
+  const planChip = myPlan ? (
+    <button onClick={() => setTab('plan')} className="shrink-0 inline-flex items-center gap-2 text-xs font-medium text-green-300 bg-green-500/10 border border-green-500/25 hover:border-green-500/50 rounded-full px-3 py-1.5 transition-colors">
+      <span className="w-1.5 h-1.5 rounded-full bg-green-400" />
+      <span><span className="capitalize">{activePlan?.label ?? myPlan.tier}</span> plan · until {new Date(myPlan.expires_at * 1000).toLocaleDateString()}</span>
+    </button>
+  ) : access && !access.has_access ? (
+    <button onClick={() => setTab('plan')} className="shrink-0 text-xs font-medium text-red-300 bg-red-500/10 border border-red-500/30 rounded-full px-3 py-1.5">
+      Trial ended · choose a plan
+    </button>
+  ) : access && access.in_trial ? (
+    <button onClick={() => setTab('plan')} className="shrink-0 text-xs font-medium text-yellow-300 bg-yellow-500/10 border border-yellow-500/30 rounded-full px-3 py-1.5">
+      Free trial · {access.trial_days_left} day{access.trial_days_left !== 1 ? 's' : ''} left
+    </button>
+  ) : null;
+
+  const tabs: { key: TabKey; label: string; count?: number }[] = [
+    { key: 'sites', label: 'My sites', count: entries.length },
+    { key: 'publish', label: 'Publish' },
+    { key: 'plan', label: 'Plan' },
+  ];
 
   return (
-    <div className="p-6 space-y-5 max-w-2xl mx-auto">
+    <div className="p-6 space-y-5 max-w-3xl mx-auto">
 
       {removingSite && (
         <RemoveModal
@@ -843,368 +1221,355 @@ const HostingPage: React.FC = () => {
         />
       )}
 
-      <div>
-        <h2 className="text-xl font-bold">Web Hosting</h2>
-        <p className="text-sm text-gray-400 mt-1">
-          Publish a website on the Ego network. Use a free .eo name that anyone with Ego Desktop can open, or bring your own domain.
-        </p>
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-bold">Web Hosting</h2>
+          <p className="text-sm text-gray-400 mt-1">
+            Publish websites on the Ego network with a .eo name or your own domain.
+          </p>
+        </div>
+        {planChip}
       </div>
 
-      {access && !access.has_plan && access.in_trial && access.trial_days_left <= 3 && access.trial_days_left > 0 && (
-        <div className="bg-yellow-500/10 border border-yellow-500/30 rounded-2xl px-5 py-3 flex items-center justify-between text-sm">
-          <div className="text-yellow-300">
-            <span className="font-semibold">{access.trial_days_left} day{access.trial_days_left !== 1 ? 's' : ''} left</span>
-            <span className="text-yellow-400/70 ml-2">in your free trial — subscribe to keep hosting.</span>
-          </div>
-          <span className="text-xs text-yellow-500">Free trial</span>
-        </div>
-      )}
+      <BrowserBar />
 
-      {access && !access.has_access && (
-        <div className="bg-red-500/10 border border-red-500/30 rounded-2xl px-5 py-4 space-y-2">
-          <div className="text-sm font-semibold text-red-300">Free trial expired</div>
-          <div className="text-xs text-gray-400">
-            Your 7-day free trial has ended. Subscribe to a plan below to deploy new sites and keep your domains active.
-          </div>
-        </div>
-      )}
+      <div className="flex gap-1 bg-gray-800/60 border border-gray-700 rounded-xl p-1">
+        {tabs.map(t => (
+          <button
+            key={t.key}
+            onClick={() => setTab(t.key)}
+            className={`flex-1 py-2 rounded-lg text-sm font-medium transition-colors ${tab === t.key ? 'bg-gray-700 text-white shadow' : 'text-gray-400 hover:text-white'}`}
+          >
+            {t.label}
+            {t.count !== undefined && t.count > 0 && (
+              <span className={`ml-2 text-[11px] px-1.5 py-0.5 rounded-md ${tab === t.key ? 'bg-gray-600 text-gray-200' : 'bg-gray-700/60 text-gray-400'}`}>{t.count}</span>
+            )}
+          </button>
+        ))}
+      </div>
 
-      {access && access.in_trial && access.trial_days_left > 3 && !access.has_plan && (
-        <div className="bg-blue-500/8 border border-blue-500/20 rounded-2xl px-5 py-3 flex items-center justify-between text-xs text-blue-300">
-          <span><span className="font-semibold">{access.trial_days_left} days</span> remaining in your free trial</span>
-          <span className="text-blue-500">Free trial</span>
-        </div>
-      )}
-
-      {plans.length > 0 && (
-        <div className="bg-gray-800 rounded-2xl border border-gray-700 p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <div className="font-semibold text-sm">Hosting Plans</div>
-              <div className="text-xs text-gray-400 mt-0.5">Paid in EGOC · up to 4× cheaper than reseller hosting</div>
-            </div>
-            <div className="flex items-center gap-2 text-xs text-gray-400">
-              <span>Duration:</span>
-              {[1, 3, 6, 12].map(m => (
-                <button
-                  key={m}
-                  onClick={() => setPlanMonths(m)}
-                  className={`px-2.5 py-1 rounded-lg transition-colors ${planMonths === m ? 'bg-blue-600 text-white' : 'bg-gray-700 hover:bg-gray-600'}`}
-                >
-                  {m}mo
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {myPlan && (
-            <div className="bg-green-500/10 border border-green-500/25 rounded-xl px-4 py-3 text-xs text-green-300 flex items-center justify-between">
-              <div>
-                <span className="font-semibold capitalize">{myPlan.tier}</span> plan active
-                <span className="text-gray-400 ml-2">· expires {new Date(myPlan.expires_at * 1000).toLocaleDateString()}</span>
+      {tab === 'sites' && (
+        <div className="space-y-3">
+          {justDeployed && (
+            <div className="bg-green-500/10 border border-green-500/30 rounded-2xl p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="font-semibold text-green-300 text-sm">{justDeployed.domain} is published on the Ego network</div>
+                <button onClick={() => setJustDeployed(null)} className="text-gray-500 hover:text-white text-xl leading-none">×</button>
               </div>
-              <div className="flex items-center gap-3">
-                <span className="w-2 h-2 rounded-full bg-green-400 animate-pulse" />
-                {confirmCancel ? (
-                  <div className="flex items-center gap-2">
-                    <span className="text-gray-400">Cancel subscription?</span>
-                    <button onClick={cancelPlan} className="text-red-400 hover:text-red-300 font-semibold">Yes</button>
-                    <button onClick={() => setConfirmCancel(false)} className="text-gray-400 hover:text-white">No</button>
-                  </div>
-                ) : (
-                  <button
-                    onClick={() => setConfirmCancel(true)}
-                    className="text-gray-500 hover:text-red-400 transition-colors"
-                  >
-                    Unsubscribe
-                  </button>
-                )}
-              </div>
+              {justDeployed.domain.endsWith('.eo')
+                ? <EoNameCard name={justDeployed.name} />
+                : <NsCard domain={justDeployed.domain} />}
             </div>
           )}
 
-          <div className="grid grid-cols-3 gap-3">
-            {plans.map(plan => {
-              const marketRate: Record<string, number> = { starter: 10.99, pro: 14.99, business: 26.99 };
-              const isActive   = myPlan?.tier === plan.tier;
-              const isCurrent  = !!myPlan && myPlan.tier !== plan.tier;
-              const totalEgoc  = (plan.egoc_per_month * planMonths).toFixed(4);
-              const totalUsd   = (plan.usd_per_month * planMonths).toFixed(2);
-              const market     = ((marketRate[plan.tier] ?? 25) * planMonths).toFixed(2);
-              const btnLabel   = purchasing === plan.tier
-                ? 'Processing…'
-                : isActive
-                  ? `Renew · +${planMonths}mo`
-                  : isCurrent
-                    ? `Switch · ${planMonths}mo`
-                    : `Subscribe · ${planMonths}mo`;
-              return (
-                <div
-                  key={plan.tier}
-                  className={`rounded-xl border p-4 space-y-3 relative ${
-                    isActive
-                      ? 'border-green-500/40 bg-green-500/5'
-                      : plan.tier === 'pro'
-                        ? 'border-blue-500/50 bg-blue-500/5'
-                        : 'border-gray-700 bg-gray-900/50'
-                  }`}
-                >
-                  {isActive && (
-                    <div className="absolute -top-2.5 left-1/2 -translate-x-1/2 bg-green-600 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">
-                      CURRENT
-                    </div>
-                  )}
-                  {!isActive && plan.tier === 'pro' && (
-                    <div className="absolute -top-2.5 left-1/2 -translate-x-1/2 bg-blue-600 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">
-                      POPULAR
-                    </div>
-                  )}
-                  <div>
-                    <div className="font-semibold text-sm">{plan.label}</div>
-                    <div className="text-xs text-gray-500 mt-0.5">
-                      {plan.max_sites === 0 ? 'Unlimited' : plan.max_sites} sites · {plan.max_storage_gb >= 1000 ? `${plan.max_storage_gb / 1000} TB` : `${plan.max_storage_gb} GB`}
-                    </div>
-                  </div>
-                  <div>
-                    {/* The plan costs dollars. The coin figure is what that converts to
-                        today, so it is the approximation and belongs underneath. */}
-                    <div className="text-lg font-bold">
-                      {totalUsd}
-                      <span className="text-xs font-normal text-emerald-400 ml-1">EGUSD</span>
-                    </div>
-                    <div className="text-xs text-gray-500">
-                      ≈ {totalEgoc} EGOC · resellers pay ${market}
-                    </div>
-                  </div>
-                  <button
-                    onClick={() => buyPlan(plan.tier)}
-                    disabled={!!purchasing}
-                    className={`w-full py-2 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 ${
-                      isActive
-                        ? 'bg-green-600/30 hover:bg-green-600/50 text-green-300'
-                        : plan.tier === 'pro'
-                          ? 'bg-blue-600 hover:bg-blue-500'
-                          : 'bg-gray-700 hover:bg-gray-600'
-                    }`}
-                  >
-                    {btnLabel}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
+          {error && <div className="text-sm text-red-400 bg-red-500/10 rounded-xl px-4 py-2.5">{error}</div>}
 
-          {planError && (
-            <div className="text-xs text-red-400 bg-red-500/10 rounded-xl px-3 py-2">{planError}</div>
-          )}
-        </div>
-      )}
-
-      {justDeployed && (
-        <div className="bg-green-500/10 border border-green-500/30 rounded-2xl p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="font-semibold text-green-300">Published to the Ego network</div>
-            <button onClick={() => setJustDeployed(null)} className="text-gray-500 hover:text-white text-xl leading-none">×</button>
-          </div>
-          {justDeployed.domain.endsWith('.eo')
-            ? <EoNameCard name={justDeployed.name} />
-            : <NsCard domain={justDeployed.domain} />}
-        </div>
-      )}
-
-      <VisitCard />
-
-      <MyEoNames sites={sites} onPublish={publishTo} />
-
-      <div ref={publishForm} className="bg-gray-800 rounded-2xl border border-gray-700 p-5 space-y-4">
-
-        <div>
-          <label className="text-xs font-medium text-gray-400 block mb-1.5">Your domain</label>
-          <input
-            value={domainInput}
-            onChange={e => setDomainInput(e.target.value.replace(/\s/g, ''))}
-            placeholder="myshop.eo or mysite.com"
-            disabled={deploying}
-            className="w-full bg-gray-900 border border-gray-600 focus:border-blue-500 rounded-xl px-4 py-3 text-sm outline-none font-mono transition-colors disabled:opacity-50"
-          />
-          {isValidDomain && (
-            <div className="mt-1.5 text-xs text-gray-500">
-              {isEo
-                ? 'After publishing, register the name on the Ego chain. Then anyone with Ego Desktop can open it.'
-                : "After publishing, you point the domain's nameservers to Ego and this computer serves the site."}
+          {loading || names === null ? (
+            <div className="bg-gray-800 border border-gray-700 rounded-2xl px-5 py-10 text-center text-sm text-gray-500 animate-pulse">
+              Loading your sites…
             </div>
-          )}
-        </div>
-
-        <div>
-          <label className="text-xs font-medium text-gray-400 block mb-1.5">Website folder</label>
-
-          {deploying ? (
-            <div className="border-2 border-dashed border-blue-500/40 rounded-xl py-8 text-center space-y-3">
-              <div className="text-2xl animate-pulse">🚀</div>
-              <div className="text-sm text-blue-400 font-medium">{deployProgress}</div>
-              <div className="w-48 mx-auto bg-gray-700 rounded-full h-1">
-                <div className="bg-blue-500 h-1 rounded-full animate-pulse w-full" />
+          ) : entries.length === 0 ? (
+            <div className="bg-gray-800 border border-dashed border-gray-600 rounded-2xl px-6 py-12 text-center space-y-3">
+              <div className="text-3xl">🌐</div>
+              <div className="font-semibold">No sites yet</div>
+              <div className="text-sm text-gray-400 max-w-sm mx-auto">
+                Pick a .eo name, choose your website folder and publish. It takes about a minute.
               </div>
-            </div>
-          ) : selectedFolder ? (
-            <div className="border-2 border-dashed border-green-500/40 rounded-xl py-5 px-4 text-center space-y-2">
-              <div className="text-green-400 font-semibold text-sm">{folderName}</div>
-              <div className="text-xs text-gray-500">
-                {folderFileCount > 0 ? `${folderFileCount} file${folderFileCount !== 1 ? 's' : ''}` : 'Reading…'}
-              </div>
-              <button
-                className="text-xs text-gray-500 underline"
-                onClick={() => { setSelectedFolder(null); setFolderName(''); setFolderFileCount(0); }}
-              >
-                Change folder
+              <button onClick={() => setTab('publish')} className="px-4 py-2 bg-blue-600 hover:bg-blue-500 rounded-xl text-sm font-semibold">
+                Publish your first site
               </button>
             </div>
           ) : (
-            <button
-              onClick={pickFolder}
-              className="w-full border-2 border-dashed border-gray-600 hover:border-blue-500/50 rounded-xl py-10 text-center transition-colors"
-            >
-              <div className="text-4xl mb-3">📂</div>
-              <div className="text-sm text-gray-300 font-medium">Click to select your website folder</div>
-              <div className="text-xs text-gray-500 mt-1">HTML, CSS, JS, images — up to 2 GB</div>
-            </button>
+            <>
+              {entries.map(e => (
+                <SiteCard
+                  key={e.key}
+                  site={e.site}
+                  record={e.record}
+                  dns={e.site?.custom_domain ? dnsStatuses[e.site.custom_domain] : undefined}
+                  focus={focus}
+                  onChanged={() => { load(); refreshNames(); }}
+                  onPublish={publishTo}
+                  onPreview={s => { setPreviewSite(s); setPreviewInput(s.custom_domain ?? s.name); }}
+                  onRemove={setRemovingSite}
+                />
+              ))}
+              <button
+                onClick={() => setTab('publish')}
+                className="w-full border-2 border-dashed border-gray-700 hover:border-blue-500/50 hover:text-white rounded-2xl py-3.5 text-sm text-gray-400 transition-colors"
+              >
+                + Publish another site
+              </button>
+            </>
           )}
+          {namesErr && <div className="text-xs text-red-400">{namesErr}</div>}
         </div>
+      )}
 
-        {error && (
-          <div className="text-sm text-red-400 bg-red-500/10 rounded-xl px-4 py-2.5">{error}</div>
-        )}
-
-        <button
-          onClick={deploy}
-          disabled={!canDeploy}
-          className="w-full py-3.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed rounded-xl font-semibold text-sm transition-colors"
-        >
-          {deploying
-            ? deployProgress || 'Deploying…'
-            : !accessOk
-              ? 'Subscribe to a plan to deploy'
-              : !isValidDomain
-                ? 'Enter a .eo name or your domain to continue'
-                : selectedFolder === null
-                  ? 'Select your website folder'
-                  : `Publish ${domain}`}
-        </button>
-      </div>
-
-      {(loading || sites.length > 0) && (
-        <div className="bg-gray-800 rounded-2xl border border-gray-700 overflow-hidden">
-          <div className="px-5 py-4 border-b border-gray-700 flex items-center justify-between">
-            <h3 className="font-semibold text-sm">Published Sites</h3>
-            <span className="text-xs text-gray-500">{sites.length} site{sites.length !== 1 ? 's' : ''}</span>
+      {tab === 'publish' && (
+        <div className="bg-gray-800 border border-gray-700 rounded-2xl p-5 space-y-6">
+          <div className="space-y-3">
+            <StepTitle n={1} title="Choose the address" done={isValidDomain} />
+            <div className="flex gap-1 bg-gray-900 rounded-xl p-1 w-fit">
+              {([['eo', '.eo name'], ['domain', 'My own domain']] as const).map(([m, label]) => (
+                <button
+                  key={m}
+                  onClick={() => setMode(m)}
+                  disabled={deploying}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${mode === m ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {mode === 'eo' ? (
+              <div className="space-y-3">
+                <div className="flex items-center bg-gray-900 border border-gray-600 focus-within:border-blue-500 rounded-xl overflow-hidden transition-colors">
+                  <input
+                    value={nameInput}
+                    onChange={e => setNameInput(e.target.value.replace(/\s/g, '').toLowerCase().replace(/\.eo$/, ''))}
+                    placeholder="myshop"
+                    disabled={deploying}
+                    className="flex-1 bg-transparent px-4 py-3 text-sm outline-none font-mono disabled:opacity-50"
+                  />
+                  <span className="pr-4 text-sm text-gray-500 font-mono">.eo</span>
+                </div>
+                {freeNames.length > 0 && !nameInput && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500">
+                    <span>Your names without a site:</span>
+                    {freeNames.map(n => (
+                      <button key={n.name} onClick={() => setNameInput(n.name)} className="font-mono px-2.5 py-1 rounded-lg bg-gray-900 border border-gray-700 hover:border-blue-500 text-gray-200">
+                        {n.name}.eo
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {nameInput && !EO_NAME.test(nameInput) && (
+                  <div className="text-xs text-gray-500">Use 3 to 63 lowercase letters, digits or hyphens.</div>
+                )}
+                {EO_NAME.test(nameInput) && ownsName && !existing && (
+                  <div className="text-xs text-green-300">{nameInput}.eo is yours. Choose the folder below.</div>
+                )}
+                {EO_NAME.test(nameInput) && !ownsName && <EoNameCard name={nameInput} />}
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                <input
+                  value={domainText}
+                  onChange={e => setDomainText(e.target.value.replace(/\s/g, ''))}
+                  placeholder="mysite.com"
+                  disabled={deploying}
+                  className="w-full bg-gray-900 border border-gray-600 focus:border-blue-500 rounded-xl px-4 py-3 text-sm outline-none font-mono transition-colors disabled:opacity-50"
+                />
+                <div className="text-xs text-gray-500">
+                  After publishing, you point the domain's nameservers to Ego and this computer serves the site.
+                </div>
+              </div>
+            )}
+            {existing && (
+              <div className="flex items-center justify-between gap-3 bg-yellow-500/10 border border-yellow-500/30 rounded-xl px-4 py-3 text-xs text-yellow-200">
+                <span>{existing.custom_domain ?? `${existing.name}.eo`} already has a site. Publishing here replaces all of its files.</span>
+                <button
+                  onClick={() => openPanel(existing.name, 'update')}
+                  className="shrink-0 px-3 py-1.5 rounded-lg bg-lime-500/20 hover:bg-lime-500/30 text-lime-300 font-semibold"
+                >
+                  Update it instead
+                </button>
+              </div>
+            )}
           </div>
 
-          {loading ? (
-            <div className="px-5 py-8 text-center text-gray-500 text-sm animate-pulse">Loading…</div>
-          ) : (
-            <div className="divide-y divide-gray-700/50">
-              {sites.map(site => {
-                const displayDomain = site.custom_domain ?? `${site.name}.eo`;
-                const publicUrl = site.custom_domain ? `https://${site.custom_domain}` : site.local_url;
-
-                return (
-                  <div key={site.name}>
-                    <div className="flex items-center gap-3 px-5 py-4">
-                      <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center text-sm font-bold shrink-0">
-                        {displayDomain.charAt(0).toUpperCase()}
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2">
-                          <div className="text-sm font-semibold font-mono truncate">{displayDomain}</div>
-                          {site.custom_domain && (() => {
-                            const status = dnsStatuses[site.custom_domain];
-                            if (status === 'live') return (
-                              <span className="shrink-0 flex items-center gap-1 text-xs font-medium text-green-400 bg-green-400/10 border border-green-400/25 rounded-full px-2 py-0.5">
-                                <span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse" />
-                                Live
-                              </span>
-                            );
-                            return (
-                              <span className="shrink-0 flex items-center gap-1 text-xs font-medium text-yellow-400 bg-yellow-400/10 border border-yellow-400/25 rounded-full px-2 py-0.5">
-                                <span className="w-1.5 h-1.5 rounded-full bg-yellow-400" />
-                                Pending
-                              </span>
-                            );
-                          })()}
-                        </div>
-                        <div className="text-xs text-gray-500 mt-0.5">
-                          {site.file_count} files · {fmtBytes(site.total_size)} · {timeAgo(site.updated_at)}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          onClick={() => copyUrl(publicUrl)}
-                          className="text-xs px-2.5 py-1.5 bg-gray-700 hover:bg-gray-600 rounded-lg transition-colors"
-                        >
-                          {copiedUrl === publicUrl ? '✓' : 'Copy URL'}
-                        </button>
-                        <button
-                          onClick={() => { setPreviewSite(site); setPreviewInput(site.custom_domain ?? site.name); }}
-                          className="text-xs px-2.5 py-1.5 bg-blue-600/20 hover:bg-blue-600/40 text-blue-300 rounded-lg transition-colors"
-                        >
-                          Preview
-                        </button>
-                        <button
-                          onClick={() => setExpandedSite(expandedSite === site.name ? null : site.name)}
-                          className="text-xs px-2 py-1.5 text-gray-500 hover:text-white rounded-lg transition-colors"
-                        >
-                          {expandedSite === site.name ? '▲' : '▼'}
-                        </button>
-                        <button
-                          onClick={() => undeploy(site)}
-                          className="text-xs px-2.5 py-1.5 text-red-400 hover:bg-red-500/20 rounded-lg transition-colors"
-                        >
-                          Remove
-                        </button>
-                      </div>
-                    </div>
-
-                    {expandedSite === site.name && (
-                      <div className="px-5 pb-4 space-y-3">
-                        {site.custom_domain && <NsCard domain={site.custom_domain} />}
-                        <EoNameCard name={site.name} />
-                        <div className="bg-gray-900 rounded-xl overflow-hidden">
-                          <div className="max-h-36 overflow-y-auto divide-y divide-gray-700/30">
-                            {site.files.map(f => (
-                              <div key={f.path} className="flex justify-between px-3 py-1.5 text-xs">
-                                <span className="font-mono text-gray-300">{f.path}</span>
-                                <span className="text-gray-500 shrink-0 ml-3">{fmtBytes(f.size)}</span>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
-                    )}
+          <div className="space-y-3">
+            <StepTitle n={2} title="Choose the website folder" done={selectedFolder !== null} />
+            {deploying ? (
+              <div className="border-2 border-dashed border-blue-500/40 rounded-xl py-8 text-center space-y-3">
+                <div className="text-sm text-blue-300 font-medium">{deployProgress}</div>
+                <div className="w-48 mx-auto bg-gray-700 rounded-full h-1 overflow-hidden">
+                  <div className="bg-blue-500 h-1 rounded-full animate-pulse w-full" />
+                </div>
+              </div>
+            ) : selectedFolder ? (
+              <div className="flex items-center gap-3 border border-green-500/30 bg-green-500/5 rounded-xl px-4 py-3">
+                <div className="text-2xl">📁</div>
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm font-semibold text-green-300 truncate">{folderName}</div>
+                  <div className="text-xs text-gray-500">
+                    {folderFileCount > 0 ? `${folderFileCount} file${folderFileCount !== 1 ? 's' : ''}` : 'Reading…'}
                   </div>
-                );
-              })}
+                </div>
+                <button onClick={pickFolder} className="text-xs px-3 py-1.5 rounded-lg bg-gray-700 hover:bg-gray-600">Change</button>
+              </div>
+            ) : (
+              <button
+                onClick={pickFolder}
+                className="w-full border-2 border-dashed border-gray-600 hover:border-blue-500/50 rounded-xl py-8 text-center transition-colors"
+              >
+                <div className="text-3xl mb-2">📂</div>
+                <div className="text-sm text-gray-300 font-medium">Select your website folder</div>
+                <div className="text-xs text-gray-500 mt-1">HTML, CSS, JS and images, up to 2 GB. It needs an index.html.</div>
+              </button>
+            )}
+          </div>
+
+          <div className="space-y-3">
+            <StepTitle n={3} title="Publish" done={false} />
+            {error && <div className="text-sm text-red-400 bg-red-500/10 rounded-xl px-4 py-2.5">{error}</div>}
+            <button
+              onClick={deploy}
+              disabled={!canDeploy}
+              className="w-full py-3.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed rounded-xl font-semibold text-sm transition-colors"
+            >
+              {deploying
+                ? deployProgress || 'Publishing…'
+                : !accessOk
+                  ? 'Choose a plan to publish'
+                  : !isValidDomain
+                    ? 'Choose an address first'
+                    : selectedFolder === null
+                      ? 'Select the website folder'
+                      : `Publish ${domain}`}
+            </button>
+            {!accessOk && (
+              <button onClick={() => setTab('plan')} className="w-full text-xs text-gray-400 hover:text-white">See the plans</button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === 'plan' && (
+        <div className="space-y-4">
+          {access && !access.has_access && (
+            <div className="bg-red-500/10 border border-red-500/30 rounded-2xl px-5 py-4 space-y-1">
+              <div className="text-sm font-semibold text-red-300">Free trial ended</div>
+              <div className="text-xs text-gray-400">Choose a plan to publish new sites and keep your domains active.</div>
+            </div>
+          )}
+          {access && access.in_trial && !access.has_plan && (
+            <div className="bg-yellow-500/10 border border-yellow-500/30 rounded-2xl px-5 py-3 text-sm text-yellow-300">
+              <span className="font-semibold">{access.trial_days_left} day{access.trial_days_left !== 1 ? 's' : ''} left</span>
+              <span className="text-yellow-400/70 ml-2">in your free trial. Choose a plan to keep hosting.</span>
+            </div>
+          )}
+
+          {myPlan && (
+            <div className="bg-gray-800 border border-green-500/30 rounded-2xl p-5 flex items-center justify-between gap-4">
+              <div className="flex items-center gap-4">
+                <div className="w-11 h-11 rounded-xl bg-green-500/15 border border-green-500/30 flex items-center justify-center text-green-300 text-lg">✓</div>
+                <div>
+                  <div className="font-semibold"><span className="capitalize">{activePlan?.label ?? myPlan.tier}</span> plan</div>
+                  <div className="text-xs text-gray-400 mt-0.5">
+                    {activePlan ? `${activePlan.max_sites === 0 ? 'Unlimited' : activePlan.max_sites} sites · ${activePlan.max_storage_gb >= 1000 ? `${activePlan.max_storage_gb / 1000} TB` : `${activePlan.max_storage_gb} GB`} · ` : ''}
+                    until {new Date(myPlan.expires_at * 1000).toLocaleDateString()}
+                  </div>
+                </div>
+              </div>
+              {confirmCancel ? (
+                <div className="flex items-center gap-3 text-xs">
+                  <span className="text-gray-400">Cancel the plan?</span>
+                  <button onClick={cancelPlan} className="text-red-400 hover:text-red-300 font-semibold">Yes, cancel</button>
+                  <button onClick={() => setConfirmCancel(false)} className="text-gray-400 hover:text-white">No</button>
+                </div>
+              ) : (
+                <button onClick={() => setConfirmCancel(true)} className="text-xs text-gray-500 hover:text-red-400 transition-colors">
+                  Unsubscribe
+                </button>
+              )}
+            </div>
+          )}
+
+          {plans.length > 0 && (
+            <div className="bg-gray-800 border border-gray-700 rounded-2xl p-5 space-y-5">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <div className="font-semibold">{myPlan ? 'Renew or switch' : 'Choose a plan'}</div>
+                  <div className="text-xs text-gray-400 mt-0.5">Paid in EGUSD · up to 4× cheaper than reseller hosting</div>
+                </div>
+                <div className="flex gap-1 bg-gray-900 rounded-xl p-1">
+                  {[1, 3, 6, 12].map(m => (
+                    <button
+                      key={m}
+                      onClick={() => setPlanMonths(m)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${planMonths === m ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'}`}
+                    >
+                      {m} mo
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                {plans.map(plan => {
+                  const marketRate: Record<string, number> = { starter: 10.99, pro: 14.99, business: 26.99 };
+                  const isActive  = myPlan?.tier === plan.tier;
+                  const totalEgoc = (plan.egoc_per_month * planMonths).toLocaleString(undefined, { maximumFractionDigits: 2 });
+                  const totalUsd  = (plan.usd_per_month * planMonths).toFixed(2);
+                  const market    = ((marketRate[plan.tier] ?? 25) * planMonths).toFixed(2);
+                  const label     = purchasing === plan.tier
+                    ? 'Processing…'
+                    : isActive
+                      ? `Renew +${planMonths} mo`
+                      : myPlan
+                        ? `Switch · ${planMonths} mo`
+                        : `Subscribe · ${planMonths} mo`;
+                  return (
+                    <div
+                      key={plan.tier}
+                      className={`relative rounded-xl border p-4 flex flex-col gap-3 ${
+                        isActive ? 'border-green-500/50 bg-green-500/5' : plan.tier === 'pro' ? 'border-blue-500/50 bg-blue-500/5' : 'border-gray-700 bg-gray-900/50'
+                      }`}
+                    >
+                      {(isActive || plan.tier === 'pro') && (
+                        <div className={`absolute -top-2.5 left-4 text-[10px] font-bold px-2 py-0.5 rounded-full ${isActive ? 'bg-green-600' : 'bg-blue-600'} text-white`}>
+                          {isActive ? 'YOUR PLAN' : 'POPULAR'}
+                        </div>
+                      )}
+                      <div>
+                        <div className="font-semibold">{plan.label}</div>
+                        <div className="text-xs text-gray-400 mt-0.5">
+                          {plan.max_sites === 0 ? 'Unlimited' : plan.max_sites} sites · {plan.max_storage_gb >= 1000 ? `${plan.max_storage_gb / 1000} TB` : `${plan.max_storage_gb} GB`}
+                        </div>
+                      </div>
+                      <div className="flex-1">
+                        <div className="text-2xl font-bold">
+                          {totalUsd}
+                          <span className="text-xs font-normal text-emerald-400 ml-1">EGUSD</span>
+                        </div>
+                        <div className="text-[11px] text-gray-500 mt-0.5">≈ {totalEgoc} EGOC</div>
+                        <div className="text-[11px] text-gray-500">resellers <span className="line-through decoration-gray-500">${market}</span></div>
+                      </div>
+                      <button
+                        onClick={() => buyPlan(plan.tier)}
+                        disabled={!!purchasing}
+                        className={`w-full py-2 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 ${
+                          isActive ? 'bg-green-600/30 hover:bg-green-600/50 text-green-200' : plan.tier === 'pro' ? 'bg-blue-600 hover:bg-blue-500' : 'bg-gray-700 hover:bg-gray-600'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {planError && <div className="text-xs text-red-400 bg-red-500/10 rounded-xl px-3 py-2">{planError}</div>}
+              <div className="text-[11px] text-gray-500">
+                A plan keeps your sites online on other computers while this one is off, and adds its space to your sites' databases.
+              </div>
             </div>
           )}
         </div>
       )}
-      {/* ── In-app site preview modal ── */}
+
       {previewSite && (
         <div className="fixed inset-0 z-50 flex flex-col bg-black/80 backdrop-blur-md">
-          {/* Browser chrome */}
           <div className="flex items-center gap-3 px-4 py-3 bg-gray-900 border-b border-gray-700 shrink-0">
-            {/* Traffic lights */}
             <div className="flex items-center gap-1.5 shrink-0">
               <button onClick={() => setPreviewSite(null)}
                 className="w-3 h-3 rounded-full bg-red-500 hover:bg-red-400 transition-colors" />
               <div className="w-3 h-3 rounded-full bg-yellow-500/60" />
               <div className="w-3 h-3 rounded-full bg-green-500/60" />
             </div>
-
-            {/* Back / Forward / Reload */}
             <div className="flex items-center gap-1 shrink-0 text-gray-500">
-              <button className="w-7 h-7 flex items-center justify-center hover:bg-gray-800 rounded-md text-sm" title="Back">‹</button>
-              <button className="w-7 h-7 flex items-center justify-center hover:bg-gray-800 rounded-md text-sm" title="Forward">›</button>
               <button
                 onClick={() => {
                   const frame = document.getElementById('ego-preview-frame') as HTMLIFrameElement | null;
@@ -1212,10 +1577,7 @@ const HostingPage: React.FC = () => {
                 }}
                 className="w-7 h-7 flex items-center justify-center hover:bg-gray-800 rounded-md text-sm" title="Reload">↻</button>
             </div>
-
-            {/* Address bar */}
             <div className="flex-1 flex items-center bg-gray-800 border border-gray-700 rounded-lg px-3 py-1.5 gap-2 min-w-0">
-              <span className="text-green-400 text-xs shrink-0">🔒</span>
               <input
                 value={previewInput}
                 onChange={e => setPreviewInput(e.target.value)}
@@ -1228,8 +1590,6 @@ const HostingPage: React.FC = () => {
                 className="flex-1 bg-transparent text-sm text-gray-200 font-mono outline-none min-w-0"
               />
             </div>
-
-            {/* Open in real browser */}
             <button
               onClick={() => invoke('open_in_browser', { url: previewSite.local_url })}
               className="text-xs px-3 py-1.5 bg-gray-700 hover:bg-gray-600 text-gray-300 rounded-lg shrink-0 transition-colors"
@@ -1237,14 +1597,18 @@ const HostingPage: React.FC = () => {
             >
               ↗ Open
             </button>
+            <button
+              onClick={() => setPreviewSite(null)}
+              className="text-xs px-3 py-1.5 bg-gray-700 hover:bg-gray-600 text-gray-300 rounded-lg shrink-0 transition-colors"
+            >
+              Close
+            </button>
           </div>
-
-          {/* Viewport tabs for responsive preview */}
           <div className="flex items-center gap-1 px-4 py-2 bg-gray-900/80 border-b border-gray-800 shrink-0">
             {[
-              { label: '🖥 Desktop', w: '100%' },
-              { label: '📱 Mobile', w: '390px' },
-              { label: '📟 Tablet', w: '768px' },
+              { label: 'Desktop', w: '100%' },
+              { label: 'Tablet', w: '768px' },
+              { label: 'Phone', w: '390px' },
             ].map(vp => (
               <button
                 key={vp.label}
@@ -1257,10 +1621,8 @@ const HostingPage: React.FC = () => {
                 {vp.label}
               </button>
             ))}
-            <span className="ml-auto text-[11px] text-gray-600 font-mono">{previewSite.custom_domain ?? previewSite.name}</span>
+            <span className="ml-auto text-[11px] text-gray-600 font-mono">{previewSite.custom_domain ?? `${previewSite.name}.eo`}</span>
           </div>
-
-          {/* iframe area */}
           <div className="flex-1 overflow-auto bg-gray-950 flex justify-center py-4">
             <div
               id="ego-preview-wrap"
@@ -1279,8 +1641,8 @@ const HostingPage: React.FC = () => {
                 <div className="flex items-center justify-center h-full text-gray-400 text-sm">
                   <div className="text-center space-y-2">
                     <div className="text-4xl">🌐</div>
-                    <p>No local preview URL available.</p>
-                    <p className="text-xs text-gray-600">The site may still be deploying.</p>
+                    <p>No local preview yet.</p>
+                    <p className="text-xs text-gray-600">The site may still be publishing.</p>
                   </div>
                 </div>
               )}

@@ -262,6 +262,10 @@ fn read_cached_file(cid: &str) -> Option<Vec<u8>> {
     std::fs::read(cached_path(cid)?).ok()
 }
 
+pub(crate) fn verified_cached_file(cid: &str) -> Option<Vec<u8>> {
+    read_cached_file(cid).filter(|d| crate::commands::hosting::cid_of(d) == cid)
+}
+
 pub fn cached_file(cid: &str) -> Option<Vec<u8>> {
     if !sharing() {
         return None;

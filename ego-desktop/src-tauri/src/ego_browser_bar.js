@@ -251,7 +251,34 @@
       hide: (col, author, key) => call('hide', { col: name(col, 'collection'), author: name(author, 'author'), key: name(key, 'key') }),
       unhide: (col, author, key) => call('unhide', { col: name(col, 'collection'), author: name(author, 'author'), key: name(key, 'key') }),
     });
-    Object.defineProperty(window, 'ego', { value: Object.freeze({ version: 1, db }), writable: false, configurable: false, enumerable: false });
+    const encodeArgs = (a) => {
+      if (a === undefined || a === null || a === '') return { t: 'none' };
+      if (typeof a === 'string') return { t: 'text', v: a };
+      if (typeof a === 'number' || typeof a === 'bigint') return { t: 'u64', v: [String(a)] };
+      if (Array.isArray(a)) return { t: 'u64', v: a.map((x) => String(x)) };
+      if (typeof a === 'object' && typeof a.hex === 'string') return { t: 'hex', v: a.hex };
+      throw new TypeError('Arguments must be text, a number, a list of numbers, or { hex: "…" }');
+    };
+    const pick = (opts) => (opts && typeof opts.contract === 'string' ? opts.contract : '');
+    let appContract = '';
+    const api = {
+      version: 1,
+      db,
+      get contract() {
+        return (state && state.app && state.app.contract) || appContract;
+      },
+      app: () =>
+        call('app', {}).then((a) => {
+          if (a && a.contract) appContract = a.contract;
+          return a;
+        }),
+      account: () => call('account', {}),
+      read: (fn, args, opts) => call('c.read', { entry: name(fn, 'function'), args: encodeArgs(args), contract: pick(opts) }),
+      send: (fn, args, opts) => call('c.send', { entry: name(fn, 'function'), args: encodeArgs(args), contract: pick(opts) }),
+      activity: (limit, opts) => call('c.activity', { limit: Math.max(1, Math.min(1000, Number(limit) || 100)), contract: pick(opts) }),
+      state: (key, prefix, opts) => call('c.state', { key: key || '', prefix: prefix || '', contract: pick(opts) }),
+    };
+    Object.defineProperty(window, 'ego', { value: Object.freeze(api), writable: false, configurable: false, enumerable: false });
   }
 
   let sentTitle = null;

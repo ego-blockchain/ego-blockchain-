@@ -1,6 +1,6 @@
 # Ego DB: databases for .eo sites
 
-A .eo site can keep data (comments, reviews, settings, saved items) on Ego storage. There is no server: the data lives on the site owner's computer and on the 3 hosts of the owner's hosting plan, and it counts against that plan's storage.
+A .eo site can keep data (comments, reviews, settings, saved items) on Ego storage. There is no server: the data lives on the site owner's computer and on the hosts of the owner's plans, and it uses the space the owner pays for.
 
 ## 1. The rules file
 
@@ -55,13 +55,22 @@ Check for the API before using it: `if (window.ego) { … }`. Other browsers don
 - The newest write per (author, key) wins. Deletes are kept as signed tombstones so they spread to every host.
 - Writes reach the other hosts at once, and the hosts sync with each other every 10 minutes.
 
-## 4. Limits
+## 4. Who keeps it, and how much
 
-- Writes need a computer that keeps the site to be online: the owner's computer or a plan host. Without a hosting plan, only the owner's computer keeps the data (up to 100 MB).
-- 30 writes per minute per visitor and 600 per minute per site, on each host.
-- 20,000 records per collection. `list` returns at most 500.
-- It is for site data, not money. Balances and payments belong on the chain.
+| Owner has | Kept on | Room | Records per collection | Writes per minute (site / visitor) |
+|---|---|---|---|---|
+| No plan | the owner's computer only | 100 MB | 20,000 | 600 / 30 |
+| Hosting or storage plan under 200 GB | + 3 hosts per plan | the plan's free space | 250,000 | 3,000 / 60 |
+| Plans from 200 GB | + 3 hosts per plan | the plans' free space | 2,000,000 | 12,000 / 120 |
+| Plans from 1 TB | + 3 hosts per plan | the plans' free space | 10,000,000 | 30,000 / 120 |
+
+- **Hosting plan**: its 3 hosts keep the database, and its room is the plan size minus the site's files.
+- **Storage plan**: its 3 hosts keep the database too, and its room is the plan size minus the files already stored with it. A storage subscription works as database space even without a hosting plan.
+- Both plans add up. The tier comes from the total size of the owner's plans.
+- Writes need a computer that keeps the site to be online: the owner's computer or a plan host.
+- `list` returns at most 500 records. It is for site data, not money; balances and payments belong on the chain.
 - Hosts see who wrote what and when, even for private records (only the values are encrypted).
+- Hosts store records in their own RocksDB (`sitedb/store` in the data folder), apart from the chain database, so a chain resync never removes site data.
 
 ## 5. Wire format (for other clients)
 

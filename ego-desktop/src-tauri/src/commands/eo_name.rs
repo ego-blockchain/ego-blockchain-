@@ -96,6 +96,14 @@ pub async fn my_eo_names() -> Result<Vec<NameRecord>, EgoDesktopError> {
 }
 
 #[tauri::command]
+pub async fn eo_db_usage(name: String) -> Result<crate::site_db::Usage, EgoDesktopError> {
+    let name = name.trim().trim_end_matches(".eo").to_lowercase();
+    tokio::task::spawn_blocking(move || crate::site_db::usage(&name))
+        .await
+        .map_err(|e| EgoDesktopError::WalletError(e.to_string()))
+}
+
+#[tauri::command]
 pub fn eo_site_url(name: String) -> String {
     crate::eo_web::url(name.trim().trim_end_matches(".eo"))
 }
