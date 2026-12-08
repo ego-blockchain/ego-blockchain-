@@ -167,13 +167,21 @@ fn eo_name(url: &Url) -> Option<String> {
     crate::eo_web::name_from_host(&host)
 }
 
-fn gateway_name(url: &Url) -> Option<String> {
+fn host_form_name(url: &Url) -> Option<String> {
     let host = url.host_str()?.to_ascii_lowercase();
     let rest = host.strip_suffix(".localhost")?;
     if url.port_or_known_default() != Some(crate::eo_web::port()) {
         return None;
     }
     crate::eo_web::name_from_host(rest)
+}
+
+fn gateway_name(url: &Url) -> Option<String> {
+    let host = url.host_str()?.to_ascii_lowercase();
+    if url.scheme() == "http" && matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]") {
+        return crate::eo_web::name_for_port(url.port_or_known_default()?);
+    }
+    host_form_name(url)
 }
 
 fn gateway_for(name: &str, from: &Url) -> Option<Url> {
@@ -193,7 +201,8 @@ pub fn decide(url: &Url, own: &[Url]) -> Nav {
     if url.host_str().is_some_and(|h| h.eq_ignore_ascii_case("tauri.localhost")) || own.iter().any(|o| o.origin() == url.origin()) {
         return Nav::Stop;
     }
-    match eo_name(url) {
+    let moved = || crate::eo_web::ports_per_site().then(|| host_form_name(url)).flatten();
+    match eo_name(url).or_else(moved) {
         Some(name) => gateway_for(&name, url).map_or(Nav::Stop, Nav::Redirect),
         None => Nav::Go,
     }
@@ -258,6 +267,7 @@ fn bar_script(id: u32) -> String {
         .replace("__EGO_TOKEN__", &js_string(token()))
         .replace("__EGO_TAB__", &id.to_string())
         .replace("__EGO_PORT__", &crate::eo_web::port().to_string())
+        .replace("__EGO_SITE_PORTS__", &crate::eo_web::site_port_range().map_or_else(|| "null".to_string(), |(a, b)| format!("[{a},{b}]")))
 }
 
 fn clean_title(s: &str) -> String {
@@ -990,6 +1000,18 @@ mod tests {
         assert!(plain_function("").is_err());
         assert!(plain_function("a b").is_err());
         assert!(plain_function(&"x".repeat(65)).is_err());
+    }
+
+    #[test]
+    fn a_site_on_its_own_port_shows_as_its_name() {
+        let p = crate::eo_web::site_port("portshown").expect("a free port");
+        let at = u(&format!("http://localhost:{p}/a/b?x=1"));
+        assert_eq!(gateway_name(&at).as_deref(), Some("portshown"));
+        assert_eq!(shown(&at), "portshown.eo/a/b?x=1");
+        assert_eq!(short_name(&at), "portshown.eo");
+        assert_eq!(decide(&at, &[]), Nav::Go);
+        assert!(gateway_name(&u(&format!("https://localhost:{p}/"))).is_none());
+        assert!(gateway_name(&u("http://localhost:3000/")).is_none());
     }
 
     #[test]

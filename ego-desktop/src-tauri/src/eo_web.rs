@@ -11,6 +11,9 @@ use crate::eo_names::{valid_name, NameRecord, PeerAnswer};
 use crate::site_mirror::SiteManifest;
 
 pub const DEFAULT_PORT: u16 = 47401;
+const SITE_PORT_FIRST: u16 = 50_000;
+const SITE_PORT_LAST: u16 = 59_999;
+const SITE_PORT_TRIES: u32 = 32;
 pub const SEED_KEY_PREFIX: &str = "ego-eo-seed:";
 const CACHE_MAX_BYTES: u64 = 1 << 30;
 const CACHE_KEEP_SECS: i64 = 14 * 86_400;
@@ -43,8 +46,106 @@ pub fn port() -> u16 {
     *PORT.get().unwrap_or(&configured_port())
 }
 
-pub fn url(name: &str) -> String {
+pub fn host_url(name: &str) -> String {
     format!("http://{name}.eo.localhost:{}/", port())
+}
+
+pub fn url(name: &str) -> String {
+    if ports_per_site() {
+        if let Some(p) = site_port(name) {
+            return format!("http://localhost:{p}/");
+        }
+    }
+    host_url(name)
+}
+
+pub fn ports_per_site() -> bool {
+    cfg!(target_os = "macos") || std::env::var("EGO_EO_SITE_PORTS").is_ok_and(|v| v.trim() == "1")
+}
+
+pub fn site_port_range() -> Option<(u16, u16)> {
+    ports_per_site().then_some((SITE_PORT_FIRST, SITE_PORT_LAST))
+}
+
+fn site_ports() -> &'static Mutex<HashMap<String, u16>> {
+    static PORTS: OnceLock<Mutex<HashMap<String, u16>>> = OnceLock::new();
+    PORTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn name_hash(name: &str) -> u32 {
+    name.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
+}
+
+fn preferred_port(name: &str, attempt: u32) -> u16 {
+    let span = u32::from(SITE_PORT_LAST - SITE_PORT_FIRST) + 1;
+    SITE_PORT_FIRST + (name_hash(name).wrapping_add(attempt.wrapping_mul(7_919)) % span) as u16
+}
+
+fn bind_site(port: u16) -> Option<Vec<std::net::TcpListener>> {
+    let v4 = std::net::TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], port))).ok()?;
+    let mut all = vec![v4];
+    match std::net::TcpListener::bind(std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port))) {
+        Ok(v6) => all.push(v6),
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => return None,
+        Err(_) => {}
+    }
+    Some(all)
+}
+
+pub fn site_port(name: &str) -> Option<u16> {
+    if !valid_name(name) {
+        return None;
+    }
+    let mut ports = site_ports().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(p) = ports.get(name) {
+        return Some(*p);
+    }
+    for attempt in 0..SITE_PORT_TRIES {
+        let p = preferred_port(name, attempt);
+        if p == port() || ports.values().any(|&q| q == p) {
+            continue;
+        }
+        let Some(listeners) = bind_site(p) else { continue };
+        ports.insert(name.to_string(), p);
+        for l in listeners {
+            tauri::async_runtime::spawn(serve_site(l, name.to_string(), p));
+        }
+        return Some(p);
+    }
+    None
+}
+
+pub fn name_for_port(p: u16) -> Option<String> {
+    site_ports().lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(_, &q)| q == p).map(|(n, _)| n.clone())
+}
+
+fn local_host(host: &str, p: u16) -> bool {
+    let Some((h, pp)) = host.rsplit_once(':') else { return false };
+    matches!(h.to_ascii_lowercase().as_str(), "localhost" | "127.0.0.1" | "[::1]") && pp == p.to_string()
+}
+
+async fn serve_site(listener: std::net::TcpListener, name: String, p: u16) {
+    if listener.set_nonblocking(true).is_err() {
+        return;
+    }
+    let app = axum::Router::new().fallback(move |headers: HeaderMap, uri: Uri| {
+        let name = name.clone();
+        async move {
+            let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
+            if !local_host(host, p) {
+                return page(StatusCode::NOT_FOUND, "Ego sites", "This address only answers on this computer.");
+            }
+            site_response(&name, &uri).await
+        }
+    });
+    match axum::Server::from_tcp(listener) {
+        Ok(b) => {
+            if let Err(e) = b.serve(app.into_make_service()).await {
+                eprintln!("[EoWeb] the gateway for one site stopped on port {p}: {e}");
+            }
+        }
+        Err(e) => eprintln!("[EoWeb] could not serve a site on port {p}: {e}"),
+    }
 }
 
 pub fn name_from_host(host: &str) -> Option<String> {
@@ -570,7 +671,11 @@ async fn handler(headers: HeaderMap, uri: Uri) -> Response {
             &format!("Open an Ego site as http://NAME.eo.localhost:{}/", port()),
         );
     };
-    match serve(&name, uri.path()).await {
+    site_response(&name, &uri).await
+}
+
+async fn site_response(name: &str, uri: &Uri) -> Response {
+    match serve(name, uri.path()).await {
         Ok((bytes, mime)) => {
             let mut resp = (StatusCode::OK, bytes).into_response();
             let h = resp.headers_mut();
@@ -748,6 +853,41 @@ pub async fn start() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn site_ports_are_stable_and_answer_only_local_hosts() {
+        let a = preferred_port("example", 0);
+        assert_eq!(a, preferred_port("example", 0));
+        assert!((SITE_PORT_FIRST..=SITE_PORT_LAST).contains(&a));
+        assert_ne!(a, preferred_port("example", 1));
+        assert!(local_host("localhost:50001", 50001));
+        assert!(local_host("127.0.0.1:50001", 50001));
+        assert!(local_host("[::1]:50001", 50001));
+        assert!(!local_host("evil.example:50001", 50001));
+        assert!(!local_host("localhost:50002", 50001));
+        assert!(!local_host("localhost", 50001));
+    }
+
+    #[test]
+    fn a_site_port_maps_back_to_its_name_and_refuses_other_hosts() {
+        use std::io::{Read, Write};
+        assert!(site_port("ab").is_none());
+        let p = site_port("porttest").expect("a free port");
+        assert_eq!(site_port("porttest"), Some(p));
+        assert_eq!(name_for_port(p).as_deref(), Some("porttest"));
+        assert!(name_for_port(port()).is_none());
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", p)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        write!(s, "GET / HTTP/1.1
+Host: evil.example:{p}
+Connection: close
+
+").unwrap();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        assert!(out.starts_with("HTTP/1.1 404"), "{out}");
+        assert!(out.contains("only answers on this computer"), "{out}");
+    }
 
     #[test]
     fn only_eo_hosts_name_a_site() {

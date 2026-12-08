@@ -70,7 +70,7 @@ fn info_from(name: &str, me: &str, looked: Result<Option<NameRecord>, String>) -
         pending: !me.is_empty() && valid && pending_for(me, name),
         price_per_year_uegoc: eo_names::FEE_PER_YEAR_UEGOC,
         max_years: eo_names::MAX_YEARS,
-        url: crate::eo_web::url(name),
+        url: if rec.is_some() { crate::eo_web::url(name) } else { crate::eo_web::host_url(name) },
         confirmed,
         problem,
     }

@@ -4,6 +4,7 @@
   const TOKEN = __EGO_TOKEN__;
   const TAB = __EGO_TAB__;
   const PORT = __EGO_PORT__;
+  const SITE_PORTS = __EGO_SITE_PORTS__;
   const STRIP = 34;
   const TOOLS = 40;
   const BAR = STRIP + TOOLS;
@@ -19,12 +20,27 @@
 
   const isStart = () => location.hostname === 'localhost' && location.port === String(PORT) && location.pathname === '/' && !location.search;
 
+  const portSite = () => {
+    if (!SITE_PORTS || location.protocol !== 'http:' || !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) return false;
+    const p = Number(location.port);
+    return p >= SITE_PORTS[0] && p <= SITE_PORTS[1];
+  };
+
+  const isEo = () => /\.eo\.localhost$/i.test(location.hostname) || portSite();
+
+  const siteName = () => {
+    const m = location.hostname.match(/^(?:www\.)?([a-z0-9-]+)\.eo\.localhost$/i);
+    if (m) return m[1].toLowerCase();
+    if (portSite() && state && state.sec && state.sec.kind === 'eo' && state.sec.name) return String(state.sec.name);
+    return '';
+  };
+
   const shown = () => {
     if (isStart()) return '';
-    const m = location.hostname.match(/^(?:www\.)?([a-z0-9-]+)\.eo\.localhost$/i);
-    if (m) {
+    const site = siteName();
+    if (site) {
       const rest = location.pathname + location.search;
-      return m[1].toLowerCase() + '.eo' + (rest === '/' ? '' : rest);
+      return site + '.eo' + (rest === '/' ? '' : rest);
     }
     const href = location.href;
     return location.pathname === '/' && !location.search && !location.hash ? href.replace(/\/$/, '') : href;
@@ -105,9 +121,10 @@
   const security = () => {
     if (isStart()) return null;
     const host = location.hostname;
-    if (/\.eo\.localhost$/i.test(host)) {
+    if (isEo()) {
       const s = state && state.sec && state.sec.kind === 'eo' ? state.sec : null;
-      const name = (s && s.name ? s.name : shown().split('/')[0].replace(/\.eo$/, '')) + '.eo';
+      const base = s && s.name ? s.name : siteName();
+      const name = base ? base + '.eo' : 'this site';
       const p2p = 'It comes peer-to-peer from the computers that keep it, not from one server.';
       const files = 'Every file is checked against its fingerprint (BLAKE2s) before it is shown.';
       const link = 'Ego computers talk to each other over X25519 + ML-KEM-768, a post-quantum key exchange.';
@@ -197,13 +214,14 @@
       state = s;
       renderTabs();
       renderSecurity();
+      sync();
     },
     writable: false,
     configurable: false,
     enumerable: false,
   });
 
-  if (/\.eo\.localhost$/i.test(location.hostname)) {
+  if (isEo()) {
     const waiting = new Map();
     let nextReq = 1;
     const call = (op, args) =>
