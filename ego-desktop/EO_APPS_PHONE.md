@@ -1,6 +1,6 @@
 # Contract calls from the iPhone (plan)
 
-Plan written 2026-12-08. Sections 0 and 1 shipped in 0.3.714; the phone work (2 to 4) is not built yet.
+Plan written 2026-12-08. Sections 0 and 1 shipped in 0.3.714. The phone work (2 to 4) is in ego-ios `main` (6ccf59b) and was tested on an iPhone on 2026-12-08: notarizing on `example.eo` works.
 
 **Goal.** A `.eo` site opened in the iPhone app's Explorer tab can use `window.ego` the way it does in Ego Browser on Ego Desktop: read its contract, and send a contract call that the user approves on the phone. First target: **Notarize** on DocScan (`example.eo`).
 
@@ -88,6 +88,8 @@ hash        0xf194d30910e96596bf2551b938235b9cef37bde8fc1c3c5d0a55a5e3a99d3c9a
 
 A test should rebuild the memo from `entrypoint` and `call_args`, and the hash from `signingBytesV3` with these fields.
 
+**Status:** built. `ContractCall.swift` in EgoKit, with 13 tests in `ContractCallTests.swift`, including the test vector above.
+
 ## 3. The bridge in the Explorer tab (phone)
 
 **Where `window.ego` exists.** Inject a `WKUserScript` at document start, main frame only, and only on `.eo` pages (the custom scheme). Never on `https://` pages, and never in iframes. Use a `WKScriptMessageHandlerWithReply` so each call gets a promise back. Identify the site from `webView.url` on the Swift side, never from anything inside the message.
@@ -125,11 +127,15 @@ A test should rebuild the memo from `entrypoint` and `call_args`, and the hash f
 
 **Trust:** a gateway can lie in reads (activity, state, query results) and about the nonce. It can't change a signed call once section 0 is live. Treat read results as display data only.
 
+**Status:** built. `EoBridge.swift` and `EoApprovalSheet.swift` in `EgoWallet/Explorer`. Each Explorer tab has its own bridge, and closing a tab or opening the tab grid cancels a request that is waiting for an answer.
+
 ## 4. DocScan on the phone
 
 - The certified copy is saved with a blob download. `WKWebView` needs `WKDownloadDelegate` (iOS 14.5 and later) or a share sheet for it.
 - Scanning uses a file input, which works in `WKWebView`. Check the camera option on a device.
 - Nothing else to change. DocScan shows the Notarize button whenever `window.ego.send` exists, and the "needs Ego Desktop" note only when it doesn't.
+
+**Status:** built. Downloads go through `WKDownloadDelegate` and open the iPhone share sheet.
 
 ## 5. Tests
 
