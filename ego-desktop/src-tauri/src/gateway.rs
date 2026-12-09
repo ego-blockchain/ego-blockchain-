@@ -94,6 +94,8 @@ const PASSTHROUGH: &[&str] = &[
     "market.leaderboard",
     "market.opMemo",
     "market.settleMessage",
+    "contract.getState",
+    "contract.getActivity",
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -427,6 +429,9 @@ fn cost(method: &str) -> f64 {
         "mail.send" => 6.0,
         "ai.ask" => 3.0,
         "messenger.deliver" => 10.0,
+        "contract.query" => 6.0,
+        "contract.getActivity" => 4.0,
+        "contract.getState" => 2.0,
         _ => 1.0,
     }
 }
@@ -746,6 +751,35 @@ pub fn serving() -> bool {
 const AI_MAX_CHARS: usize = 2_000;
 const AI_MAX_TURNS: usize = 10;
 
+const MAX_QUERY_ARGS_HEX: usize = 32 * 1024;
+
+async fn contract_query(params: &Value) -> Result<Value, (i32, String)> {
+    let text = |k: &str| params.get(k).and_then(Value::as_str).unwrap_or_default().trim().to_string();
+    let (addr, entrypoint, caller, args_hex) = (text("contractAddr"), text("entrypoint"), text("caller"), text("argsHex"));
+    if !crate::commands::contracts::is_contract_address(&addr) {
+        return Err((-32602, "contractAddr is not a contract address".into()));
+    }
+    if entrypoint.is_empty() || entrypoint.len() > 64 || !entrypoint.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return Err((-32602, "entrypoint must be 1 to 64 letters, digits or _".into()));
+    }
+    if caller.len() > 100 || args_hex.len() > MAX_QUERY_ARGS_HEX {
+        return Err((-32602, "caller or argsHex is too long".into()));
+    }
+    let args = hex::decode(args_hex.trim_start_matches("0x")).map_err(|_| (-32602, "argsHex must be hex".to_string()))?;
+    let run = tokio::task::spawn_blocking(move || crate::contract_exec::preview_call(&addr, &caller, &entrypoint, &args))
+        .await
+        .map_err(|e| (-32603, e.to_string()))?;
+    match run {
+        Ok(fx) => Ok(json!({
+            "success": fx.result.success,
+            "returnHex": hex::encode(&fx.result.return_val),
+            "error": fx.result.error,
+            "ruUsed": fx.result.ru_used,
+        })),
+        Err(e) => Err((-32000, e.to_string())),
+    }
+}
+
 async fn ai_ask(params: &Value) -> Result<Value, (i32, String)> {
     let question = params["question"].as_str().unwrap_or_default().trim().to_string();
     if question.is_empty() || question.chars().count() > AI_MAX_CHARS {
@@ -815,6 +849,7 @@ pub(crate) async fn answer(ip: IpAddr, body: Value) -> Result<Value, Value> {
             .await
             .unwrap_or_else(|| Err((-32601, NOT_HERE.to_string()))),
         "ai.ask" => ai_ask(&params).await,
+        "contract.query" => contract_query(&params).await,
         _ => Err((-32601, NOT_HERE.to_string())),
     };
     Ok(match result {
@@ -1439,6 +1474,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn phones_can_read_contracts_and_a_dry_run_costs_more() {
+        for m in ["contract.getState", "contract.getActivity", "tx.submit", "wallet.getNonce"] {
+            assert!(PASSTHROUGH.contains(&m), "{m} must reach the node for phones");
+        }
+        assert!(!PASSTHROUGH.contains(&"contract.listDeployed"));
+        assert!(cost("contract.query") > cost("contract.getState"));
+        assert!(cost("contract.query") < cost("tx.submit"));
+    }
+
+    #[test]
     fn an_unreachable_node_asks_less_and_less_often_and_a_reachable_one_stays_fresh() {
         let now = 1_000_000;
         assert_eq!(next_self_check(SELF_CHECK_FIRST_SECS, Some(false), now), (now + 1_800, 3_600));
@@ -1690,7 +1735,7 @@ mod tests {
     async fn the_gateway_only_answers_what_phones_need() {
         let peer: SocketAddr = "198.51.100.9:5000".parse().unwrap();
         let call = |method: &str| json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": {} });
-        for blocked in ["shielded.exportNotes", "contract.query", "anything.else"] {
+        for blocked in ["shielded.exportNotes", "contract.listDeployed", "anything.else"] {
             let resp = rpc(ConnectInfo(peer), Json(call(blocked))).await;
             let body = hyper::body::to_bytes(resp.into_body()).await.unwrap();
             let v: Value = serde_json::from_slice(&body).unwrap();
@@ -1702,5 +1747,9 @@ mod tests {
             let v: Value = serde_json::from_slice(&body).unwrap();
             assert!(!v["result"][field].is_null(), "{method}: {v}");
         }
+        let resp = rpc(ConnectInfo(peer), Json(call("contract.query"))).await;
+        let body = hyper::body::to_bytes(resp.into_body()).await.unwrap();
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["error"]["code"], -32602, "a dry run is answered here and checks its input: {v}");
     }
 }

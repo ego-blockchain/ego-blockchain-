@@ -179,7 +179,9 @@ pub fn execute_block(base: &dyn Kv, block: &BlockRef, txs: &[LedgerTx]) -> Block
         }
         ov.put(nonce_key, tx.nonce.to_le_bytes().to_vec());
 
-        let (addr, result) = if let Err(e) = crate::ledger::check_contract_commitment(tx) {
+        let checked = crate::ledger::check_contract_commitment(tx)
+            .and_then(|()| crate::ledger::check_call_target_at(block.height, crate::ledger::CALL_TARGET_SIGNED_FROM_HEIGHT, tx));
+        let (addr, result) = if let Err(e) = checked {
             (String::new(), Err(format!("its payload does not match what the sender signed ({e})")))
         } else if tx.tx_type == "deploy" {
             run_deploy(&mut ov, block, tx)

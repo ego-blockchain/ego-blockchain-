@@ -1664,6 +1664,21 @@ mod contract_commitment_tests {
     }
 
     #[test]
+    fn pointing_a_signed_call_at_another_contract_is_refused() {
+        let memo = contract_commit_memo("call", "transfer", "deadbeef", "");
+        let mut tx = call_tx("transfer", "deadbeef", &memo);
+        tx.to = "egot1contract".into();
+        assert!(check_call_target(&tx).is_ok());
+        tx.contract_addr = "egot1othercontract".into();
+        assert!(check_contract_commitment(&tx).is_ok(), "the memo alone does not name the contract");
+        assert!(check_call_target(&tx).is_err(), "the signed recipient must be the contract that runs");
+        assert!(check_call_target_at(99, 100, &tx).is_ok(), "blocks before the switch run as before");
+        assert!(check_call_target_at(100, 100, &tx).is_err());
+        let deploy = LedgerTx { tx_type: "deploy".into(), to: "a".into(), contract_addr: "b".into(), ..LedgerTx::default() };
+        assert!(check_call_target(&deploy).is_ok(), "a deploy's address comes from its code");
+    }
+
+    #[test]
     fn plain_transfers_are_untouched() {
         let tx = LedgerTx { tx_type: "transfer".into(), memo: None, ..LedgerTx::default() };
         assert!(check_contract_commitment(&tx).is_ok(),
@@ -1692,6 +1707,23 @@ pub(crate) fn check_contract_commitment(tx: &LedgerTx) -> Result<(), String> {
         _ => Err(format!(
             "contract payload does not match the signed memo (expected {expected})"
         )),
+    }
+}
+
+pub const CALL_TARGET_SIGNED_FROM_HEIGHT: u64 = 296_241;
+
+pub(crate) fn check_call_target(tx: &LedgerTx) -> Result<(), String> {
+    if tx.tx_type == "call" && tx.to != tx.contract_addr {
+        return Err("a contract call must be sent to the contract it runs on".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn check_call_target_at(height: u64, from_height: u64, tx: &LedgerTx) -> Result<(), String> {
+    if height >= from_height {
+        check_call_target(tx)
+    } else {
+        Ok(())
     }
 }
 
@@ -1843,6 +1875,7 @@ pub fn verify_incoming_tx_with_miner(tx: &LedgerTx, block_miner: &str) -> Result
     let _ = block_miner;
 
     check_contract_commitment(tx)?;
+    check_call_target(tx)?;
     crate::dao_chain::admit(tx)?;
     crate::vault_chain::admit(tx)?;
     crate::hold_chain::admit(tx)?;
