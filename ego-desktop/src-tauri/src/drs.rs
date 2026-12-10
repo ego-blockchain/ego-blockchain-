@@ -43,7 +43,7 @@ pub const TM_CARRY_FROM_HEIGHT: u64 = 42_397;
 const TM_CARRY_EPOCHS: u64 = 16;
 pub const LIVE_SEATS_FROM_HEIGHT: u64 = 79_841;
 const LIVE_SEAT_EPOCHS: u64 = 3;
-pub const PROVEN_DRAW_FROM_HEIGHT: u64 = u64::MAX;
+pub const PROVEN_DRAW_FROM_HEIGHT: u64 = 296_861;
 pub const PROVEN_WIDE_EVERY: u32 = 4;
 const WIDEN_READY_EPOCHS: u64 = 8;
 const WIDEN_MAX_OUTSIDERS: usize = 512;
@@ -3045,7 +3045,9 @@ mod tests {
         let h = 296_342;
         let wide = fresh_attempts(h).filter(|a| wide_fresh_attempt(h, *a)).count();
         assert_eq!(wide, 120 / PROVEN_WIDE_EVERY as usize);
-        assert!(!proven_draw(u64::MAX - 1), "the rule stays off until its release sets a height");
+        assert!(!proven_draw(PROVEN_DRAW_FROM_HEIGHT - 1) && proven_draw(PROVEN_DRAW_FROM_HEIGHT));
+        assert_eq!(epoch_start(epoch_of(PROVEN_DRAW_FROM_HEIGHT)), PROVEN_DRAW_FROM_HEIGHT, "the rule starts on the first block of an epoch");
+        assert_eq!(epoch_start(epoch_of(PROVEN_DRAW_FROM_HEIGHT) + 1), PROVEN_DRAW_READY_FROM_HEIGHT);
         assert!(RULE_CHANGES.contains(&PROVEN_DRAW_READY_FROM_HEIGHT), "outdated nodes are not counted ready once it starts");
     }
 

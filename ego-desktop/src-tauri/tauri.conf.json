@@ -8,7 +8,7 @@
   },
   "package": {
     "productName": "Ego Desktop",
-    "version": "0.3.714"
+    "version": "0.3.715"
   },
   "tauri": {
     "allowlist": {
