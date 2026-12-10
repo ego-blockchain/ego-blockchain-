@@ -12938,6 +12938,7 @@ fn merge_remote_chain_blocking(
 
         for block in blocks {
             if block.height == 0 { continue; }
+            if block.height <= local_tip && crate::chain_db::get_block_by_height(block.height).is_none() { continue; }
 
             if block.height > 0 {
                 let parent_height = block.height - 1;

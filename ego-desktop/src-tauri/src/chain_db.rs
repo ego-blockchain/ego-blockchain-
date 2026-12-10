@@ -1082,6 +1082,13 @@ pub fn consensus_price_micro_usd() -> Option<u64> {
     consensus_price_in(&db, next / STORAGE_PAY_EPOCH)
 }
 
+fn fits_on_tip(height: u64, tip: u64) -> Result<(), String> {
+    if height == 0 || height > tip {
+        return Ok(());
+    }
+    Err(format!("this node is already at #{tip}, and a missing older block is history to store, not state to apply on top of the newer state"))
+}
+
 fn local_chain_height_in(db: &DB) -> u64 {
     db.cf_handle(CF_META)
         .and_then(|cf| db.get_cf(cf, META_LATEST_HEIGHT).ok().flatten())
@@ -2353,6 +2360,15 @@ fn write_block_batch(db: &DB, block: &LedgerBlock, txs: &[LedgerTx]) -> bool {
                 }
             }
         }
+    }
+
+    if let Err(why) = fits_on_tip(block.height, local_chain_height_in(db)) {
+        static LAST_BELOW_TIP_LOG: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+        let now = chrono::Utc::now().timestamp();
+        if now - LAST_BELOW_TIP_LOG.swap(now, std::sync::atomic::Ordering::Relaxed) >= 60 {
+            eprintln!("[ChainDB] block #{} not applied: {why}", block.height);
+        }
+        return false;
     }
 
     tracing::debug!("[ChainDB] write_block_batch start — block #{} ({} txs)", block.height, txs.len());
@@ -9296,6 +9312,32 @@ mod finality_tests {
     }
 
     #[test]
+    fn only_a_block_above_the_tip_is_applied() {
+        assert!(fits_on_tip(0, 0).is_ok());
+        assert!(fits_on_tip(1, 0).is_ok());
+        assert!(fits_on_tip(298_247, 298_246).is_ok());
+        assert!(fits_on_tip(298_246, 298_246).is_err());
+        assert!(fits_on_tip(273_917, 298_215).is_err(), "a history block far below the tip");
+    }
+
+    #[test]
+    fn a_missing_old_block_is_not_applied_on_top_of_newer_state() {
+        let dir = std::env::temp_dir().join(format!("ego-oldblock-{}-{}", std::process::id(), rand::random::<u32>()));
+        let db = open_chain_db(&dir);
+        let tip = 880_000_100;
+        assert!(write_block_batch(&db, &LedgerBlock { miner: "egot1newmaker".into(), ..block_at(tip, "0xtip", 3) }, &[]));
+        let makers_before = crate::drs::last_makers(&crate::drs::Ov::new(&db));
+        let old = LedgerBlock { miner: "egot1oldmaker".into(), ..block_at(tip - 20_000, "0xhistory", 3) };
+        assert!(!write_block_batch(&db, &old, &[]), "an old block must not be applied on the newer state");
+        let cf = db.cf_handle(CF_BLOCKS).unwrap();
+        assert!(db.get_cf(cf, height_key(tip - 20_000)).unwrap().is_none());
+        assert_eq!(local_chain_height_in(&db), tip);
+        assert_eq!(crate::drs::last_makers(&crate::drs::Ov::new(&db)), makers_before, "the recent makers stay as the chain made them");
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_repair_walks_certified_blocks_and_stops_at_the_first_gap() {
         let _g = GUARD.lock().unwrap_or_else(|e| e.into_inner());
         let base = 890_000_000;
@@ -9591,9 +9633,9 @@ mod block_index_tests {
     /// peer refuses it as a tx_count mismatch, for ever.
     #[test]
     fn a_reincluded_transaction_still_indexes_under_its_new_block() {
-        let _g = GUARD.lock().unwrap_or_else(|e| e.into_inner());
-        let db = get_db().lock().unwrap_or_else(|e| e.into_inner());
-        let base = 700_000_000 + (std::process::id() as u64 % 997) * 100;
+        let dir = std::env::temp_dir().join(format!("ego-reinclude-{}-{}", std::process::id(), rand::random::<u32>()));
+        let db = open_chain_db(&dir);
+        let base = 700_000_000;
 
         let tx = LedgerTx {
             hash: format!("0xreinclude{base}"),
@@ -9613,17 +9655,19 @@ mod block_index_tests {
             ..LedgerBlock::default()
         };
 
-        write_block_batch(db, &mk(base, "aa"), std::slice::from_ref(&tx));
-        assert_eq!(get_txs_for_block(base).len(), 1, "the first inclusion indexes normally");
+        assert!(write_block_batch(&db, &mk(base, "aa"), std::slice::from_ref(&tx)));
+        assert_eq!(txs_for_block_in(&db, base).len(), 1, "the first inclusion indexes normally");
 
         // The same transaction turns up again in a later block.
-        write_block_batch(db, &mk(base + 1, "bb"), std::slice::from_ref(&tx));
+        assert!(write_block_batch(&db, &mk(base + 1, "bb"), std::slice::from_ref(&tx)));
         assert_eq!(
-            get_txs_for_block(base + 1).len(),
+            txs_for_block_in(&db, base + 1).len(),
             1,
             "a block that claims one transaction must serve one, or peers reject it as a \
              tx_count mismatch and the chain cannot move past it",
         );
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
