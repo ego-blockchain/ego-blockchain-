@@ -1,6 +1,6 @@
 {
   "name": "ego-desktop",
-  "version": "0.3.715",
+  "version": "0.3.716",
   "description": "Ego Desktop - Quantum-Safe Blockchain",
   "main": "dist/index.html",
   "scripts": {
