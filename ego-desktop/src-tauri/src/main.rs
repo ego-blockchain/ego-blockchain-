@@ -1097,25 +1097,12 @@ fn main() {
 
     #[cfg(target_os = "windows")]
     if !(server && has_console) {
-        extern "system" {
-            fn SetStdHandle(nStdHandle: u32, hHandle: isize) -> i32;
-        }
-        const STD_ERROR_HANDLE: u32 = 0xFFFFFFF4;
-        let log_path = crate::ledger::base_data_dir().join("ego.log");
-        let _ = std::fs::create_dir_all(log_path.parent().unwrap_or(std::path::Path::new(".")));
-        trim_log(&log_path, LOG_LIMIT_BYTES, LOG_KEEP_BYTES);
-        {
-            let path = log_path.clone();
-            std::thread::spawn(move || loop {
-                std::thread::sleep(std::time::Duration::from_secs(LOG_TRIM_EVERY_SECS));
-                trim_log(&path, LOG_LIMIT_BYTES, LOG_KEEP_BYTES);
-            });
-        }
-        if let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(&log_path) {
-            use std::os::windows::io::IntoRawHandle;
-            let handle = file.into_raw_handle() as isize;
-            unsafe { SetStdHandle(STD_ERROR_HANDLE, handle); }
-        }
+        start_file_log();
+    }
+
+    #[cfg(unix)]
+    if unsafe { libc::isatty(2) } == 0 {
+        start_file_log();
     }
 
     #[cfg(target_os = "windows")]
@@ -1912,6 +1899,69 @@ const LOG_KEEP_BYTES: u64 = 10 * 1024 * 1024;
 const LOG_TRIM_EVERY_SECS: u64 = 600;
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn start_file_log() {
+    let log_path = crate::ledger::base_data_dir().join("ego.log");
+    let _ = std::fs::create_dir_all(log_path.parent().unwrap_or(std::path::Path::new(".")));
+    trim_log(&log_path, LOG_LIMIT_BYTES, LOG_KEEP_BYTES);
+    {
+        let path = log_path.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(LOG_TRIM_EVERY_SECS));
+            trim_log(&path, LOG_LIMIT_BYTES, LOG_KEEP_BYTES);
+        });
+    }
+    let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(&log_path) else { return };
+    let Ok((reader, writer)) = std::io::pipe() else { return };
+    if std::thread::Builder::new()
+        .name("ego-log".into())
+        .spawn(move || copy_log_lines(reader, file, || chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()))
+        .is_err()
+    {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        extern "system" {
+            fn SetStdHandle(nStdHandle: u32, hHandle: isize) -> i32;
+        }
+        const STD_ERROR_HANDLE: u32 = 0xFFFFFFF4;
+        use std::os::windows::io::IntoRawHandle;
+        let handle = writer.into_raw_handle() as isize;
+        unsafe { SetStdHandle(STD_ERROR_HANDLE, handle); }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        unsafe { libc::dup2(writer.as_raw_fd(), 2); }
+    }
+}
+
+fn copy_log_lines(source: impl std::io::Read, mut sink: impl std::io::Write, now: impl Fn() -> String) {
+    use std::io::BufRead;
+    let mut lines = std::io::BufReader::new(source);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match lines.read_until(b'\n', &mut line) {
+            Ok(0) => return,
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return,
+        }
+        let mut out = Vec::with_capacity(line.len() + 21);
+        if !has_own_time(&line) {
+            out.extend_from_slice(now().as_bytes());
+            out.push(b' ');
+        }
+        out.extend_from_slice(&line);
+        let _ = sink.write_all(&out);
+    }
+}
+
+fn has_own_time(line: &[u8]) -> bool {
+    line.len() > 19 && line.starts_with(b"20") && line[4] == b'-' && line[10] == b'T'
+}
+
 fn trim_log(path: &std::path::Path, limit: u64, keep: u64) {
     use std::io::{Read, Seek, SeekFrom};
     let Ok(mut file) = std::fs::OpenOptions::new().read(true).write(true).open(path) else { return };
@@ -1931,6 +1981,32 @@ fn trim_log(path: &std::path::Path, limit: u64, keep: u64) {
 #[cfg(test)]
 mod log_trim_tests {
     use super::trim_log;
+
+    #[test]
+    fn every_log_line_gets_the_time_unless_it_already_has_one() {
+        let input = b"[Consensus] h=5 waiting\n2026-12-10T05:04:09.479098Z ERROR disk\n\nno newline at the end".to_vec();
+        let mut out = Vec::new();
+        super::copy_log_lines(&input[..], &mut out, || "2026-12-10 05:04:10".to_string());
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "2026-12-10 05:04:10 [Consensus] h=5 waiting\n2026-12-10T05:04:09.479098Z ERROR disk\n2026-12-10 05:04:10 \n2026-12-10 05:04:10 no newline at the end"
+        );
+    }
+
+    #[test]
+    fn a_log_written_through_the_pipe_reaches_the_file_with_times() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ego.log");
+        let file = std::fs::OpenOptions::new().create(true).append(true).open(&path).unwrap();
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let t = std::thread::spawn(move || super::copy_log_lines(reader, file, || "T".to_string()));
+        writeln!(writer, "one").unwrap();
+        writeln!(writer, "two").unwrap();
+        drop(writer);
+        t.join().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "T one\nT two\n");
+    }
 
     #[test]
     fn a_log_over_the_limit_keeps_its_tail_aside_and_starts_again() {

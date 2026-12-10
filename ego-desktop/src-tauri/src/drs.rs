@@ -43,9 +43,13 @@ pub const TM_CARRY_FROM_HEIGHT: u64 = 42_397;
 const TM_CARRY_EPOCHS: u64 = 16;
 pub const LIVE_SEATS_FROM_HEIGHT: u64 = 79_841;
 const LIVE_SEAT_EPOCHS: u64 = 3;
+pub const PROVEN_DRAW_FROM_HEIGHT: u64 = u64::MAX;
+pub const PROVEN_WIDE_EVERY: u32 = 4;
 const WIDEN_READY_EPOCHS: u64 = 8;
 const WIDEN_MAX_OUTSIDERS: usize = 512;
-pub const RULE_CHANGES: &[u64] = &[32_801, 32_901, DRAW_V3_FROM_HEIGHT, SPLIT_FROM_HEIGHT, PAY_V2_READY_FROM_HEIGHT, MACHINE_READY_FROM_HEIGHT, MACHINE_RESERVE_READY_FROM_HEIGHT, SAFU_READY_FROM_HEIGHT, RANDAO_V2_READY_FROM_HEIGHT];
+pub const RULE_CHANGES: &[u64] = &[32_801, 32_901, DRAW_V3_FROM_HEIGHT, SPLIT_FROM_HEIGHT, PAY_V2_READY_FROM_HEIGHT, MACHINE_READY_FROM_HEIGHT, MACHINE_RESERVE_READY_FROM_HEIGHT, SAFU_READY_FROM_HEIGHT, RANDAO_V2_READY_FROM_HEIGHT, PROVEN_DRAW_READY_FROM_HEIGHT];
+
+pub const PROVEN_DRAW_READY_FROM_HEIGHT: u64 = PROVEN_DRAW_FROM_HEIGHT.saturating_add(SHORT_EPOCH);
 pub const RANDAO_V2_FROM_HEIGHT: u64 = u64::MAX;
 pub const RANDAO_V2_READY_FROM_HEIGHT: u64 = RANDAO_V2_FROM_HEIGHT.saturating_add(SHORT_EPOCH);
 const _: () = assert!(RANDAO_V2_FROM_HEIGHT == u64::MAX || (RANDAO_V2_FROM_HEIGHT - SHORT_EPOCH_FROM_HEIGHT) % SHORT_EPOCH == 0);
@@ -2058,6 +2062,37 @@ fn outsiders(ov: &Ov, height: u64, inside: &[String]) -> Vec<String> {
     kept
 }
 
+pub fn proven_draw(height: u64) -> bool {
+    height >= PROVEN_DRAW_FROM_HEIGHT
+}
+
+fn made_lately(ov: &Ov, from: &[String]) -> Vec<String> {
+    let made: BTreeSet<String> = last_makers(ov).into_iter().collect();
+    from.iter().filter(|a| made.contains(*a)).cloned().collect()
+}
+
+fn seat_outsiders(ov: &Ov, height: u64, inside: &[String], proven: bool) -> Vec<String> {
+    let out = outsiders(ov, height, inside);
+    if !proven {
+        return out;
+    }
+    let proven = made_lately(ov, &out);
+    if proven.is_empty() { out } else { proven }
+}
+
+pub fn wide_fresh_attempt(height: u64, attempt: u32) -> bool {
+    let fresh = attempt.saturating_sub(WIDEN_FROM_ATTEMPT).saturating_sub(anchored_attempts(height));
+    fresh % PROVEN_WIDE_EVERY == PROVEN_WIDE_EVERY - 1
+}
+
+fn fresh_candidates(ov: &Ov, height: u64, attempt: u32, everyone: Vec<String>, proven: bool) -> Vec<String> {
+    if !proven || wide_fresh_attempt(height, attempt) {
+        return everyone;
+    }
+    let proven = made_lately(ov, &everyone);
+    if proven.len() >= MIN_COMMITTEE { proven } else { everyone }
+}
+
 fn any_outsiders(ov: &Ov, height: u64, inside: &[String]) -> Vec<String> {
     let epoch = epoch_of(height);
     let mut seen: BTreeSet<String> = inside.iter().cloned().collect();
@@ -2108,13 +2143,13 @@ fn draw_from(ov: &Ov, height: u64, attempt: u32, seed: &str, from: Vec<String>, 
     picked
 }
 
-fn widened_committee(ov: &Ov, height: u64, attempt: u32, seed: &str, pool: &[String], base: Vec<String>) -> Vec<String> {
+fn widened_committee(ov: &Ov, height: u64, attempt: u32, seed: &str, pool: &[String], base: Vec<String>, proven: bool) -> Vec<String> {
     if anchored(height, attempt) {
         let seats = extra_seats_at(height, base.len());
         if seats == 0 {
             return base;
         }
-        let extra = draw_from(ov, height, attempt, seed, outsiders(ov, height, &base), seats);
+        let extra = draw_from(ov, height, attempt, seed, seat_outsiders(ov, height, &base, proven), seats);
         if extra.is_empty() {
             return base;
         }
@@ -2124,7 +2159,7 @@ fn widened_committee(ov: &Ov, height: u64, attempt: u32, seed: &str, pool: &[Str
     }
     let mut everyone = pool.to_vec();
     everyone.extend(outsiders(ov, height, pool));
-    let fresh = draw_from(ov, height, attempt, seed, everyone, MIN_COMMITTEE);
+    let fresh = draw_from(ov, height, attempt, seed, fresh_candidates(ov, height, attempt, everyone, proven), MIN_COMMITTEE);
     if fresh.len() < MIN_COMMITTEE {
         return base;
     }
@@ -2168,6 +2203,10 @@ pub fn committee(ov: &Ov, height: u64, attempt: i64) -> Vec<String> {
 }
 
 pub fn skip_committee(ov: &Ov, height: u64, attempt: u32) -> Vec<String> {
+    skip_committee_at(ov, height, attempt, proven_draw(height))
+}
+
+fn skip_committee_at(ov: &Ov, height: u64, attempt: u32, proven: bool) -> Vec<String> {
     let rota = load_rota(ov, epoch_of(height)).unwrap_or_default();
     let full = draw_pool(ov, height);
     let recent = last_makers(ov);
@@ -2177,7 +2216,7 @@ pub fn skip_committee(ov: &Ov, height: u64, attempt: u32) -> Vec<String> {
     if !widened(height, attempt) || base.is_empty() {
         return base;
     }
-    widened_committee(ov, height, attempt, &rota.seed, &full, base)
+    widened_committee(ov, height, attempt, &rota.seed, &full, base, proven)
 }
 
 pub fn rota_position(ov: &Ov, epoch: u64, addr: &str) -> Option<(usize, String)> {
@@ -2884,6 +2923,130 @@ mod tests {
         let (ov, pool, others, _) = widen_network(h, &["egot1pooldead", "egot1poolm", "egot1poolp"], 6);
         let out = outsiders(&ov, h, &pool);
         assert_eq!(out.len(), others.len(), "no node outside the pool was seen lately, so nothing is filtered");
+    }
+
+    fn proven_network(outside_makers: &[&str], ready_earlier: &[&str]) -> (Ov<'static>, Vec<String>, u64) {
+        let h = 296_342;
+        let e = epoch_of(h);
+        let pool: Vec<String> = ["egot1me", "egot1zskw", "egot1mxa"].iter().map(|s| s.to_string()).collect();
+        let mut members = pool.clone();
+        members.extend(outside_makers.iter().map(|s| s.to_string()));
+        members.extend(ready_earlier.iter().map(|s| s.to_string()));
+        let mut ov = Ov::memory();
+        ov.put(rota_key(e), serde_json::to_vec(&Rota { seed: "s".into(), members: members.clone() }).unwrap());
+        ov.put(rota_key(e - 1), serde_json::to_vec(&Rota { seed: "s0".into(), members: members.clone() }).unwrap());
+        let mut now = Vec::new();
+        for i in 0..pool.len() {
+            set_bit(&mut now, i);
+        }
+        ov.put(tm_ready_key(e), now);
+        let mut before = Vec::new();
+        for i in 0..members.len() {
+            set_bit(&mut before, i);
+        }
+        ov.put(tm_ready_key(e - 1), before);
+        for m in &members {
+            seed_weight_for_tests(&mut ov, m, 50);
+            ov.put(crate::chain_db::val_dil_key(m), vec![1u8; 8]);
+        }
+        let mut makers: Vec<String> = Vec::new();
+        for _ in 0..8 {
+            makers.extend(pool.iter().cloned());
+            makers.extend(outside_makers.iter().map(|s| s.to_string()));
+        }
+        makers.truncate(WIDE_LAST_MAKERS_KEEP);
+        ov.put(KEY_LAST_MAKERS.to_vec(), serde_json::to_vec(&makers).unwrap());
+        ov.commit_memory();
+        (ov, pool, h)
+    }
+
+    fn fresh_attempts(h: u64) -> std::ops::Range<u32> {
+        let first = WIDEN_FROM_ATTEMPT + anchored_attempts(h);
+        first..first + 120
+    }
+
+    #[test]
+    fn fresh_committees_leave_out_ready_nodes_that_never_make_blocks() {
+        let silent = ["egot1q346", "egot1a8x4", "egot1mac"];
+        let (ov, pool, h) = proven_network(&[], &silent);
+        let mut old_drew_silent = false;
+        let mut wide_drew_silent = false;
+        for attempt in fresh_attempts(h) {
+            let old = skip_committee_at(&ov, h, attempt, false);
+            old_drew_silent |= old.iter().any(|a| silent.contains(&a.as_str()));
+            let c = skip_committee_at(&ov, h, attempt, true);
+            assert_eq!(c.len(), MIN_COMMITTEE);
+            assert_eq!(c, skip_committee_at(&ov, h, attempt, true), "every node draws the same committee");
+            if wide_fresh_attempt(h, attempt) {
+                wide_drew_silent |= c.iter().any(|a| silent.contains(&a.as_str()));
+            } else {
+                let mut sorted = c.clone();
+                sorted.sort();
+                let mut p = pool.clone();
+                p.sort();
+                assert_eq!(sorted, p, "attempt {attempt} draws only the nodes that made blocks lately");
+            }
+        }
+        assert!(old_drew_silent, "the old draw keeps seating nodes that never vote");
+        assert!(wide_drew_silent, "every few attempts the draw still reaches everyone, so newcomers and a dead maker cannot wedge it");
+    }
+
+    #[test]
+    fn the_seat_outside_the_pool_goes_to_a_recent_maker() {
+        let (ov, pool, h) = proven_network(&["egot1maker4"], &["egot1q346", "egot1a8x4"]);
+        for attempt in WIDEN_FROM_ATTEMPT..WIDEN_FROM_ATTEMPT + anchored_attempts(h) {
+            let c = skip_committee_at(&ov, h, attempt, true);
+            let extra: Vec<&String> = c.iter().filter(|a| !pool.contains(a)).collect();
+            assert!(extra.iter().all(|a| a.as_str() == "egot1maker4"), "attempt {attempt} seated {extra:?}");
+        }
+        let seen: BTreeSet<String> = (WIDEN_FROM_ATTEMPT..WIDEN_FROM_ATTEMPT + anchored_attempts(h))
+            .flat_map(|a| skip_committee_at(&ov, h, a, false))
+            .filter(|a| !pool.contains(a))
+            .collect();
+        assert!(seen.len() > 1, "before the rule the seat went to any node seen lately: {seen:?}");
+    }
+
+    #[test]
+    fn a_dead_recent_maker_cannot_stop_the_chain() {
+        let silent = ["egot1q346", "egot1a8x4"];
+        let alive_outside = ["egot1new1", "egot1new2", "egot1new3"];
+        let mut ready: Vec<&str> = silent.to_vec();
+        ready.extend(alive_outside);
+        let (ov, pool, h) = proven_network(&[], &ready);
+        let answering: BTreeSet<String> = [pool[1].clone(), pool[2].clone()]
+            .into_iter()
+            .chain(alive_outside.iter().map(|s| s.to_string()))
+            .collect();
+        let mut finished_at = None;
+        for attempt in 1..fresh_attempts(h).end {
+            let c = skip_committee_at(&ov, h, attempt, true);
+            let n = c.iter().filter(|a| answering.contains(*a)).count();
+            if n >= crate::chain_db::quorum_of(c.len()) {
+                finished_at = Some(attempt);
+                break;
+            }
+            assert!(n >= crate::chain_db::skip_threshold_of(c.len()), "attempt {attempt} can be passed on: {c:?}");
+        }
+        assert!(finished_at.is_some(), "the draws that reach everyone find three that answer");
+    }
+
+    #[test]
+    fn with_too_few_recent_makers_the_fresh_draw_reaches_everyone() {
+        let (mut ov, _, h) = proven_network(&[], &["egot1q346", "egot1a8x4", "egot1mac"]);
+        ov.put(KEY_LAST_MAKERS.to_vec(), serde_json::to_vec(&vec!["egot1me".to_string(), "egot1zskw".to_string()]).unwrap());
+        ov.commit_memory();
+        for attempt in fresh_attempts(h) {
+            assert_eq!(skip_committee_at(&ov, h, attempt, true), skip_committee_at(&ov, h, attempt, false), "attempt {attempt}");
+        }
+    }
+
+    #[test]
+    fn one_fresh_attempt_in_four_reaches_everyone_and_the_rule_waits_for_its_height() {
+        let h = 296_342;
+        let wide = fresh_attempts(h).filter(|a| wide_fresh_attempt(h, *a)).count();
+        assert_eq!(wide, 120 / PROVEN_WIDE_EVERY as usize);
+        assert!(!proven_draw(u64::MAX - 1), "the rule stays off until its release sets a height");
+        assert!(RULE_CHANGES.contains(&PROVEN_DRAW_READY_FROM_HEIGHT), "outdated nodes are not counted ready once it starts");
     }
 
     #[test]
