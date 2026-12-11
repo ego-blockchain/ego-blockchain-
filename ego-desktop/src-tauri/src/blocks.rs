@@ -57,15 +57,21 @@ pub struct FileManifest {
     pub blocks: Vec<BlockEntry>,
 }
 
+pub fn cid_stem(cid: &str) -> String {
+    if !cid.is_empty() && cid.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return cid[cid.len().saturating_sub(16)..].to_string();
+    }
+    hex::encode(&blake3::hash(cid.as_bytes()).as_bytes()[..8])
+}
+
 pub fn manifest_path(manifest_cid: &str) -> PathBuf {
-    let short = &manifest_cid[manifest_cid.len().saturating_sub(16)..];
-    storage_dir().join(format!("{}.mfd", short))
+    storage_dir().join(format!("{}.mfd", cid_stem(manifest_cid)))
 }
 
 pub fn block_path(block_cid: &str) -> PathBuf {
-    let short = &block_cid[block_cid.len().saturating_sub(16)..];
-    storage_dir().join(format!("{}.blk", short))
+    storage_dir().join(format!("{}.blk", cid_stem(block_cid)))
 }
+
 
 pub fn save_manifest(manifest: &FileManifest) -> Result<PathBuf, String> {
     let path = manifest_path(&manifest.manifest_cid);

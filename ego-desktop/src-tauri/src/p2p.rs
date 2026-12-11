@@ -4408,6 +4408,10 @@ pub enum P2PMessage {
         /// promoted slave re-pins someone else's. Only this owner's delete removes the copy.
         #[serde(default)]
         owner: String,
+        #[serde(default)]
+        pubkey: String,
+        #[serde(default)]
+        sig: String,
     },
 
     PinAck {
@@ -4418,6 +4422,10 @@ pub enum P2PMessage {
         from_addr: String,
         #[serde(default)]
         from_endpoint: String,
+        #[serde(default)]
+        pubkey: String,
+        #[serde(default)]
+        sig: String,
     },
 
     /// Master → slaves: "I still hold this CID, replica is healthy"
@@ -4430,6 +4438,10 @@ pub enum P2PMessage {
         /// the old master was dark), falling back to lowest address on a tie.
         #[serde(default)]
         master_since: i64,
+        #[serde(default)]
+        pubkey: String,
+        #[serde(default)]
+        sig: String,
     },
 
     /// Slave → master: "I'm alive and still hold this CID." Lets the master track
@@ -4439,6 +4451,10 @@ pub enum P2PMessage {
         cid:          String,
         replica_addr: String,
         timestamp:    i64,
+        #[serde(default)]
+        pubkey: String,
+        #[serde(default)]
+        sig: String,
     },
 
     /// Slave → network: "Master {master_addr} has not responded for {MASTER_TIMEOUT_SECS}s.
@@ -4448,6 +4464,10 @@ pub enum P2PMessage {
         new_master:   String,
         old_master:   String,
         timestamp:    i64,
+        #[serde(default)]
+        pubkey: String,
+        #[serde(default)]
+        sig: String,
     },
     BlockProposal {
         block:        LedgerBlock,
@@ -4845,6 +4865,67 @@ pub struct PeerEntry {
     pub lon: Option<f64>,
 }
 
+const MAX_MESSAGE_BYTES: usize = 512 * 1024 * 1024;
+const INBOUND_BUDGET_BYTES: usize = 1024 * 1024 * 1024;
+const INBOUND_READ_CHUNK: usize = 64 * 1024;
+static INBOUND_HELD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct InboundHold(usize);
+
+impl InboundHold {
+    fn take(&mut self, more: usize) -> bool {
+        let before = INBOUND_HELD.fetch_add(more, Ordering::AcqRel);
+        if before.saturating_add(more) > INBOUND_BUDGET_BYTES {
+            INBOUND_HELD.fetch_sub(more, Ordering::AcqRel);
+            return false;
+        }
+        self.0 += more;
+        true
+    }
+}
+
+impl Drop for InboundHold {
+    fn drop(&mut self) {
+        INBOUND_HELD.fetch_sub(self.0, Ordering::AcqRel);
+    }
+}
+
+async fn read_framed<T, M>(io: &mut T, limit: usize) -> io::Result<M>
+where
+    T: futures::io::AsyncRead + Unpin + Send,
+    M: serde::de::DeserializeOwned,
+{
+    let mut len_buf = [0u8; 4];
+    AsyncReadExt::read_exact(io, &mut len_buf).await?;
+    let len = u32::from_be_bytes(len_buf) as usize;
+    if len > limit {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "message too large"));
+    }
+    let mut hold = InboundHold(0);
+    let mut buf: Vec<u8> = Vec::new();
+    while buf.len() < len {
+        let want = (len - buf.len()).min(INBOUND_READ_CHUNK);
+        if buf.capacity() < buf.len() + want {
+            let grown = (buf.capacity() * 2).max(buf.len() + want).min(len);
+            if !hold.take(grown - buf.capacity()) {
+                return Err(io::Error::new(io::ErrorKind::Other, "too many large messages are arriving at once"));
+            }
+            buf.reserve_exact(grown - buf.len());
+        }
+        let start = buf.len();
+        buf.resize(start + want, 0);
+        let n = AsyncReadExt::read(io, &mut buf[start..]).await?;
+        buf.truncate(start + n);
+        if n == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+    }
+    let parsed = serde_json::from_slice(&buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e));
+    drop(buf);
+    drop(hold);
+    parsed
+}
+
 #[derive(Debug, Clone, Default)]
 struct EgoCodec;
 impl request_response::Codec for EgoCodec {
@@ -4861,18 +4942,7 @@ impl request_response::Codec for EgoCodec {
         T: futures::io::AsyncRead + Unpin + Send + 'async_trait,
         'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, Self: 'async_trait,
     {
-        Box::pin(async move {
-            let mut len_buf = [0u8; 4];
-            AsyncReadExt::read_exact(io, &mut len_buf).await?;
-            let len = u32::from_be_bytes(len_buf) as usize;
-            if len > 512 * 1024 * 1024 {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "message too large"));
-            }
-            let mut buf = vec![0u8; len];
-            AsyncReadExt::read_exact(io, &mut buf).await?;
-            serde_json::from_slice(&buf)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-        })
+        Box::pin(async move { read_framed(io, MAX_MESSAGE_BYTES).await })
     }
 
     fn read_response<'life0, 'life1, 'life2, 'async_trait, T>(
@@ -4984,18 +5054,7 @@ impl request_response::Codec for ExecCodec {
         T: futures::io::AsyncRead + Unpin + Send + 'async_trait,
         'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, Self: 'async_trait,
     {
-        Box::pin(async move {
-            let mut len_buf = [0u8; 4];
-            AsyncReadExt::read_exact(io, &mut len_buf).await?;
-            let len = u32::from_be_bytes(len_buf) as usize;
-            if len > 8 * 1024 * 1024 {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "exec request too large"));
-            }
-            let mut buf = vec![0u8; len];
-            AsyncReadExt::read_exact(io, &mut buf).await?;
-            serde_json::from_slice(&buf)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-        })
+        Box::pin(async move { read_framed(io, 8 * 1024 * 1024).await })
     }
 
     fn read_response<'life0, 'life1, 'life2, 'async_trait, T>(
@@ -5007,18 +5066,8 @@ impl request_response::Codec for ExecCodec {
         T: futures::io::AsyncRead + Unpin + Send + 'async_trait,
         'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, Self: 'async_trait,
     {
-        Box::pin(async move {
-            let mut len_buf = [0u8; 4];
-            AsyncReadExt::read_exact(io, &mut len_buf).await?;
-            let len = u32::from_be_bytes(len_buf) as usize;
-            if len > 16 * 1024 * 1024 {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "exec response too large"));
-            }
-            let mut buf = vec![0u8; len];
-            AsyncReadExt::read_exact(io, &mut buf).await?;
-            serde_json::from_slice(&buf)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-        })
+        Box::pin(async move { read_framed(io, 16 * 1024 * 1024).await })
+
     }
 
     fn write_request<'life0, 'life1, 'life2, 'async_trait, T>(
@@ -7182,14 +7231,16 @@ pub async fn request_file_pinning(cids: Vec<String>) {
         }, want);
         for (id, eps) in chosen {
             mark(&PIN_ASKED, format!("{cid}\n{id}"), now, PIN_ASK_AGAIN_SECS);
-            let msg = P2PMessage::PinRequest {
+            let msg = signed_storage_msg(P2PMessage::PinRequest {
                 cid:               cid.clone(),
                 from_addr:         my_addr.clone(),
                 from_endpoint:     my_ep.clone(),
                 storage_fee_uegoc: file.storage_fee_uegoc,
                 expiry:            file.expiry,
                 owner:             owner.clone(),
-            };
+                pubkey:            String::new(),
+                sig:               String::new(),
+            });
             tokio::spawn(async move {
                 if let Err(e) = send_message_any(&eps, &msg).await {
                     if !e.contains("none of the requested protocols") {
@@ -7203,6 +7254,147 @@ pub async fn request_file_pinning(cids: Vec<String>) {
 
 /// How long (seconds) without a heartbeat before a slave declares the master dead.
 const MASTER_TIMEOUT_SECS: i64 = 5 * 60; // 5 minutes
+const STORAGE_MSG_FRESH_SECS: i64 = 10 * 60;
+const MAX_PENDING_PINS: usize = 64;
+
+fn storage_signing_bytes(kind: &str, fields: &[&str]) -> Vec<u8> {
+    let mut out = b"ego-storage-msg-v1".to_vec();
+    for part in std::iter::once(kind).chain(fields.iter().copied()) {
+        out.extend_from_slice(&(part.len() as u64).to_le_bytes());
+        out.extend_from_slice(part.as_bytes());
+    }
+    out
+}
+
+fn storage_msg_claim(msg: &P2PMessage) -> Option<(String, String, Vec<u8>)> {
+    let b = storage_signing_bytes;
+    Some(match msg {
+        P2PMessage::PinRequest { cid, from_addr, from_endpoint, storage_fee_uegoc, expiry, owner, .. } => (
+            cid.clone(),
+            from_addr.clone(),
+            b("pin-request", &[cid.as_str(), from_addr.as_str(), from_endpoint.as_str(), storage_fee_uegoc.to_string().as_str(), expiry.to_string().as_str(), owner.as_str()]),
+        ),
+        P2PMessage::PinAck { cid, accepted, from_addr, from_endpoint, .. } => (
+            cid.clone(),
+            from_addr.clone(),
+            b("pin-ack", &[cid.as_str(), if *accepted { "1" } else { "0" }, from_addr.as_str(), from_endpoint.as_str()]),
+        ),
+        P2PMessage::ReplicaHeartbeat { cid, master_addr, timestamp, master_since, .. } => (
+            cid.clone(),
+            master_addr.clone(),
+            b("replica-heartbeat", &[cid.as_str(), master_addr.as_str(), timestamp.to_string().as_str(), master_since.to_string().as_str()]),
+        ),
+        P2PMessage::ReplicaHeartbeatAck { cid, replica_addr, timestamp, .. } => (
+            cid.clone(),
+            replica_addr.clone(),
+            b("replica-heartbeat-ack", &[cid.as_str(), replica_addr.as_str(), timestamp.to_string().as_str()]),
+        ),
+        P2PMessage::ReplicaPromote { cid, new_master, old_master, timestamp, .. } => (
+            cid.clone(),
+            new_master.clone(),
+            b("replica-promote", &[cid.as_str(), new_master.as_str(), old_master.as_str(), timestamp.to_string().as_str()]),
+        ),
+        _ => return None,
+    })
+}
+
+fn storage_msg_seal(msg: &mut P2PMessage) -> Option<(&mut String, &mut String)> {
+    match msg {
+        P2PMessage::PinRequest { pubkey, sig, .. }
+        | P2PMessage::PinAck { pubkey, sig, .. }
+        | P2PMessage::ReplicaHeartbeat { pubkey, sig, .. }
+        | P2PMessage::ReplicaHeartbeatAck { pubkey, sig, .. }
+        | P2PMessage::ReplicaPromote { pubkey, sig, .. } => Some((pubkey, sig)),
+        _ => None,
+    }
+}
+
+fn signed_storage_msg(msg: P2PMessage) -> P2PMessage {
+    match get_ed25519_seed() {
+        Some(seed) => seal_storage_msg(msg, &ed25519_dalek::SigningKey::from_bytes(&seed)),
+        None => msg,
+    }
+}
+
+fn seal_storage_msg(mut msg: P2PMessage, key: &ed25519_dalek::SigningKey) -> P2PMessage {
+    use ed25519_dalek::Signer;
+    let Some((_, _, bytes)) = storage_msg_claim(&msg) else { return msg };
+    let signature = hex::encode(key.sign(&bytes).to_bytes());
+    if let Some((pubkey, sig)) = storage_msg_seal(&mut msg) {
+        *pubkey = hex::encode(key.verifying_key().to_bytes());
+        *sig = signature;
+    }
+    msg
+}
+
+fn storage_msg_signed(signer: &str, pubkey: &str, sig: &str, bytes: &[u8]) -> bool {
+    use ed25519_dalek::{Signature, VerifyingKey};
+    let Ok(pk) = <[u8; 32]>::try_from(hex::decode(pubkey).unwrap_or_default()) else { return false };
+    let Ok(sig) = <[u8; 64]>::try_from(hex::decode(sig).unwrap_or_default()) else { return false };
+    let derived = ego_core::EgoAddress::from_public_key_bytes(&pk, 1, ego_core::AddressType::EOA)
+        .to_bech32("egot")
+        .unwrap_or_default();
+    if signer.is_empty() || derived != signer {
+        return false;
+    }
+    VerifyingKey::from_bytes(&pk)
+        .map(|k| k.verify_strict(bytes, &Signature::from_bytes(&sig)).is_ok())
+        .unwrap_or(false)
+}
+
+fn storage_msg_refusal(msg: &P2PMessage, now: i64) -> Option<(String, &'static str)> {
+    let (cid, signer, bytes) = storage_msg_claim(msg)?;
+    let (pubkey, sig) = match msg {
+        P2PMessage::PinRequest { pubkey, sig, .. }
+        | P2PMessage::PinAck { pubkey, sig, .. }
+        | P2PMessage::ReplicaHeartbeat { pubkey, sig, .. }
+        | P2PMessage::ReplicaHeartbeatAck { pubkey, sig, .. }
+        | P2PMessage::ReplicaPromote { pubkey, sig, .. } => (pubkey.as_str(), sig.as_str()),
+        _ => return None,
+    };
+    if !storage_msg_signed(&signer, pubkey, sig, &bytes) {
+        return Some((cid, "it is not signed by the address it names"));
+    }
+    let stamp = match msg {
+        P2PMessage::ReplicaHeartbeat { timestamp, master_since, .. } => {
+            if *master_since > now + STORAGE_MSG_FRESH_SECS {
+                return Some((cid, "its promotion time is in the future"));
+            }
+            Some(*timestamp)
+        }
+        P2PMessage::ReplicaHeartbeatAck { timestamp, .. } | P2PMessage::ReplicaPromote { timestamp, .. } => Some(*timestamp),
+        _ => None,
+    };
+    if stamp.is_some_and(|t| (now - t).abs() > STORAGE_MSG_FRESH_SECS) {
+        return Some((cid, "its time is too far from now"));
+    }
+    None
+}
+
+fn note_refused_storage_msg(cid: &str, why: &str) {
+    static LAST: AtomicI64 = AtomicI64::new(0);
+    let now = Utc::now().timestamp();
+    if now - LAST.swap(now, Ordering::Relaxed) >= 60 {
+        eprintln!("[Replication] a storage message for {} was refused: {why}", cid.chars().take(16).collect::<String>());
+    }
+}
+
+fn file_data_wanted(ledger: &crate::ledger::Ledger, cid: &str, target: &str) -> bool {
+    ledger.stored_files.iter().any(|f| f.cid == cid && !holds_file_data(&f.local_path))
+        && !ledger.stored_files.iter().any(|f| f.local_path == target && holds_file_data(&f.local_path))
+}
+
+fn manifest_wanted(ledger: &crate::ledger::Ledger, contacts: &[Contact], cid: &str, from_addr: &str) -> bool {
+    ledger.stored_files.iter().any(|f| f.cid == cid)
+        || contacts.iter().any(|c| c.address == from_addr && c.status == "approved")
+}
+
+fn pending_pins(ledger: &crate::ledger::Ledger) -> usize {
+    ledger.stored_files.iter()
+        .filter(|f| f.replication_role == "slave" && !holds_file_data(&f.local_path))
+        .count()
+}
+
 const MIN_REPLICAS: usize = 2;            // 1 master + 2 slaves
 /// How long a dark holder still counts toward the copy target before a stand-in
 /// is recruited in its place.
@@ -7412,12 +7604,14 @@ pub async fn check_file_replication() {
                 }
 
                 // Broadcast heartbeat to all known slaves
-                let heartbeat = P2PMessage::ReplicaHeartbeat {
+                let heartbeat = signed_storage_msg(P2PMessage::ReplicaHeartbeat {
                     cid:          file.cid.clone(),
                     master_addr:  my_addr.clone(),
                     timestamp:    now,
                     master_since: file.master_since,
-                };
+                    pubkey:       String::new(),
+                    sig:          String::new(),
+                });
                 match heartbeat_targets(&file.replica_peers, &file.replica_grace, &file.replica_endpoints) {
                     Some(eps) => {
                         if !eps.is_empty() {
@@ -7525,12 +7719,14 @@ pub async fn check_file_replication() {
                     need_save = true;
 
                     // Broadcast promotion so other slaves know who the new master is
-                    promotions.push(P2PMessage::ReplicaPromote {
+                    promotions.push(signed_storage_msg(P2PMessage::ReplicaPromote {
                         cid:        file.cid.clone(),
                         new_master: my_addr.clone(),
                         old_master,
                         timestamp:  now,
-                    });
+                        pubkey:     String::new(),
+                        sig:        String::new(),
+                    }));
 
                     // Immediately request a new slave
                     pin_needed.push(file.cid.clone());
@@ -8737,7 +8933,36 @@ fn peer_id_from_multiaddr(addr: &Multiaddr) -> Option<PeerId> {
     }).last()
 }
 
+tokio::task_local! {
+    static SENT_BY: PeerId;
+}
+
+fn sent_by() -> Option<PeerId> {
+    SENT_BY.try_with(|p| *p).ok()
+}
+
+fn endpoint_peer(endpoint: &str) -> Option<PeerId> {
+    endpoint.parse::<Multiaddr>().ok().and_then(|a| peer_id_from_multiaddr(&a))
+}
+
+fn endpoint_names_sender(endpoint: &str, sender: Option<PeerId>) -> bool {
+    matches!((sender, endpoint_peer(endpoint)), (Some(s), Some(named)) if s == named)
+}
+
+fn reply_endpoint(endpoint: &str) -> Option<String> {
+    endpoint_names_sender(endpoint, sent_by()).then(|| endpoint.to_string())
+}
+
+fn note_unproven_endpoint(address: &str) {
+    static LAST: AtomicI64 = AtomicI64::new(0);
+    let now = Utc::now().timestamp();
+    if now - LAST.swap(now, Ordering::Relaxed) >= 60 {
+        eprintln!("[P2P] an announce for {} named an address that is not its sender's; its endpoints were not used", address.chars().take(24).collect::<String>());
+    }
+}
+
 fn best_endpoint(external_addrs: &[Multiaddr], peer_id: &PeerId) -> String {
+
     let pid_str = peer_id.to_string();
 
     let is_public = |a: &Multiaddr| {
@@ -9246,12 +9471,13 @@ async fn handle_event(
 
         SwarmEvent::Behaviour(EgoBehaviourEvent::RequestResponse(
             request_response::Event::Message {
+                peer,
                 message: request_response::Message::Request { request, channel, .. }, ..
             },
         )) => {
             let _ = swarm.behaviour_mut().request_response.send_response(channel, ());
             let app2 = app.cloned();
-            tokio::spawn(async move { handle_incoming(request, app2.as_ref()).await; });
+            tokio::spawn(SENT_BY.scope(peer, async move { handle_incoming(request, app2.as_ref()).await; }));
         }
 
         SwarmEvent::Behaviour(EgoBehaviourEvent::RequestResponse(
@@ -9575,7 +9801,13 @@ async fn handle_event(
                 match serde_json::from_slice::<P2PMessage>(&message.data) {
                     Ok(msg @ P2PMessage::PeerAnnounce { .. }) => {
                         let app2 = app.cloned();
-                        tokio::spawn(async move { handle_incoming(msg, app2.as_ref()).await; });
+                        let author = message.source;
+                        tokio::spawn(async move {
+                            match author {
+                                Some(author) => SENT_BY.scope(author, handle_incoming(msg, app2.as_ref())).await,
+                                None => handle_incoming(msg, app2.as_ref()).await,
+                            }
+                        });
                     }
                     Ok(P2PMessage::ValidatorLeaving { address, timestamp, signature }) => {
                         handle_validator_leaving(&address, timestamp, &signature);
@@ -10025,8 +10257,13 @@ async fn handle_event(
                     } else if key_str.starts_with("ego-manifest:") {
                         let manifest_cid = key_str.trim_start_matches("ego-manifest:").to_string();
                         // process_received_manifest drops it if every copy here was deleted.
-                        if let Ok(manifest) = serde_json::from_slice::<crate::blocks::FileManifest>(&rec.record.value) {
-                            let _ = crate::blocks::save_manifest(&manifest);
+                        if let Ok(manifest) = serde_json::from_slice::<crate::blocks::FileManifest>(&rec.record.value)
+                            .ok().filter(|m| m.manifest_cid == manifest_cid).ok_or(())
+                        {
+                            if crate::blocks::load_manifest(&manifest_cid).is_err() {
+                                let _ = crate::blocks::save_manifest(&manifest);
+                            }
+
                             eprintln!("[DHT] Manifest {} received from DHT ({} blocks)", &manifest_cid[..16.min(manifest_cid.len())], manifest.blocks.len());
 
                             let app2 = app.cloned();
@@ -10123,6 +10360,10 @@ async fn handle_event(
 }
 
 pub async fn handle_incoming(msg: P2PMessage, app: Option<&tauri::AppHandle<tauri::Wry>>) {
+    if let Some((cid, why)) = storage_msg_refusal(&msg, Utc::now().timestamp()) {
+        note_refused_storage_msg(&cid, why);
+        return;
+    }
     match msg {
         P2PMessage::GatewayCheck { endpoint } => {
             crate::gateway::check_for_peer(endpoint).await;
@@ -10351,7 +10592,7 @@ pub async fn handle_incoming(msg: P2PMessage, app: Option<&tauri::AppHandle<taur
             crate::file_delete::handle(notice, false).await;
         }
 
-        P2PMessage::PinRequest { cid, from_addr, from_endpoint, storage_fee_uegoc, expiry, owner } => {
+        P2PMessage::PinRequest { cid, from_addr, from_endpoint, storage_fee_uegoc, expiry, owner, .. } => {
             eprintln!("[P2P] PinRequest for {} from {} fee={} expiry={}", cid, from_addr, storage_fee_uegoc, expiry);
             // Older nodes don't say whose file it is: theirs, then.
             let owner = if owner.is_empty() { from_addr.clone() } else { owner };
@@ -10369,10 +10610,11 @@ pub async fn handle_incoming(msg: P2PMessage, app: Option<&tauri::AppHandle<taur
             if owner == my_addr {
                 let my_addr2 = my_addr.clone();
                 tokio::spawn(async move {
-                    let _ = send_message_any(&[ep], &P2PMessage::PinAck {
+                    let _ = send_message_any(&[ep], &signed_storage_msg(P2PMessage::PinAck {
                         cid, accepted: false, reason: "This node belongs to the file's owner".into(),
                         from_addr: my_addr2, from_endpoint: String::new(),
-                    }).await;
+                        pubkey: String::new(), sig: String::new(),
+                    })).await;
                 });
                 return;
             }
@@ -10388,12 +10630,13 @@ pub async fn handle_incoming(msg: P2PMessage, app: Option<&tauri::AppHandle<taur
                 let my_addr2 = my_addr.clone();
                 tokio::spawn(async move {
                     let from_endpoint = get_public_endpoint().await;
-                    let _ = send_message_any(&[ep], &P2PMessage::PinAck {
+                    let _ = send_message_any(&[ep], &signed_storage_msg(P2PMessage::PinAck {
                         cid, accepted: true, reason: "Already stored".into(),
                         from_addr: my_addr2, from_endpoint,
-                    }).await;
+                        pubkey: String::new(), sig: String::new(),
+                    })).await;
                 });
-            } else if capacity > 0 && used + 10_000_000 < capacity && can_collateral {
+            } else if capacity > 0 && used + 10_000_000 < capacity && can_collateral && pending_pins(&ledger) < MAX_PENDING_PINS {
             let _guard = crate::ledger::TX_MUTEX.lock().await; // This is fine, it's a tokio mutex
             let mut ledger2 = crate::ledger::Ledger::load();
                 // ── Lock collateral on-chain ──────────────────────────────
@@ -10456,28 +10699,32 @@ pub async fn handle_incoming(msg: P2PMessage, app: Option<&tauri::AppHandle<taur
                         requester_addr:     my_addr,
                         requester_endpoint: my_ep.clone(),
                     }).await;
-                    let _ = send_message_any(&[ep2], &P2PMessage::PinAck {
+                    let _ = send_message_any(&[ep2], &signed_storage_msg(P2PMessage::PinAck {
                         cid: cid2, accepted: true, reason: "Pinning".into(),
                         from_addr: my_addr2, from_endpoint: my_ep,
-                    }).await;
+                        pubkey: String::new(), sig: String::new(),
+                    })).await;
                 });
             } else {
                 let reason = if !can_collateral {
                     format!("Insufficient balance for collateral ({} uEGOC required)", collateral)
+                } else if pending_pins(&ledger) >= MAX_PENDING_PINS {
+                    "Too many copies here are still waiting for their data".into()
                 } else {
                     "Insufficient capacity".into()
                 };
                 let my_addr2 = my_addr.clone();
                 tokio::spawn(async move {
-                    let _ = send_message_any(&[ep], &P2PMessage::PinAck {
+                    let _ = send_message_any(&[ep], &signed_storage_msg(P2PMessage::PinAck {
                         cid, accepted: false, reason,
                         from_addr: my_addr2, from_endpoint: String::new(),
-                    }).await;
+                        pubkey: String::new(), sig: String::new(),
+                    })).await;
                 });
             }
         }
 
-        P2PMessage::PinAck { cid, accepted, reason, from_addr: ack_from, from_endpoint: ack_ep } => {
+        P2PMessage::PinAck { cid, accepted, reason, from_addr: ack_from, from_endpoint: ack_ep, .. } => {
             eprintln!("[P2P] PinAck for {} — accepted={} reason={}", cid, accepted, reason);
 
             if accepted && !ack_from.is_empty() {
@@ -10526,7 +10773,7 @@ pub async fn handle_incoming(msg: P2PMessage, app: Option<&tauri::AppHandle<taur
         }
 
         // ── Master → slave heartbeat ──────────────────────────────────────
-        P2PMessage::ReplicaHeartbeat { cid, master_addr, timestamp, master_since } => {
+        P2PMessage::ReplicaHeartbeat { cid, master_addr, timestamp, master_since, .. } => {
             let _guard = crate::ledger::TX_MUTEX.lock().await;
             let mut ledger = tokio::task::spawn_blocking(crate::ledger::Ledger::load)
                 .await.unwrap_or_default();
@@ -10562,8 +10809,11 @@ pub async fn handle_incoming(msg: P2PMessage, app: Option<&tauri::AppHandle<taur
                     // promotion wins — that's the failover node that actually kept
                     // serving the file while the other was gone. Tie (both legacy
                     // heartbeats without master_since) → lower address, as before.
-                    let step_down = master_since > f.master_since
-                        || (master_since == f.master_since && master_addr.as_str() < my_addr.as_str());
+                    let known_holder = f.replica_peers.contains(&master_addr)
+                        || f.replica_grace.contains_key(&master_addr)
+                        || f.replica_provisional.contains_key(&master_addr);
+                    let step_down = known_holder && (master_since > f.master_since
+                        || (master_since == f.master_since && master_addr.as_str() < my_addr.as_str()));
                     if step_down {
                         f.replication_role = "slave".to_string();
                         f.replica_master   = master_addr.clone();
@@ -10582,11 +10832,13 @@ pub async fn handle_incoming(msg: P2PMessage, app: Option<&tauri::AppHandle<taur
             }
             if changed { tokio::task::spawn_blocking(move || ledger.save()).await.ok(); }
             if send_ack && !my_addr.is_empty() {
-                let ack = P2PMessage::ReplicaHeartbeatAck {
+                let ack = signed_storage_msg(P2PMessage::ReplicaHeartbeatAck {
                     cid,
                     replica_addr: my_addr,
                     timestamp: now,
-                };
+                    pubkey: String::new(),
+                    sig: String::new(),
+                });
                 if let Ok(data) = serde_json::to_vec(&ack) {
                     tokio::spawn(async move { publish_gossip("ego-storage-v1", data).await; });
                 }
@@ -10632,7 +10884,9 @@ pub async fn handle_incoming(msg: P2PMessage, app: Option<&tauri::AppHandle<taur
             for f in ledger.stored_files.iter_mut() {
                 if f.cid != cid { continue; }
                 // If we were a slave pointing to the dead master, update our master pointer
-                if f.replication_role == "slave" && f.replica_master == old_master {
+                if f.replication_role == "slave" && f.replica_master == old_master
+                    && chrono::Utc::now().timestamp() - f.master_last_seen > MASTER_TIMEOUT_SECS / 2
+                {
                     f.replica_master   = new_master.clone();
                     f.master_last_seen = chrono::Utc::now().timestamp();
                     changed = true;
@@ -10761,15 +11015,27 @@ pub async fn handle_incoming(msg: P2PMessage, app: Option<&tauri::AppHandle<taur
                 if !vrf_pubkey.is_empty() { record_peer_ed25519(&address, &vrf_pubkey); }
                 register_announced_validator(&address);
                 crate::commands::updates::note_peer_version(&address, &app_version);
-            } else if staked_amount > 0 || coverage_score > 0 || !dilithium_pubkey.is_empty() || !vrf_pubkey.is_empty() {
-                tracing::warn!(
-                    "PeerAnnounce from {} FAILED identity verification — not registering as validator (genesis_match={}, has_dil={}, has_vrf={})",
-                    address,
-                    genesis_hash == crate::ledger::GENESIS_HASH,
-                    !dilithium_pubkey.is_empty(),
-                    !vrf_pubkey.is_empty(),
-                );
+            } else {
+                if staked_amount > 0 || coverage_score > 0 || !dilithium_pubkey.is_empty() || !vrf_pubkey.is_empty() {
+                    tracing::warn!(
+                        "PeerAnnounce from {} FAILED identity verification — not registering as validator (genesis_match={}, has_dil={}, has_vrf={})",
+                        address,
+                        genesis_hash == crate::ledger::GENESIS_HASH,
+                        !dilithium_pubkey.is_empty(),
+                        !vrf_pubkey.is_empty(),
+                    );
+                }
+                return;
             }
+            let sender = sent_by();
+            if !endpoint.is_empty() && sender.is_some() && !endpoint_names_sender(&endpoint, sender) {
+                note_unproven_endpoint(&address);
+                return;
+            }
+            let may_answer = sender.is_some() || endpoint_is_local(&endpoint);
+            let endpoints: Vec<String> = endpoints.into_iter()
+                .filter(|e| !e.is_empty() && (sender.is_none() || endpoint_names_sender(e, sender)))
+                .collect();
             if !endpoint.is_empty() {
                 let _cg = crate::commands::messenger::CONTACTS_LOCK.lock().unwrap();
                 let mut contacts = load_contacts();
@@ -10815,7 +11081,7 @@ pub async fn handle_incoming(msg: P2PMessage, app: Option<&tauri::AppHandle<taur
                     crate::commands::outbox::flush_for(&addr_clone, Some(&ep)).await;
                 });
 
-                if chain_push_allowed(&endpoint) {
+                if may_answer && chain_push_allowed(&endpoint) {
                     let ep2 = endpoint.clone();
                     let my_addr = tokio::task::spawn_blocking(|| crate::ledger::Ledger::load().address).await.unwrap_or_default();
                     tokio::spawn(async move {
@@ -10836,7 +11102,7 @@ pub async fn handle_incoming(msg: P2PMessage, app: Option<&tauri::AppHandle<taur
                     });
                 }
 
-                if announce_reply_allowed(&endpoint) {
+                if may_answer && announce_reply_allowed(&endpoint) {
                     let ep3 = endpoint.clone();
                     tokio::spawn(async move {
                         send_direct_peer_announce(ep3).await;
@@ -11252,6 +11518,7 @@ P2PMessage::ReadReceipt { from, to, message_ids } => {
 
 P2PMessage::FileRequest { cid, requester_addr, requester_endpoint } => {
     eprintln!("[P2P] FileRequest for {} from {} at {}", cid, requester_addr, requester_endpoint);
+    let reply_to = reply_endpoint(&requester_endpoint);
     let ledger  = crate::ledger::Ledger::load();
     let my_addr = ledger.address.clone();
 
@@ -11262,7 +11529,7 @@ P2PMessage::FileRequest { cid, requester_addr, requester_endpoint } => {
         }
 
         if cid.starts_with("egomfd1") {
-            let ep = requester_endpoint.clone();
+            let ep = reply_to.clone();
             let addr = requester_addr.clone();
             let key_hex64 = String::new();
             let file_name = file.name.clone();
@@ -11280,7 +11547,7 @@ P2PMessage::FileRequest { cid, requester_addr, requester_endpoint } => {
                                     file_name,
                                     from_addr: my_addr.clone(),
                                 };
-                                let eps = vec![ep.clone()];
+                                let eps: Vec<String> = ep.iter().cloned().collect();
                                 if let Err(e) = send_message_any(&eps, &response).await {
                                     eprintln!("[P2P] ManifestData direct failed: {} — relay inbox", e);
                                     crate::commands::messenger::deposit_in_relay_inbox(
@@ -11304,7 +11571,7 @@ P2PMessage::FileRequest { cid, requester_addr, requester_endpoint } => {
                 let key_nonce_hex = if file.key_nonce_hex == "public" { "public".to_string() } else { String::new() };
                 let file_name     = file.name.clone();
                 let cid2          = cid.clone();
-                let ep            = requester_endpoint.clone();
+                let ep            = reply_to.clone();
                 let addr          = requester_addr.clone();
 
                 // Limit legacy non-chunked memory buffering to 50MB to prevent OOM
@@ -11324,7 +11591,7 @@ P2PMessage::FileRequest { cid, requester_addr, requester_endpoint } => {
                         key_nonce_hex,
                     };
 
-                    let eps = vec![ep.clone()];
+                    let eps: Vec<String> = ep.iter().cloned().collect();
                     if let Err(e) = send_message_any(&eps, &response).await {
                         eprintln!("[P2P] FileData direct failed: {} — relay inbox", e);
                         crate::commands::messenger::deposit_in_relay_inbox(
@@ -11470,16 +11737,24 @@ P2PMessage::FileRequest { cid, requester_addr, requester_endpoint } => {
 
 P2PMessage::FileData { cid, enc_data_b64, file_name, key_nonce_hex } => {
     use base64::Engine as _;
+    let storage = crate::ledger::storage_dir();
+    let short   = crate::blocks::cid_stem(&cid);
+    let target  = storage.join(format!("{}.{}", short, if key_nonce_hex == "public" { "pub" } else { "enc" }));
+    let wanted = {
+        let (c, t) = (cid.clone(), target.to_string_lossy().to_string());
+        tokio::task::spawn_blocking(move || file_data_wanted(&crate::ledger::Ledger::load(), &c, &t)).await.unwrap_or(false)
+    };
+    if !wanted {
+        eprintln!("[P2P] FileData for {} refused: this node did not ask for it, or already holds it", cid.chars().take(24).collect::<String>());
+        return;
+    }
     eprintln!("[P2P] FileData received for {} ({} chars b64)", cid, enc_data_b64.len());
     match base64::engine::general_purpose::STANDARD.decode(&enc_data_b64) {
         Err(e) => eprintln!("[P2P] FileData decode failed: {}", e),
         Ok(enc_bytes) => {
-            let storage  = crate::ledger::storage_dir();
-            let short    = &cid[cid.len().saturating_sub(16)..];
-
             // Public (unencrypted) hosting files — store as .pub, skip decrypt
             if key_nonce_hex == "public" {
-                let pub_path = storage.join(format!("{}.pub", short));
+                let pub_path = target;
                 if let Err(e) = std::fs::write(&pub_path, &enc_bytes) {
                     eprintln!("[P2P] Public FileData write failed: {}", e);
                     return;
@@ -11489,25 +11764,11 @@ P2PMessage::FileData { cid, enc_data_b64, file_name, key_nonce_hex } => {
                 let now2    = chrono::Utc::now().timestamp();
                 let mut ledger2 = crate::ledger::Ledger::load();
                 if let Some(f) = ledger2.stored_files.iter_mut().find(|f| f.cid == cid) {
-                    f.local_path      = pub_str.clone();
+                    f.local_path      = pub_str;
                     f.key_nonce_hex   = "public".to_string();
                     f.status          = "Active".to_string();
-                } else {
-                    let my_addr = ledger2.address.clone();
-                    ledger2.stored_files.push(crate::ledger::StoredFile {
-                        cid:              cid.clone(),
-                        name:             file_name.clone(),
-                        original_size:    enc_bytes.len() as u64,
-                        encrypted_size:   enc_bytes.len() as u64,
-                        stored_at:        now2,
-                        expiry:           now2 + 365 * 86_400,
-                        status:           "Active".to_string(),
-                        key_nonce_hex:    "public".to_string(),
-                        local_path:       pub_str,
-                        owner:            my_addr,
-                        replication_role: "slave".to_string(),
-                        ..Default::default()
-                    });
+                    if f.encrypted_size == 0 { f.encrypted_size = enc_bytes.len() as u64; }
+                    if f.stored_at == 0 { f.stored_at = now2; }
                 }
                 let _ = ledger2.save();
                 eprintln!("[P2P] Public FileData saved for {}", cid);
@@ -11517,7 +11778,7 @@ P2PMessage::FileData { cid, enc_data_b64, file_name, key_nonce_hex } => {
                 return;
             }
 
-            let enc_path = storage.join(format!("{}.enc", short));
+            let enc_path = target;
             if let Err(e) = std::fs::write(&enc_path, &enc_bytes) {
                 eprintln!("[P2P] FileData write failed: {}", e);
                 return;
@@ -11537,23 +11798,6 @@ P2PMessage::FileData { cid, enc_data_b64, file_name, key_nonce_hex } => {
                     f.local_path = enc_str.clone();
                     if f.encrypted_size == 0 { f.encrypted_size = enc_bytes.len() as u64; }
                 }
-            } else {
-                let now = chrono::Utc::now().timestamp();
-                let my_addr = ledger.address.clone();
-                ledger.stored_files.push(crate::ledger::StoredFile {
-                    cid:             cid.clone(),
-                    name:            file_name,
-                    original_size:   enc_bytes.len() as u64,
-                    encrypted_size:  enc_bytes.len() as u64,
-                    duration_months: 0,
-                    stored_at:       now,
-                    expiry:          0,
-                    status:          "Received".to_string(),
-                    key_nonce_hex:   crate::ledger::protect_key_hex(&key_nonce_hex).unwrap_or(key_nonce_hex),
-                    local_path:      enc_str,
-                    owner:           my_addr,
-                    ..Default::default()
-                });
             }
             let _ = ledger.save();
             eprintln!("[P2P] FileData saved for {}", cid);
@@ -11569,7 +11813,7 @@ P2PMessage::FileData { cid, enc_data_b64, file_name, key_nonce_hex } => {
             let ledger  = crate::ledger::Ledger::load();
             let my_addr = ledger.address.clone();
             if let Some(file) = ledger.stored_files.iter().find(|f| f.cid == manifest_cid).cloned() {
-                let ep      = requester_endpoint.clone();
+                let ep      = reply_endpoint(&requester_endpoint);
                 let addr    = requester_addr.clone();
                 tokio::spawn(async move {
                     match crate::blocks::load_manifest(&manifest_cid) {
@@ -11585,10 +11829,10 @@ P2PMessage::FileData { cid, enc_data_b64, file_name, key_nonce_hex } => {
                                         file_name:   file.name,
                                         from_addr:   my_addr.clone(),
                                     };
-                                    let eps = vec![ep.clone()];
+                                    let eps: Vec<String> = ep.iter().cloned().collect();
                                     if let Err(e) = send_message_any(&eps, &response).await {
                                         eprintln!("[Blocks] ManifestData direct failed: {} — inbox", e);
-                                        crate::commands::messenger::deposit_in_relay_inbox(&addr, &my_addr, &response).await;
+                                        crate::commands::messenger::deposit_in_relay_inbox(&my_addr, &addr, &response).await;
                                     }
                                 }
                             }
@@ -11605,6 +11849,15 @@ P2PMessage::FileData { cid, enc_data_b64, file_name, key_nonce_hex } => {
                 Ok(manifest) => {
                     if manifest.manifest_cid != manifest_cid {
                         eprintln!("[Blocks] ManifestData names {} but carries {}", &manifest_cid[..16.min(manifest_cid.len())], &manifest.manifest_cid[..16.min(manifest.manifest_cid.len())]);
+                        return;
+                    }
+                    let wanted = {
+                        let (c, from) = (manifest_cid.clone(), from_addr.clone());
+                        tokio::task::spawn_blocking(move || manifest_wanted(&crate::ledger::Ledger::load(), &load_contacts(), &c, &from))
+                            .await.unwrap_or(false)
+                    };
+                    if !wanted {
+                        eprintln!("[Blocks] ManifestData for {} refused: this node did not ask for it and it is not from a contact", manifest_cid.chars().take(24).collect::<String>());
                         return;
                     }
                     if crate::blocks::load_manifest(&manifest_cid).is_err() {
@@ -11698,7 +11951,7 @@ P2PMessage::FileData { cid, enc_data_b64, file_name, key_nonce_hex } => {
                     Ok(enc_bytes) => {
                         let enc_b64    = base64::engine::general_purpose::STANDARD.encode(&enc_bytes);
                         let my_addr    = crate::ledger::Ledger::load().address;
-                        let ep         = requester_endpoint.clone();
+                        let ep         = reply_endpoint(&requester_endpoint);
                         let addr       = requester_addr.clone();
                         let response = P2PMessage::BlockData {
                             block_cid:    block_cid.clone(),
@@ -11707,9 +11960,10 @@ P2PMessage::FileData { cid, enc_data_b64, file_name, key_nonce_hex } => {
                             from_addr:    my_addr.clone(),
                         };
                         tokio::spawn(async move {
-                            if let Err(e) = send_message_any(&[ep.clone()], &response).await {
+                            if let Err(e) = send_message_any(&ep.iter().cloned().collect::<Vec<_>>(), &response).await {
                                 eprintln!("[Blocks] BlockData direct failed: {} — inbox", e);
-                                crate::commands::messenger::deposit_in_relay_inbox(&addr, &my_addr, &response).await;
+                                crate::commands::messenger::deposit_in_relay_inbox(&my_addr, &addr, &response).await;
+
                             } else {
                                 eprintln!("[Blocks] BlockData sent: {}", &block_cid[..16.min(block_cid.len())]);
                             }
@@ -11723,9 +11977,22 @@ P2PMessage::FileData { cid, enc_data_b64, file_name, key_nonce_hex } => {
 
         P2PMessage::BlockData { block_cid, manifest_cid, enc_b64, from_addr: _ } => {
             use base64::Engine as _;
+            let declared = {
+                let (m, b) = (manifest_cid.clone(), block_cid.clone());
+                tokio::task::spawn_blocking(move || crate::blocks::load_manifest(&m).ok()
+                    .and_then(|mf| mf.blocks.iter().find(|e| e.block_cid == b).map(|e| e.size)))
+                    .await.ok().flatten()
+            };
+            let Some(size) = declared else {
+                eprintln!("[Blocks] BlockData {} refused: it is not part of a file this node is fetching", block_cid.chars().take(24).collect::<String>());
+                return;
+            };
             eprintln!("[Blocks] BlockData received: {}", &block_cid[..16.min(block_cid.len())]);
             match base64::engine::general_purpose::STANDARD.decode(&enc_b64) {
                 Err(e) => eprintln!("[Blocks] BlockData decode failed: {}", e),
+                Ok(enc_bytes) if enc_bytes.len() as u64 > size + 64 => {
+                    eprintln!("[Blocks] BlockData {} refused: {} bytes for a {}-byte block", block_cid.chars().take(24).collect::<String>(), enc_bytes.len(), size);
+                }
                 Ok(enc_bytes) => {
                     if !crate::blocks::have_block(&block_cid) {
                         let _ = crate::blocks::save_block(&block_cid, &enc_bytes);
@@ -20084,5 +20351,191 @@ mod replication_reach_tests {
             remember_replica_endpoint(&mut eps, &format!("egot1x{i}"), "/ip4/9/tcp/9");
         }
         assert_eq!(eps.len(), REPLICA_ENDPOINTS_MAX);
+    }
+}
+
+#[cfg(test)]
+mod storage_message_auth_tests {
+    use super::*;
+    use ed25519_dalek::SigningKey;
+
+    fn who(n: u8) -> (SigningKey, String) {
+        let key = SigningKey::from_bytes(&[n; 32]);
+        let addr = ego_core::EgoAddress::from_public_key_bytes(&key.verifying_key().to_bytes(), 1, ego_core::AddressType::EOA)
+            .to_bech32("egot")
+            .unwrap();
+        (key, addr)
+    }
+
+    fn heartbeat(master: &str, timestamp: i64, master_since: i64) -> P2PMessage {
+        P2PMessage::ReplicaHeartbeat {
+            cid: "egomfd1abc".into(),
+            master_addr: master.into(),
+            timestamp,
+            master_since,
+            pubkey: String::new(),
+            sig: String::new(),
+        }
+    }
+
+    fn stored(cid: &str, local_path: &str, role: &str) -> crate::ledger::StoredFile {
+        crate::ledger::StoredFile {
+            cid: cid.into(),
+            local_path: local_path.into(),
+            replication_role: role.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_storage_message_counts_only_when_signed_by_the_address_it_names() {
+        let now = 1_900_000_000;
+        let (key, me) = who(7);
+        let (_, other) = who(8);
+        assert!(storage_msg_refusal(&seal_storage_msg(heartbeat(&me, now, now - 50), &key), now).is_none());
+        assert!(storage_msg_refusal(&heartbeat(&me, now, 0), now).is_some(), "unsigned, as older nodes and attackers send it");
+        assert!(storage_msg_refusal(&seal_storage_msg(heartbeat(&other, now, 0), &key), now).is_some(), "signed, but naming someone else");
+        let mut tampered = seal_storage_msg(heartbeat(&me, now, 0), &key);
+        if let P2PMessage::ReplicaHeartbeat { master_since, .. } = &mut tampered {
+            *master_since = now;
+        }
+        assert!(storage_msg_refusal(&tampered, now).is_some(), "a field changed after signing");
+        assert!(storage_msg_refusal(&seal_storage_msg(heartbeat(&me, now - 3600, 0), &key), now).is_some(), "an old heartbeat played back");
+        assert!(storage_msg_refusal(&seal_storage_msg(heartbeat(&me, now, now + 86_400), &key), now).is_some(), "a promotion dated in the future");
+
+        let promote = P2PMessage::ReplicaPromote {
+            cid: "egomfd1abc".into(),
+            new_master: me.clone(),
+            old_master: other.clone(),
+            timestamp: now,
+            pubkey: String::new(),
+            sig: String::new(),
+        };
+        assert!(storage_msg_refusal(&seal_storage_msg(promote, &key), now).is_none());
+
+        let ack = P2PMessage::PinAck {
+            cid: "egomfd1abc".into(),
+            accepted: true,
+            reason: "Pinning".into(),
+            from_addr: me.clone(),
+            from_endpoint: String::new(),
+            pubkey: String::new(),
+            sig: String::new(),
+        };
+        let sealed = seal_storage_msg(ack, &key);
+        assert!(storage_msg_refusal(&sealed, now).is_none());
+        let wire = serde_json::to_vec(&sealed).unwrap();
+        assert!(storage_msg_refusal(&serde_json::from_slice::<P2PMessage>(&wire).unwrap(), now).is_none(), "the signature survives the wire");
+
+        let request = P2PMessage::PinRequest {
+            cid: "egomfd1abc".into(),
+            from_addr: me.clone(),
+            from_endpoint: "/ip4/1.2.3.4/tcp/9600".into(),
+            storage_fee_uegoc: 5,
+            expiry: now + 100,
+            owner: other.clone(),
+            pubkey: String::new(),
+            sig: String::new(),
+        };
+        let mut pricier = seal_storage_msg(request, &key);
+        assert!(storage_msg_refusal(&pricier, now).is_none());
+        if let P2PMessage::PinRequest { storage_fee_uegoc, .. } = &mut pricier {
+            *storage_fee_uegoc = 5_000_000;
+        }
+        assert!(storage_msg_refusal(&pricier, now).is_some());
+        assert!(storage_msg_refusal(&P2PMessage::GatewayCheck { endpoint: String::new() }, now).is_none(), "other messages are not touched");
+    }
+
+    #[test]
+    fn file_data_is_taken_only_for_a_copy_this_node_is_waiting_for() {
+        let dir = std::env::temp_dir().join(format!("ego-filedata-{}-{}", std::process::id(), rand::random::<u32>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let held = dir.join("held.enc");
+        std::fs::write(&held, b"x").unwrap();
+        let held = held.to_string_lossy().to_string();
+        let target = dir.join("new.enc").to_string_lossy().to_string();
+
+        let mut ledger = crate::ledger::Ledger::default();
+        assert!(!file_data_wanted(&ledger, "egocid1aa", &target), "nobody asked for it");
+        ledger.stored_files.push(stored("egocid1aa", "sender:egot1master", "slave"));
+        assert!(file_data_wanted(&ledger, "egocid1aa", &target));
+        ledger.stored_files.push(stored("egocid1bb", &held, "slave"));
+        assert!(!file_data_wanted(&ledger, "egocid1bb", &held), "a copy already on disk is never overwritten");
+        assert!(!file_data_wanted(&ledger, "egocid1aa", &held), "nor is another file's copy at the same path");
+        assert_eq!(pending_pins(&ledger), 1);
+
+        let contacts = vec![
+            Contact { address: "egot1friend".into(), status: "approved".into(), ..Default::default() },
+            Contact { address: "egot1asked".into(), status: "pending_in".into(), ..Default::default() },
+        ];
+        assert!(manifest_wanted(&ledger, &[], "egocid1aa", "egot1stranger"), "a file this node is fetching");
+        assert!(manifest_wanted(&ledger, &contacts, "egomfd1new", "egot1friend"), "a contact sharing a file");
+        assert!(!manifest_wanted(&ledger, &contacts, "egomfd1new", "egot1asked"));
+        assert!(!manifest_wanted(&ledger, &contacts, "egomfd1new", "egot1stranger"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_file_name_from_the_network_cannot_leave_the_storage_folder() {
+        let cid = format!("egomfd1{}", "ab".repeat(32));
+        assert_eq!(crate::blocks::cid_stem(&cid), &cid[cid.len() - 16..]);
+        for bad in ["egoblk1../../../../x", "egoblk1..\\..\\..\\evil", "C:\\Windows\\x.dll", "egoblk1/abs", "", "egoblk1é"] {
+            let stem = crate::blocks::cid_stem(bad);
+            assert_eq!(stem.len(), 16, "{bad}");
+            assert!(stem.bytes().all(|b| b.is_ascii_hexdigit()), "{bad} gave {stem}");
+        }
+    }
+
+    #[test]
+    fn a_huge_length_with_nothing_behind_it_reserves_almost_nothing() {
+        let mut lie = (400u32 * 1024 * 1024).to_be_bytes().to_vec();
+        lie.extend_from_slice(br#"{"x":1}"#);
+        let got: io::Result<serde_json::Value> = futures::executor::block_on(read_framed(&mut futures::io::Cursor::new(lie), MAX_MESSAGE_BYTES));
+        assert_eq!(got.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+
+        let body = br#"{"x":1}"#;
+        let mut honest = (body.len() as u32).to_be_bytes().to_vec();
+        honest.extend_from_slice(body);
+        let v: serde_json::Value = futures::executor::block_on(read_framed(&mut futures::io::Cursor::new(honest), MAX_MESSAGE_BYTES)).unwrap();
+        assert_eq!(v["x"], 1);
+
+        let mut big = 200u32.to_be_bytes().to_vec();
+        big.extend_from_slice(&[b' '; 200]);
+        let too_big: io::Result<serde_json::Value> = futures::executor::block_on(read_framed(&mut futures::io::Cursor::new(big), 100));
+        assert_eq!(too_big.unwrap_err().kind(), io::ErrorKind::InvalidData);
+
+        let mut hold = InboundHold(0);
+        assert!(!hold.take(INBOUND_BUDGET_BYTES + 1), "no single message may take more than the whole budget");
+        assert!(hold.take(1024));
+        drop(hold);
+        assert_eq!(INBOUND_HELD.load(Ordering::Acquire), 0, "every byte held is given back");
+    }
+}
+
+#[cfg(test)]
+mod reply_to_sender_tests {
+    use super::*;
+
+    #[test]
+    fn a_reply_goes_only_to_the_peer_that_asked() {
+        let asker = PeerId::random();
+        let victim = PeerId::random();
+        let relay = PeerId::random();
+        let own = format!("/ip4/1.2.3.4/tcp/9600/p2p/{asker}");
+        let via_relay = format!("/ip4/5.6.7.8/tcp/9600/p2p/{relay}/p2p-circuit/p2p/{asker}");
+        let someone_else = format!("/ip4/9.9.9.9/tcp/9600/p2p/{victim}");
+
+        assert!(endpoint_names_sender(&own, Some(asker)));
+        assert!(endpoint_names_sender(&via_relay, Some(asker)));
+        assert!(!endpoint_names_sender(&via_relay, Some(relay)), "the relay is not the one asking");
+        assert!(!endpoint_names_sender(&someone_else, Some(asker)));
+        assert!(!endpoint_names_sender(&own, None));
+        assert!(!endpoint_names_sender("/ip4/1.2.3.4/tcp/9600", Some(asker)));
+        assert!(!endpoint_names_sender("not an address", Some(asker)));
+
+        let inside = |ep: String| futures::executor::block_on(SENT_BY.scope(asker, async move { reply_endpoint(&ep) }));
+        assert_eq!(inside(own.clone()), Some(own.clone()));
+        assert_eq!(inside(someone_else.clone()), None, "a request naming another computer is answered through the inbox only");
+        assert_eq!(reply_endpoint(&own), None, "a request whose sender is unknown is answered through the inbox only");
     }
 }
