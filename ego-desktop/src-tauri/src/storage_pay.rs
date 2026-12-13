@@ -785,7 +785,7 @@ pub fn hosting_plan_payment(tx: &LedgerTx, height: u64, price_micro_per_egoc: Op
     hosting_payment_terms(tx, price_micro_per_egoc)
 }
 
-pub const HOSTING_SWITCH_FROM_HEIGHT: u64 = 319_401;
+pub const HOSTING_SWITCH_FROM_HEIGHT: u64 = u64::MAX;
 pub const HOSTING_CANCEL_MEMO: &str = "hosting_cancel";
 
 pub fn hosting_switch_on(height: u64) -> bool {
