@@ -779,7 +779,81 @@ pub fn hosting_plan_payment(tx: &LedgerTx, height: u64, price_micro_per_egoc: Op
     if height < HOSTING_PLAN_FROM_HEIGHT {
         return None;
     }
+    if hosting_switch_on(height) && tx.tx_type == "hosting_plan" {
+        return None;
+    }
     hosting_payment_terms(tx, price_micro_per_egoc)
+}
+
+pub const HOSTING_SWITCH_FROM_HEIGHT: u64 = 319_401;
+pub const HOSTING_CANCEL_MEMO: &str = "hosting_cancel";
+
+pub fn hosting_switch_on(height: u64) -> bool {
+    height >= HOSTING_SWITCH_FROM_HEIGHT
+}
+
+pub fn is_hosting_cancel(tx: &LedgerTx) -> bool {
+    matches!(tx.tx_type.as_str(), "" | "transfer")
+        && tx.memo.as_deref() == Some(HOSTING_CANCEL_MEMO)
+        && !tx.from.is_empty()
+        && tx.from == tx.to
+        && tx.amount == 0
+}
+
+fn unused_micro(s: &PlanSpan, at: i64) -> u128 {
+    let from = s.start.max(at);
+    if s.period <= 0 || s.expires <= from {
+        return 0;
+    }
+    let left = (s.expires - from).min(s.period) as u128;
+    s.price_micro as u128 * left / s.period as u128
+}
+
+pub fn hosting_unused_micro(live: &[PlanSpan], at: i64) -> u64 {
+    live.iter().map(|s| unused_micro(s, at)).sum::<u128>().min(u64::MAX as u128) as u64
+}
+
+pub fn hosting_switched(live: &[PlanSpan], at: i64, bytes: u64, price_micro: u64, period: i64) -> Option<PlanSpan> {
+    let current = live.iter().find(|s| s.start <= at && at < s.expires)?;
+    if current.bytes == bytes || price_micro == 0 || period <= 0 {
+        return None;
+    }
+    let credit = hosting_unused_micro(live, at) as u128;
+    let extra = (credit * period as u128 / price_micro as u128).min((i64::MAX / 4) as u128) as i64;
+    let total = period.saturating_add(extra);
+    Some(PlanSpan {
+        start: at,
+        expires: at.saturating_add(total),
+        bytes,
+        price_micro: (price_micro as u128 + credit).min(u64::MAX as u128) as u64,
+        period: total,
+    })
+}
+
+fn live_hosting_spans(ov: &Ov, owner: &str, at: i64) -> Vec<PlanSpan> {
+    hosting_spans(ov, owner).into_iter().filter(|s| s.expires > at).collect()
+}
+
+pub fn add_hosting_plan(ov: &mut Ov, owner: &str, at: i64, switch_now: bool, bytes: u64, price_micro: u64, period: i64) {
+    let plan_owner = hosting_plan_owner(owner);
+    if switch_now {
+        if let Some(span) = hosting_switched(&live_hosting_spans(ov, owner, at), at, bytes, price_micro, period) {
+            if let Ok(v) = serde_json::to_vec(&vec![span]) {
+                ov.put(plan_key(&plan_owner), v);
+            }
+            return;
+        }
+    }
+    add_plan(ov, &plan_owner, at, bytes, price_micro, period);
+}
+
+pub fn cancel_hosting(ov: &mut Ov, owner: &str, at: i64) -> u64 {
+    let live = live_hosting_spans(ov, owner, at);
+    if live.is_empty() {
+        return 0;
+    }
+    ov.del(plan_key(&hosting_plan_owner(owner)));
+    hosting_unused_micro(&live, at)
 }
 
 pub fn hosting_spans(ov: &Ov, owner: &str) -> Vec<PlanSpan> {
@@ -840,5 +914,81 @@ mod hosting_plan_tests {
         add_plan(&mut ov, &hosting_plan_owner("egot1abc"), 100, 50 * 1_000_000_000, 1_490_000, HOSTING_MONTH_SECS);
         assert!(active_plan(&ov, "egot1abc", 200).is_none(), "a hosting plan gives no storage quota");
         assert_eq!(hosting_spans(&ov, "egot1abc").len(), 1);
+    }
+
+    const GB: u64 = 1_000_000_000;
+    const STARTER: u64 = 1_490_000;
+    const PRO: u64 = 2_990_000;
+
+    #[test]
+    fn a_new_tier_starts_now_and_keeps_the_unused_time() {
+        let mut ov = Ov::memory();
+        add_hosting_plan(&mut ov, "egot1abc", 0, true, 50 * GB, STARTER, HOSTING_MONTH_SECS);
+        let half = HOSTING_MONTH_SECS / 2;
+        add_hosting_plan(&mut ov, "egot1abc", half, true, 120 * GB, PRO, HOSTING_MONTH_SECS);
+        let spans = hosting_spans(&ov, "egot1abc");
+        assert_eq!(spans.len(), 1, "the old plan is replaced, not queued");
+        let s = spans[0];
+        let extra = (STARTER / 2) as i64 * HOSTING_MONTH_SECS / PRO as i64;
+        assert_eq!((s.start, s.bytes), (half, 120 * GB));
+        assert_eq!(s.expires, half + HOSTING_MONTH_SECS + extra);
+        assert_eq!(s.price_micro, PRO + STARTER / 2);
+        assert_eq!(hosting_tier_of_bytes(s.bytes), Some("pro"));
+
+        let mut down = Ov::memory();
+        add_hosting_plan(&mut down, "egot1abc", 0, true, 120 * GB, PRO, HOSTING_MONTH_SECS);
+        add_hosting_plan(&mut down, "egot1abc", half, true, 50 * GB, STARTER, HOSTING_MONTH_SECS);
+        let d = hosting_spans(&down, "egot1abc")[0];
+        assert!(d.expires - half > HOSTING_MONTH_SECS * 2, "a cheaper tier turns the credit into more time");
+    }
+
+    #[test]
+    fn the_same_tier_or_the_old_rule_still_queues() {
+        let mut ov = Ov::memory();
+        add_hosting_plan(&mut ov, "egot1abc", 0, true, 50 * GB, STARTER, HOSTING_MONTH_SECS);
+        add_hosting_plan(&mut ov, "egot1abc", 10, true, 50 * GB, STARTER, HOSTING_MONTH_SECS);
+        let spans = hosting_spans(&ov, "egot1abc");
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[1].start, HOSTING_MONTH_SECS);
+
+        let mut old = Ov::memory();
+        add_hosting_plan(&mut old, "egot1abc", 0, false, 50 * GB, STARTER, HOSTING_MONTH_SECS);
+        add_hosting_plan(&mut old, "egot1abc", 10, false, 120 * GB, PRO, HOSTING_MONTH_SECS);
+        let spans = hosting_spans(&old, "egot1abc");
+        assert_eq!(spans.len(), 2, "before the switch height a new tier waits its turn");
+        assert_eq!((spans[0].bytes, spans[1].start), (50 * GB, HOSTING_MONTH_SECS));
+    }
+
+    #[test]
+    fn cancelling_ends_the_plan_and_returns_what_was_not_used() {
+        let mut ov = Ov::memory();
+        add_hosting_plan(&mut ov, "egot1abc", 0, true, 50 * GB, STARTER, HOSTING_MONTH_SECS);
+        add_hosting_plan(&mut ov, "egot1abc", 0, true, 50 * GB, STARTER, HOSTING_MONTH_SECS);
+        let half = HOSTING_MONTH_SECS / 2;
+        assert_eq!(cancel_hosting(&mut ov, "egot1abc", half), STARTER / 2 + STARTER);
+        assert!(hosting_spans(&ov, "egot1abc").is_empty());
+        assert_eq!(cancel_hosting(&mut ov, "egot1abc", half), 0, "nothing left to return twice");
+        let mut ended = Ov::memory();
+        add_hosting_plan(&mut ended, "egot1abc", 0, true, 50 * GB, STARTER, HOSTING_MONTH_SECS);
+        assert_eq!(cancel_hosting(&mut ended, "egot1abc", HOSTING_MONTH_SECS + 1), 0);
+    }
+
+    #[test]
+    fn only_the_owner_can_cancel_and_coin_payments_stop_at_the_switch() {
+        let me = LedgerTx { from: "egot1abc".into(), to: "egot1abc".into(), memo: Some(HOSTING_CANCEL_MEMO.into()), ..LedgerTx::default() };
+        assert!(is_hosting_cancel(&me));
+        assert!(is_hosting_cancel(&LedgerTx { tx_type: "transfer".into(), ..me.clone() }));
+        assert!(!is_hosting_cancel(&LedgerTx { to: "egot1other".into(), ..me.clone() }));
+        assert!(!is_hosting_cancel(&LedgerTx { amount: 1, ..me.clone() }));
+        assert!(!is_hosting_cancel(&LedgerTx { tx_type: "credits_pay".into(), ..me.clone() }));
+        assert!(!is_hosting_cancel(&LedgerTx { memo: Some("hosting_cancel:x".into()), ..me }));
+
+        let price = Some(100_000);
+        let fair = 299 * 3 * 10_000 * 1_000_000 / 100_000;
+        let on = HOSTING_SWITCH_FROM_HEIGHT;
+        assert!(hosting_switch_on(on));
+        assert_eq!(hosting_plan_payment(&egoc("hosting_plan:pro:3", fair), on, price), None, "a coin payment has no EGUSD to return");
+        assert!(hosting_plan_payment(&egusd("credits_pay:897:hosting:pro:3"), on, price).is_some());
+        assert!(hosting_plan_payment(&egoc("hosting_plan:pro:3", fair), HOSTING_PLAN_FROM_HEIGHT, price).is_some());
     }
 }

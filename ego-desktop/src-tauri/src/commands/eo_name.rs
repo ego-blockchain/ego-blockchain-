@@ -118,7 +118,7 @@ pub fn set_eo_sharing(on: bool) -> Result<(), EgoDesktopError> {
     crate::eo_web::set_sharing(on).map_err(EgoDesktopError::InvalidInput)
 }
 
-async fn send_name_tx(state: &State<'_, AppState>, memo: String, fee: u64) -> Result<String, EgoDesktopError> {
+pub(crate) async fn send_self_tx(state: &State<'_, AppState>, memo: String, fee: u64) -> Result<String, EgoDesktopError> {
     let _guard = crate::ledger::TX_MUTEX.lock().await;
     let mut ledger = Ledger::load();
     let from = ledger.address.clone();
@@ -167,7 +167,7 @@ async fn send_name_tx(state: &State<'_, AppState>, memo: String, fee: u64) -> Re
     Ok(hash)
 }
 
-fn normal_fee() -> u64 {
+pub(crate) fn normal_fee() -> u64 {
     let ledger = Ledger::load();
     crate::tokenomics::fee_for_tx_with_staking("transfer", ledger.staked_amount > 0)
 }
@@ -208,7 +208,7 @@ pub async fn register_eo_name(name: String, years: u32, state: State<'_, AppStat
         )));
     }
     let fee = eo_names::price_uegoc(years).max(normal_fee());
-    send_name_tx(&state, eo_names::register_memo(&name, years), fee).await
+    send_self_tx(&state, eo_names::register_memo(&name, years), fee).await
 }
 
 #[tauri::command]
@@ -232,5 +232,5 @@ pub async fn give_eo_name(name: String, to: String, state: State<'_, AppState>) 
     if i.pending {
         return Err(EgoDesktopError::InvalidInput(format!("A transaction for {name}.eo is already waiting for a block.")));
     }
-    send_name_tx(&state, eo_names::give_memo(&name, &to), normal_fee()).await
+    send_self_tx(&state, eo_names::give_memo(&name, &to), normal_fee()).await
 }

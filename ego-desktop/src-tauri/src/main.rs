@@ -1727,6 +1727,7 @@ fn main() {
             commands::hosting::get_my_hosting_plan,
             commands::hosting::purchase_hosting_plan,
             commands::hosting::cancel_hosting_plan,
+            commands::hosting::hosting_change_info,
             commands::hosting::get_hosting_access,
             commands::hosting::setup_eo_certificates,
             commands::hosting::open_in_browser,

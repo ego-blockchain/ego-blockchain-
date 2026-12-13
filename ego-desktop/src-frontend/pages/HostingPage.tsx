@@ -46,6 +46,12 @@ interface HostingPlanOption {
   uegoc_per_month: number;
 }
 
+interface HostingChangeInfo {
+  switch_now: boolean;
+  unused_cents: number;
+  cancel_pending: boolean;
+}
+
 interface ActiveHostingPlan {
   owner: string;
   tier: string;
@@ -1032,7 +1038,10 @@ const HostingPage: React.FC = () => {
   const [planMonths, setPlanMonths]   = useState(1);
   const [purchasing, setPurchasing]   = useState('');
   const [planError, setPlanError]     = useState('');
+  const [planNotice, setPlanNotice]   = useState('');
+  const [change, setChange]           = useState<HostingChangeInfo | null>(null);
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [cancelling, setCancelling]   = useState(false);
   const [access, setAccess]           = useState<HostingAccess | null>(null);
   const [previewSite, setPreviewSite] = useState<HostedSite | null>(null);
   const [previewInput, setPreviewInput] = useState('');
@@ -1061,6 +1070,7 @@ const HostingPage: React.FC = () => {
     invoke<HostingPlanOption[]>('get_hosting_plans').then(setPlans).catch(() => {});
     invoke<ActiveHostingPlan | null>('get_my_hosting_plan').then(setMyPlan).catch(() => {});
     invoke<HostingAccess>('get_hosting_access').then(setAccess).catch(() => {});
+    invoke<HostingChangeInfo>('hosting_change_info').then(setChange).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -1155,25 +1165,50 @@ const HostingPage: React.FC = () => {
     }
   }
 
+  const refreshPlan = () => {
+    invoke<ActiveHostingPlan | null>('get_my_hosting_plan').then(setMyPlan).catch(() => {});
+    invoke<HostingPlanOption[]>('get_hosting_plans').then(setPlans).catch(() => {});
+    invoke<HostingAccess>('get_hosting_access').then(setAccess).catch(() => {});
+    invoke<HostingChangeInfo>('hosting_change_info').then(setChange).catch(() => {});
+  };
+
   async function cancelPlan() {
+    setCancelling(true);
+    setPlanError('');
+    setPlanNotice('');
     try {
-      await invoke('cancel_hosting_plan');
-      setMyPlan(null);
+      const cents = await invoke<number>('cancel_hosting_plan');
       setConfirmCancel(false);
-      invoke<HostingAccess>('get_hosting_access').then(setAccess).catch(() => {});
+      if (change?.switch_now) {
+        setPlanNotice(`Cancellation sent. When it is in a block the plan ends and $${(cents / 100).toFixed(2)} of unused time comes back to you as EGUSD.`);
+      } else {
+        setMyPlan(null);
+      }
+      refreshPlan();
+      setTimeout(refreshPlan, 15_000);
     } catch (e: any) {
       setPlanError(String(e));
+    } finally {
+      setCancelling(false);
     }
   }
 
   async function buyPlan(tier: string) {
     setPurchasing(tier);
     setPlanError('');
+    setPlanNotice('');
     try {
       const plan = await invoke<ActiveHostingPlan>('purchase_hosting_plan', { tier, months: planMonths, payWithEgusd: true });
-      setMyPlan(plan);
-      invoke<HostingPlanOption[]>('get_hosting_plans').then(setPlans).catch(() => {});
-      invoke<HostingAccess>('get_hosting_access').then(setAccess).catch(() => {});
+      const label = plans.find(p => p.tier === plan.tier)?.label ?? plan.tier;
+      const startsLater = plan.started_at > Date.now() / 1000 + 60;
+      if (startsLater) {
+        setPlanNotice(`${label} plan paid for ${plan.months} month${plan.months !== 1 ? 's' : ''}. It starts on ${new Date(plan.started_at * 1000).toLocaleDateString()}, when your current plan ends, and runs until ${new Date(plan.expires_at * 1000).toLocaleDateString()}.`);
+      } else {
+        setMyPlan(plan);
+        setPlanNotice(`${label} plan paid. It is active until ${new Date(plan.expires_at * 1000).toLocaleDateString()}.`);
+      }
+      refreshPlan();
+      setTimeout(refreshPlan, 15_000);
     } catch (e: any) {
       setPlanError(String(e));
     } finally {
@@ -1223,12 +1258,19 @@ const HostingPage: React.FC = () => {
 
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold">Web Hosting</h2>
+          <h2 className="text-xl font-bold flex items-center gap-2">
+            Web Hosting
+            <span className="text-[11px] font-semibold text-yellow-300 bg-yellow-500/10 border border-yellow-500/30 rounded-full px-2 py-0.5">Testnet</span>
+          </h2>
           <p className="text-sm text-gray-400 mt-1">
             Publish websites on the Ego network with a .eo name or your own domain.
           </p>
         </div>
         {planChip}
+      </div>
+
+      <div className="bg-yellow-500/10 border border-yellow-500/30 rounded-xl px-4 py-3 text-xs text-yellow-200/90">
+        Hosting runs on the Ego testnet and is still being tested. Keep your own copy of every site you publish here.
       </div>
 
       <BrowserBar />
@@ -1463,15 +1505,27 @@ const HostingPage: React.FC = () => {
                   </div>
                 </div>
               </div>
-              {confirmCancel ? (
-                <div className="flex items-center gap-3 text-xs">
-                  <span className="text-gray-400">Cancel the plan?</span>
-                  <button onClick={cancelPlan} className="text-red-400 hover:text-red-300 font-semibold">Yes, cancel</button>
-                  <button onClick={() => setConfirmCancel(false)} className="text-gray-400 hover:text-white">No</button>
+              {!change?.switch_now ? (
+                <div className="text-right text-[11px] text-gray-500 max-w-[13rem] leading-relaxed">
+                  Does not renew by itself. It ends on its date.
+                </div>
+              ) : change.cancel_pending ? (
+                <div className="text-right text-xs text-yellow-300 max-w-[13rem]">Cancellation is waiting for a block.</div>
+              ) : confirmCancel ? (
+                <div className="flex flex-col items-end gap-2 text-xs max-w-[15rem] text-right">
+                  <span className="text-gray-400">
+                    End the plan now? ${(change.unused_cents / 100).toFixed(2)} of unused time comes back as EGUSD.
+                  </span>
+                  <div className="flex items-center gap-3">
+                    <button onClick={cancelPlan} disabled={cancelling} className="text-red-400 hover:text-red-300 font-semibold disabled:opacity-50">
+                      {cancelling ? 'Sending…' : 'Yes, cancel'}
+                    </button>
+                    <button onClick={() => setConfirmCancel(false)} disabled={cancelling} className="text-gray-400 hover:text-white">No</button>
+                  </div>
                 </div>
               ) : (
                 <button onClick={() => setConfirmCancel(true)} className="text-xs text-gray-500 hover:text-red-400 transition-colors">
-                  Unsubscribe
+                  Cancel plan
                 </button>
               )}
             </div>
@@ -1481,7 +1535,7 @@ const HostingPage: React.FC = () => {
             <div className="bg-gray-800 border border-gray-700 rounded-2xl p-5 space-y-5">
               <div className="flex items-center justify-between gap-4">
                 <div>
-                  <div className="font-semibold">{myPlan ? 'Renew or switch' : 'Choose a plan'}</div>
+                  <div className="font-semibold">{!myPlan ? 'Choose a plan' : change?.switch_now ? 'Extend or switch' : 'Extend or choose your next plan'}</div>
                   <div className="text-xs text-gray-400 mt-0.5">Paid in EGUSD · up to 4× cheaper than reseller hosting</div>
                 </div>
                 <div className="flex gap-1 bg-gray-900 rounded-xl p-1">
@@ -1507,9 +1561,9 @@ const HostingPage: React.FC = () => {
                   const label     = purchasing === plan.tier
                     ? 'Processing…'
                     : isActive
-                      ? `Renew +${planMonths} mo`
+                      ? `Extend +${planMonths} mo`
                       : myPlan
-                        ? `Switch · ${planMonths} mo`
+                        ? `${change?.switch_now ? 'Switch now' : 'Next plan'} · ${planMonths} mo`
                         : `Subscribe · ${planMonths} mo`;
                   return (
                     <div
@@ -1552,6 +1606,14 @@ const HostingPage: React.FC = () => {
               </div>
 
               {planError && <div className="text-xs text-red-400 bg-red-500/10 rounded-xl px-3 py-2">{planError}</div>}
+              {planNotice && <div className="text-xs text-green-300 bg-green-500/10 rounded-xl px-3 py-2">{planNotice}</div>}
+              {myPlan && (
+                <div className="text-[11px] text-gray-400">
+                  {change?.switch_now
+                    ? 'Switching starts the new plan now. The unused part of your current plan is added to it as extra time.'
+                    : `A new or different plan starts when your current one ends on ${new Date(myPlan.expires_at * 1000).toLocaleDateString()}.`}
+                </div>
+              )}
               <div className="text-[11px] text-gray-500">
                 A plan keeps your sites online on other computers while this one is off, and adds its space to your sites' databases.
               </div>

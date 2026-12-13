@@ -854,6 +854,9 @@ pub async fn purchase_hosting_plan(
         .ok_or_else(|| EgoDesktopError::InvalidInput(format!("Unknown tier: {}", tier)))?;
 
     let pay_egusd       = pay_with_egusd.unwrap_or(false);
+    if switch_rules_on() && !pay_egusd {
+        return Err(EgoDesktopError::InvalidInput("Hosting plans are paid in EGUSD.".into()));
+    }
     if plan_rules_on() && !pay_egusd && crate::chain_db::consensus_price_micro_usd().filter(|m| *m > 0).is_none() {
         return Err(EgoDesktopError::InvalidInput("The network has no EGOC price yet, so pay with EGUSD.".into()));
     }
@@ -920,8 +923,8 @@ pub async fn purchase_hosting_plan(
     crate::ledger::seal_tx(&mut pending_tx, &kp, true);
     let tx_hash = pending_tx.hash.clone();
 
+    crate::mempool::get_mempool().push(pending_tx.clone()).map_err(|e| EgoDesktopError::InvalidInput(e.to_string()))?;
     crate::commands::tx_pending::add(&pending_tx);
-    crate::mempool::get_mempool().push(pending_tx.clone());
     let gossip_tx = pending_tx.clone();
     tokio::spawn(async move { crate::p2p::broadcast_pending_tx(gossip_tx).await; });
 
@@ -932,6 +935,17 @@ pub async fn purchase_hosting_plan(
     let existing = current_plan(&owner, now);
 
     if plan_rules_on() {
+        if let Some(span) = switch_preview(&owner, now, &new_tier, months) {
+            return Ok(crate::chain_db::ActiveHostingPlan {
+                owner,
+                tier: new_tier,
+                months,
+                started_at: span.start,
+                expires_at: span.expires,
+                paid_uegoc: 0,
+                tx_hash,
+            });
+        }
         let start = existing.as_ref().map(|p| p.expires_at).unwrap_or(now).max(now);
         return Ok(crate::chain_db::ActiveHostingPlan {
             owner,
@@ -969,20 +983,92 @@ pub async fn purchase_hosting_plan(
     Ok(plan)
 }
 
+fn switch_rules_on() -> bool {
+    crate::storage_pay::hosting_switch_on(crate::chain_db::local_chain_height().saturating_add(1))
+}
+
+fn switch_preview(owner: &str, now: i64, tier: &str, months: u32) -> Option<crate::storage_pay::PlanSpan> {
+    if !switch_rules_on() {
+        return None;
+    }
+    let (cents, gb) = crate::storage_pay::hosting_tier(tier)?;
+    crate::storage_pay::hosting_switched(
+        &crate::chain_db::hosting_live_spans(owner, now),
+        now,
+        gb * 1_000_000_000,
+        cents * months as u64 * 10_000,
+        months as i64 * crate::storage_pay::HOSTING_MONTH_SECS,
+    )
+}
+
+fn cancel_pending(owner: &str) -> bool {
+    crate::mempool::get_mempool()
+        .peek_all()
+        .iter()
+        .any(|t| t.from == owner && crate::storage_pay::is_hosting_cancel(t))
+}
+
+#[derive(Debug, Serialize)]
+pub struct HostingChangeInfo {
+    pub switch_now:    bool,
+    pub unused_cents:  u64,
+    pub cancel_pending: bool,
+}
+
 #[tauri::command]
-pub fn cancel_hosting_plan() -> Result<(), EgoDesktopError> {
+pub fn hosting_change_info() -> HostingChangeInfo {
     let owner = Ledger::load().address;
-    if owner.is_empty() {
-        return Err(EgoDesktopError::WalletError("Wallet not initialized".into()));
-    }
-    if plan_rules_on() {
-        return Err(EgoDesktopError::InvalidInput("A paid hosting plan is recorded on the chain and runs until it ends.".into()));
-    }
+    let now = chrono::Utc::now().timestamp();
+    let switch_now = !owner.is_empty() && switch_rules_on();
+    let unused_cents = if switch_now {
+        crate::storage_pay::hosting_unused_micro(&crate::chain_db::hosting_live_spans(&owner, now), now)
+            / crate::chain_db::MICRO_USD_PER_CREDIT
+    } else {
+        0
+    };
+    HostingChangeInfo { switch_now, unused_cents, cancel_pending: switch_now && cancel_pending(&owner) }
+}
+
+fn drop_local_plan(owner: &str) -> Result<(), EgoDesktopError> {
     let db = crate::chain_db::get_db().lock().unwrap_or_else(|e| e.into_inner());
     let cf = db.cf_handle("hosting_plans")
         .ok_or_else(|| EgoDesktopError::InvalidInput("Plan store unavailable".into()))?;
     let _ = db.delete_cf(&cf, owner.as_bytes());
     Ok(())
+}
+
+#[tauri::command]
+pub async fn cancel_hosting_plan(state: tauri::State<'_, crate::app::AppState>) -> Result<u64, EgoDesktopError> {
+    let owner = tokio::task::spawn_blocking(|| Ledger::load().address)
+        .await
+        .map_err(|e| EgoDesktopError::WalletError(e.to_string()))?;
+    if owner.is_empty() {
+        return Err(EgoDesktopError::WalletError("Wallet not initialized".into()));
+    }
+    if !plan_rules_on() {
+        drop_local_plan(&owner)?;
+        return Ok(0);
+    }
+    if !switch_rules_on() {
+        return Err(EgoDesktopError::InvalidInput("A paid hosting plan is recorded on the chain and runs until it ends.".into()));
+    }
+    let now = chrono::Utc::now().timestamp();
+    let live = crate::chain_db::hosting_live_spans(&owner, now);
+    if live.is_empty() {
+        drop_local_plan(&owner)?;
+        return Ok(0);
+    }
+    if cancel_pending(&owner) {
+        return Err(EgoDesktopError::InvalidInput("The cancellation is already waiting for a block.".into()));
+    }
+    let unused = crate::storage_pay::hosting_unused_micro(&live, now) / crate::chain_db::MICRO_USD_PER_CREDIT;
+    crate::commands::eo_name::send_self_tx(
+        &state,
+        crate::storage_pay::HOSTING_CANCEL_MEMO.to_string(),
+        crate::commands::eo_name::normal_fee(),
+    )
+    .await?;
+    Ok(unused)
 }
 
 #[tauri::command]

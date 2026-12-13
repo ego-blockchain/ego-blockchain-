@@ -10608,12 +10608,16 @@ fn storage_pay_in(db: &DB, ov: &mut crate::drs::Ov, block: &LedgerBlock, txs: &[
                 crate::storage_pay::want_hosts(ov, &tx.from, at);
             }
         }
+        let switch_now = crate::storage_pay::hosting_switch_on(block.height);
         if let Some((bytes, price_micro, period)) = crate::storage_pay::hosting_plan_payment(tx, block.height, price) {
-            let plan_owner = crate::storage_pay::hosting_plan_owner(&tx.from);
-            crate::storage_pay::add_plan(ov, &plan_owner, at, bytes, price_micro, period);
+            crate::storage_pay::add_hosting_plan(ov, &tx.from, at, switch_now, bytes, price_micro, period);
             if plan_mode {
-                crate::storage_pay::want_hosts(ov, &plan_owner, at);
+                crate::storage_pay::want_hosts(ov, &crate::storage_pay::hosting_plan_owner(&tx.from), at);
             }
+        }
+        if switch_now && crate::storage_pay::is_hosting_cancel(tx) {
+            let unused = crate::storage_pay::cancel_hosting(ov, &tx.from, at);
+            return_hosting_credits(ov, &tx.from, unused);
         }
         if plan_mode && counted_claim(tx) {
             let offer = crate::storage_pay::claim_offer(tx).unwrap_or(0);
@@ -10650,6 +10654,19 @@ fn storage_pay_in(db: &DB, ov: &mut crate::drs::Ov, block: &LedgerBlock, txs: &[
     out
 }
 
+fn return_hosting_credits(ov: &mut crate::drs::Ov, owner: &str, unused_micro: u64) {
+    let sink_key = credits_key(crate::commands::storage::STORAGE_FEE_SINK);
+    let held = ov.get(&sink_key).map(|v| read_u64_le(&v)).unwrap_or(0);
+    let credits = (unused_micro / MICRO_USD_PER_CREDIT).min(held);
+    if credits == 0 {
+        return;
+    }
+    ov.put(sink_key, u64_le(held - credits).to_vec());
+    let key = credits_key(owner);
+    let cur = ov.get(&key).map(|v| read_u64_le(&v)).unwrap_or(0);
+    ov.put(key, u64_le(cur.saturating_add(credits)).to_vec());
+}
+
 pub fn storage_plan_active(owner: &str, at: i64) -> bool {
     let db = get_db().lock().unwrap_or_else(|e| e.into_inner());
     crate::storage_pay::active_plan(&crate::drs::Ov::new(db), owner, at).is_some()
@@ -10670,6 +10687,11 @@ pub fn hosting_plan_on_chain(owner: &str, at: i64) -> Option<ActiveHostingPlan> 
         paid_uegoc: 0,
         tx_hash: String::new(),
     })
+}
+
+pub fn hosting_live_spans(owner: &str, at: i64) -> Vec<crate::storage_pay::PlanSpan> {
+    let db = get_db().lock().unwrap_or_else(|e| e.into_inner());
+    crate::storage_pay::hosting_spans(&crate::drs::Ov::new(db), owner).into_iter().filter(|s| s.expires > at).collect()
 }
 
 pub fn hosting_plan_hosts(owner: &str) -> Vec<String> {
