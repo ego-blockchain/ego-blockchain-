@@ -872,6 +872,11 @@ pub async fn purchase_hosting_plan(
         return Err(EgoDesktopError::WalletError("Wallet not initialized".into()));
     }
 
+    let fee_uegoc = if pay_egusd {
+        crate::tokenomics::fee_for_tx_with_staking("transfer", ledger.staked_amount > 0)
+    } else {
+        total_uegoc
+    };
     if pay_egusd {
         let have = crate::chain_db::credits_balance(&owner);
         if have < total_credits {
@@ -879,6 +884,14 @@ pub async fn purchase_hosting_plan(
                 "Insufficient EGUSD: need ${:.2}, have ${:.2}",
                 total_credits as f64 / 100.0,
                 have as f64 / 100.0
+            )));
+        }
+        let balance = crate::ledger::load_chain().balance_of(&owner);
+        if balance < fee_uegoc {
+            return Err(EgoDesktopError::InvalidInput(format!(
+                "The network fee is {:.6} EGOC and you have {:.6} EGOC.",
+                fee_uegoc as f64 / 1_000_000.0,
+                balance as f64 / 1_000_000.0
             )));
         }
     } else {
@@ -915,7 +928,7 @@ pub async fn purchase_hosting_plan(
         block_height:        None,
         nonce,
         chain_id:            1,
-        fee_uegoc:           if pay_egusd { 0 } else { total_uegoc },
+        fee_uegoc,
         tx_type:             if pay_egusd { "credits_pay".into() } else { "hosting_plan".into() },
         signed_summary:      memo.clone(),
         ..crate::ledger::LedgerTx::default()
