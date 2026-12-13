@@ -97,7 +97,7 @@ pub async fn send_transaction(
     let nonce      = crate::ledger::next_nonce_for(&ledger.address, ledger.nonce);
     let ts         = chrono::Utc::now().timestamp();
     let memo_str   = request.memo.as_deref().unwrap_or("");
-    const CHAIN_ID: u8 = 1; // testnet
+    const CHAIN_ID: u8 = crate::net::CHAIN_ID;
     let Some(kp) = state.get_keypair() else {
         return Err(EgoDesktopError::WalletError(
             "Wallet not initialized – call init_wallet first".into(),

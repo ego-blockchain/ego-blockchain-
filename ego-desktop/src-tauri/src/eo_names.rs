@@ -61,7 +61,7 @@ pub fn valid_name(name: &str) -> bool {
 }
 
 pub fn valid_addr(s: &str) -> bool {
-    (s.starts_with("egot1") || s.starts_with("ego1"))
+    crate::net::accepts_address(s)
         && (20..=100).contains(&s.len())
         && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }

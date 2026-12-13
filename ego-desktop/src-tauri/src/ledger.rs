@@ -22,7 +22,7 @@ pub fn base_data_dir() -> PathBuf {
     } else {
         dirs::data_dir()
             .unwrap_or_else(|| PathBuf::from("."))
-            .join("EgoDesktop")
+            .join(crate::net::DATA_DIR)
     };
     let _ = fs::create_dir_all(&dir);
     dir
@@ -1165,7 +1165,7 @@ impl Ledger {
     }
 }
 
-const FAUCET_ADDRESS: &str = "egot1faucet000000000000000000000000000000000000";
+const FAUCET_ADDRESS: &str = sys_addr!("faucet000000000000000000000000000000000000");
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SharedChain {
@@ -1184,7 +1184,7 @@ pub fn contracts_dir() -> PathBuf {
 }
 
 pub const GENESIS_HASH: &str  = "ego00000000000000000000000000000000000000000000000000000000genesis2";
-pub const GENESIS_MINER: &str = "egot1genesis0000000000000000000000000000000000";
+pub const GENESIS_MINER: &str = sys_addr!("genesis0000000000000000000000000000000000");
 pub const GENESIS_TS: i64     = 1_744_588_800;
 
 pub fn genesis_block() -> LedgerBlock {
@@ -1778,21 +1778,21 @@ pub fn is_reserved_system_source(addr: &str) -> bool {
         || addr == crate::chain_db::NODE_POOL_ADDR
         || addr == crate::chain_db::STAKING_POOL_ADDR
         || addr == crate::chain_db::FAUCET_ADDR_FULL
-        || addr.starts_with("egot1faucet")
-        || addr.starts_with("egot1genesis")
-        || addr.starts_with("egot1staking")
-        || addr.starts_with("egot1system")
-        || addr.starts_with("egot1coverage")
-        || addr.starts_with("egot1nodereward")
-        || addr.starts_with("egot1collateral")
-        || addr.starts_with("egot1slashpool")
-        || addr.starts_with("egot1storagefees")
-        || addr.starts_with("egot1burn")
-        || addr.starts_with("egot1nodepool")
-        || addr.starts_with("egot1rewards")
-        || addr.starts_with("egot1shielded")
-        || addr.starts_with("egot1marketescrow")
-        || addr.starts_with("egot1safupool")
+        || addr.starts_with(sys_addr!("faucet"))
+        || addr.starts_with(sys_addr!("genesis"))
+        || addr.starts_with(sys_addr!("staking"))
+        || addr.starts_with(sys_addr!("system"))
+        || addr.starts_with(sys_addr!("coverage"))
+        || addr.starts_with(sys_addr!("nodereward"))
+        || addr.starts_with(sys_addr!("collateral"))
+        || addr.starts_with(sys_addr!("slashpool"))
+        || addr.starts_with(sys_addr!("storagefees"))
+        || addr.starts_with(sys_addr!("burn"))
+        || addr.starts_with(sys_addr!("nodepool"))
+        || addr.starts_with(sys_addr!("rewards"))
+        || addr.starts_with(sys_addr!("shielded"))
+        || addr.starts_with(sys_addr!("marketescrow"))
+        || addr.starts_with(sys_addr!("safupool"))
 }
 
 pub fn pays_fee_from_amount(tx: &LedgerTx) -> bool {

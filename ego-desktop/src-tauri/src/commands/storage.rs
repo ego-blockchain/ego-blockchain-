@@ -196,7 +196,7 @@ fn open_plan_names(height: u64) -> Vec<&'static str> {
     STORAGE_PLANS.iter().filter(|(.., from)| height >= *from).map(|(n, ..)| *n).collect()
 }
 const PLAN_PRICE_TOLERANCE: f64 = 0.5;
-pub(crate) const STORAGE_FEE_SINK: &str = "egot1feesink0000000000000000000000000000000";
+pub(crate) const STORAGE_FEE_SINK: &str = sys_addr!("feesink0000000000000000000000000000000");
 
 /// (GB, price in micro-USD, period in seconds) of a plan bought with EGUSD, from its memo.
 pub(crate) fn egusd_plan_terms(memo: &str, height: u64) -> Option<(u64, u64, i64)> {
@@ -340,7 +340,7 @@ fn plan_payment(tx: &LedgerTx, egoc_usd: f64) -> Option<PlanPayment> {
         let mut parts = memo.split(':').skip(3);
         let (name, billing) = plan_named(parts.next()?, parts.next()?, height)?;
         (gb, period, name, billing)
-    } else if tx.tx_type == "transfer" && tx.to == "egot1storagefees000000000000000000000000000000" {
+    } else if tx.tx_type == "transfer" && tx.to == sys_addr!("storagefees000000000000000000000000000000") {
         let (gb, period) = paid_plan(memo, tx.amount, egoc_usd, height)?;
         let rest = memo.strip_prefix("Ego Storage ")?;
         let (name, rest) = rest.split_once(' ')?;
@@ -814,7 +814,7 @@ pub async fn store_file(
             crate::mempool::get_mempool().push(LedgerTx {
                 hash:               tx_hash.clone(),
                 from:               ledger.address.clone(),
-                to:                 "egot1storagefees000000000000000000000000000000".into(),
+                to:                 sys_addr!("storagefees000000000000000000000000000000").into(),
                 amount:             cost_uegoc,
                 memo:               Some(format!("{} | {} blocks | {} months",
                                         file_name, blocks_total, request.duration_months)),
@@ -1160,7 +1160,7 @@ pub async fn delete_stored_file(
             crate::mempool::get_mempool().push(LedgerTx {
                 hash:            tx_hash.clone(),
                 from:            my_addr.clone(),
-                to:              "egot1slashpool0000000000000000000000000000000".into(),
+                to:              sys_addr!("slashpool0000000000000000000000000000000").into(),
                 amount:          0,
                 memo:            Some(format!(
                     "early_delete: cid {} | {} days remaining",

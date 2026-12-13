@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::eo_names::{valid_name, NameRecord, PeerAnswer};
 use crate::site_mirror::SiteManifest;
 
-pub const DEFAULT_PORT: u16 = 47401;
+pub const DEFAULT_PORT: u16 = crate::net::EO_WEB_PORT;
 const SITE_PORT_FIRST: u16 = 50_000;
 const SITE_PORT_LAST: u16 = 59_999;
 const SITE_PORT_TRIES: u32 = 32;

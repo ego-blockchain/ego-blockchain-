@@ -34,7 +34,7 @@ pub fn decrypt_site_file(data: &[u8], key_hex: &str) -> Option<Vec<u8>> {
     cipher.decrypt(Nonce::from_slice(nonce_bytes), ct).ok()
 }
 
-const HOSTING_FEE_SINK: &str = "egot1feesink0000000000000000000000000000000";
+const HOSTING_FEE_SINK: &str = sys_addr!("feesink0000000000000000000000000000000");
 const TRIAL_DAYS: i64 = 7;
 
 #[derive(Debug, Serialize)]
@@ -227,7 +227,7 @@ fn rpc_port() -> u16 {
     std::env::var("EGO_RPC_PORT")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(47395)
+        .unwrap_or(crate::net::RPC_PORT)
 }
 
 fn local_site_url(name: &str) -> String {
@@ -927,7 +927,7 @@ pub async fn purchase_hosting_plan(
         status:              "Pending".into(),
         block_height:        None,
         nonce,
-        chain_id:            1,
+        chain_id:            crate::net::CHAIN_ID,
         fee_uegoc,
         tx_type:             if pay_egusd { "credits_pay".into() } else { "hosting_plan".into() },
         signed_summary:      memo.clone(),

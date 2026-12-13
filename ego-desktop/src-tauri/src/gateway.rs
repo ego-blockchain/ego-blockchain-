@@ -13,7 +13,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-pub const DEFAULT_PORT: u16 = 47398;
+pub const DEFAULT_PORT: u16 = crate::net::GATEWAY_PORT;
 pub const ANNOUNCE_DOMAIN: &str = "ego/gateway/v1";
 pub const GOSSIP_TOPIC: &str = "ego-gateways-v1";
 pub const LOCAL_SERVICE: &str = "_ego-gateway._tcp.local.";
@@ -538,7 +538,7 @@ async fn storage_capacity() -> Result<Value, (i32, String)> {
 fn is_reward(tx: &crate::ledger::LedgerTx) -> bool {
     tx.status == "Confirmed"
         && (tx.tx_type == "reward" || tx.tx_type == "coinbase")
-        && (tx.from == crate::chain_db::NODE_POOL_ADDR || tx.from.starts_with("egot1rewards"))
+        && (tx.from == crate::chain_db::NODE_POOL_ADDR || tx.from.starts_with(sys_addr!("rewards")))
 }
 
 /// Rewards paid to an address, read from the chain. Anyone may ask: the same

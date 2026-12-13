@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/tauri';
 import { useWallet } from '../App';
 import CommunityChat from './governance/CommunityChat';
 import TheftHolds from './governance/TheftHolds';
+import { addrPrefix } from '../lib/network';
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -208,7 +209,7 @@ function CreateProposalModal({ onClose, onCreated }: { onClose: () => void; onCr
           {safuVote && (
             <div className="space-y-2 rounded-xl border border-amber-500/30 bg-amber-500/5 p-3">
               <label className="block text-xs text-gray-400">Ego address that receives the payout</label>
-              <input value={target} onChange={e => setTarget(e.target.value.trim())} placeholder="egot1…"
+              <input value={target} onChange={e => setTarget(e.target.value.trim())} placeholder={`${addrPrefix()}…`}
                 className="w-full bg-gray-800 border border-gray-700 rounded-xl px-3 py-2 text-sm text-white font-mono focus:outline-none focus:border-amber-500" />
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -231,7 +232,7 @@ function CreateProposalModal({ onClose, onCreated }: { onClose: () => void; onCr
           {arbiterVote && !safuVote && (
             <div className="space-y-2 rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3">
               <label className="block text-xs text-gray-400">Ego address of the arbiter</label>
-              <input value={target} onChange={e => setTarget(e.target.value.trim())} placeholder="egot1…"
+              <input value={target} onChange={e => setTarget(e.target.value.trim())} placeholder={`${addrPrefix()}…`}
                 className="w-full bg-gray-800 border border-gray-700 rounded-xl px-3 py-2 text-sm text-white font-mono focus:outline-none focus:border-emerald-500" />
               <div className="text-xs text-gray-400 leading-relaxed">
                 Voted Yes or No by stake. It passes with at least 3 voters and 1% of all staked EGOC, and more Yes than No. When the vote ends the network {type === 'arbiter_add' ? `adds the arbiter, if it has at least ${minStake.toLocaleString()} EGOC staked` : 'removes the arbiter, as long as one is left'}. Each new trade gets one arbiter at random, never the buyer or the seller.

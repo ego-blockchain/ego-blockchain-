@@ -88,7 +88,7 @@ fn sign_and_send(mut tx: LedgerTx, kp: &ego_core::KeyPair, ledger: &mut Ledger, 
     tx.status = "Pending".into();
     tx.nonce = nonce;
     tx.fee_uegoc = fee;
-    tx.chain_id = 1;
+    tx.chain_id = crate::net::CHAIN_ID;
     crate::ledger::seal_tx(&mut tx, kp, true);
     crate::mempool::get_mempool().push(tx.clone())?;
     crate::commands::tx_pending::add(&tx);

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 /// Where the latest published version is announced. A small static file served
 /// alongside the download page, so cutting a release is a website deploy rather
 /// than anything server-side.
-const VERSION_MANIFEST_URL: &str = "https://egoblockchain.com/version.json";
+const VERSION_MANIFEST_URL: &str = crate::net::VERSION_MANIFEST_URL;
 const DOWNLOAD_PAGE_URL:    &str = "https://egoblockchain.com/download";
 const MANIFEST_SIGNING_KEY: &str = "cc758a32abb0c1b76ff3403b836e3930431b98a287849dac8f5c79c03645acaf";
 

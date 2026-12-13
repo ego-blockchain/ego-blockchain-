@@ -12,6 +12,7 @@ import { RPC_URL, txUrl, blockUrl, addressUrl } from '../config';
 import { requireTotp } from '../lib/totp';
 import { open as openWebUrl } from '@tauri-apps/api/shell';
 import { useAppVersion, formatVersion } from '../lib/version';
+import { sysAddr, addrPrefix, isOwnAddress } from '../lib/network';
 
 function makeQR(text: string): string {
   if (!text) return '';
@@ -366,9 +367,9 @@ function formatAgo(ts: number) {
 
 function isRewardTx(tx: LedgerTx): boolean {
   const systemPrefixes = [
-    'egot1faucet', 'egot1genesis', 'egot1staking', 'egot1system',
-    'egot1coverage', 'egot1nodereward', 'egot1collateral', 'egot1slashpool',
-    'egot1storagefees', 'egot1burn', 'egot1nodepool', 'egot1rewards'
+    sysAddr('faucet'), sysAddr('genesis'), sysAddr('staking'), sysAddr('system'),
+    sysAddr('coverage'), sysAddr('nodereward'), sysAddr('collateral'), sysAddr('slashpool'),
+    sysAddr('storagefees'), sysAddr('burn'), sysAddr('nodepool'), sysAddr('rewards')
   ];
   return (
     ['reward', 'coinbase', 'fee_distribution', 'post_reward', 'faucet'].includes(tx.tx_type || '') ||
@@ -1867,8 +1868,8 @@ const WalletPage: React.FC = () => {
               const isReward = isRewardTx(tx);
               const isSent = !isReward && tx.from === myAddress;
               const rewardLabel = tx.tx_type === 'coinbase' ? 'Block Reward'
-                : tx.from.startsWith('egot1staking') ? 'Staking Reward'
-                : (tx.from.startsWith('egot1faucet') || tx.tx_type === 'faucet') ? 'Test Coins'
+                : tx.from.startsWith(sysAddr('staking')) ? 'Staking Reward'
+                : (tx.from.startsWith(sysAddr('faucet')) || tx.tx_type === 'faucet') ? 'Test Coins'
                 : 'Mining Reward';
               return (
                 <button
@@ -3152,7 +3153,7 @@ const WalletPage: React.FC = () => {
                     type="text"
                     value={shieldTo}
                     onChange={e => setShieldTo(e.target.value)}
-                    placeholder="Recipient address (egot1…)"
+                    placeholder={`Recipient address (${addrPrefix()}…)`}
                     className="w-full bg-gray-800 border border-gray-700 focus:border-amber-500 rounded-xl px-4 py-3 text-sm outline-none transition font-mono"
                   />
                   {(() => {
@@ -3190,7 +3191,7 @@ const WalletPage: React.FC = () => {
                     disabled={
                       shieldBusy
                       || !pickNotesFor(Math.round((parseFloat(shieldSend) || 0) * 1_000_000))
-                      || !shieldTo.trim().startsWith('egot1')
+                      || !isOwnAddress(shieldTo.trim())
                     }
                     onClick={async () => {
                       const want = Math.round(parseFloat(shieldSend) * 1_000_000);
@@ -3436,7 +3437,7 @@ const WalletPage: React.FC = () => {
                   type="text"
                   value={egusdSendTo}
                   onChange={e => setEgusdSendTo(e.target.value)}
-                  placeholder="Recipient address (egot1…)"
+                  placeholder={`Recipient address (${addrPrefix()}…)`}
                   className="w-full bg-gray-900 border border-gray-700 focus:border-emerald-500 rounded-xl px-4 py-3 text-sm outline-none transition mb-2 font-mono"
                 />
                 <input
@@ -3449,7 +3450,7 @@ const WalletPage: React.FC = () => {
                   className="w-full bg-gray-900 border border-gray-700 focus:border-emerald-500 rounded-xl px-4 py-3 text-sm outline-none transition mb-2"
                 />
                 <button
-                  disabled={creditsBusy || !(parseFloat(egusdSendAmt) > 0) || !egusdSendTo.trim().startsWith('egot1')}
+                  disabled={creditsBusy || !(parseFloat(egusdSendAmt) > 0) || !isOwnAddress(egusdSendTo.trim())}
                   onClick={async () => {
                     setCreditsBusy(true);
                     setCreditsMsg(null);
@@ -3628,7 +3629,7 @@ const WalletPage: React.FC = () => {
                       value={sendForm.to}
                       onChange={e => setSendForm(f => ({ ...f, to: e.target.value }))}
                       className={`w-full bg-gray-900 border rounded-xl px-4 py-3 text-sm font-mono outline-none transition ${sendingToSelf ? 'border-red-500' : 'border-gray-700 focus:border-blue-500'}`}
-                      placeholder="egot1..."
+                      placeholder={`${addrPrefix()}...`}
                     />
                     {sendingToSelf && (
                       <div className="text-xs text-red-400 mt-1.5">This is your own address. Choose another address to send to.</div>
@@ -3834,7 +3835,7 @@ const WalletPage: React.FC = () => {
                 {
                   label: 'Fee',
                   val: (() => {
-                    const isReward = selectedTx.from.startsWith('egot1rewards') || selectedTx.from.startsWith('egot1faucet') || selectedTx.from.startsWith('egot1staking');
+                    const isReward = selectedTx.from.startsWith(sysAddr('rewards')) || selectedTx.from.startsWith(sysAddr('faucet')) || selectedTx.from.startsWith(sysAddr('staking'));
                     if (isReward) return 'No fee (system tx)';
                     if (selectedTx.fee_uegoc > 0) return `${(selectedTx.fee_uegoc / 1_000_000).toFixed(4)} EGOC`;
                     return 'Fee not recorded';

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 
-pub const PROTOCOL: StreamProtocol = StreamProtocol::new("/ego/rpc/1");
+pub const PROTOCOL: StreamProtocol = StreamProtocol::new(net_proto!("/ego/rpc/1"));
 const MAX_CONNECTIONS: u32 = 512;
 const MAX_CONNECTIONS_PER_PEER: u32 = 2;
 const MAX_PENDING: u32 = 64;

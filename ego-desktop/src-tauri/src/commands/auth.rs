@@ -254,7 +254,7 @@ fn derive_wallet_keys() -> Result<WalletKeys, EgoDesktopError> {
 
     let mut ledger  = Ledger::load();
     let address = keypair
-        .derive_bech32_address(1, AddressType::EOA, "egot")
+        .derive_bech32_address(crate::net::CHAIN_ID as u32, AddressType::EOA, crate::net::HRP)
         .map_err(|e| EgoDesktopError::CryptoError(format!("Address: {e}")))?;
         
     if ledger.address != address {
@@ -369,7 +369,7 @@ fn create_wallet_files_with(address_override: Option<&str>, extra: &str) -> Resu
         let _ = crate::utils::atomic_write(&pq_cache_path(), &encoded);
     }
     let address = keypair
-        .derive_bech32_address(1, AddressType::EOA, "egot")
+        .derive_bech32_address(crate::net::CHAIN_ID as u32, AddressType::EOA, crate::net::HRP)
         .map_err(|e| EgoDesktopError::CryptoError(format!("Address: {e}")))?;
     let mainnet_addr = keypair
         .derive_bech32_address(0, AddressType::EOA, "ego")
@@ -393,7 +393,7 @@ fn create_wallet_files_with(address_override: Option<&str>, extra: &str) -> Resu
 
         chain.transactions.push(LedgerTx {
             hash:               genesis_hash.clone(),
-            from:               "egot1faucet000000000000000000000000000000000000".into(),
+            from:               sys_addr!("faucet000000000000000000000000000000000000").into(),
             to:                 final_address.clone(),
             amount:             1_000 * 1_000_000,
             memo:               Some("Testnet faucet – welcome!".into()),
@@ -704,7 +704,7 @@ pub async fn import_wallet(
         let keypair = KeyPair::from_bytes(&seed)
             .map_err(|e| EgoDesktopError::CryptoError(format!("Keypair: {e}")))?;
         let address = keypair
-            .derive_bech32_address(1, AddressType::EOA, "egot")
+            .derive_bech32_address(crate::net::CHAIN_ID as u32, AddressType::EOA, crate::net::HRP)
             .map_err(|e| EgoDesktopError::CryptoError(format!("Address: {e}")))?;
         let mainnet_addr = keypair
             .derive_bech32_address(0, AddressType::EOA, "ego")
@@ -818,7 +818,7 @@ pub async fn rename_wallet(
 pub async fn generate_keypair(state: State<'_, AppState>) -> Result<KeypairInfo, EgoDesktopError> {
     let keypair  = KeyPair::generate();
     let address  = keypair
-        .derive_bech32_address(1, AddressType::EOA, "egot")
+        .derive_bech32_address(crate::net::CHAIN_ID as u32, AddressType::EOA, crate::net::HRP)
         .map_err(|e| EgoDesktopError::CryptoError(format!("{e}")))?;
 
     let recovery_phrase = generate_recovery_phrase(&keypair)?;
@@ -850,7 +850,7 @@ pub async fn import_keypair(
     let keypair = restore_keypair_from_phrase(&request.recovery_phrase)?;
 
     let address      = keypair
-        .derive_bech32_address(1, AddressType::EOA, "egot")
+        .derive_bech32_address(crate::net::CHAIN_ID as u32, AddressType::EOA, crate::net::HRP)
         .map_err(|e| EgoDesktopError::CryptoError(format!("{e}")))?;
     let ed25519_pk   = hex::encode(keypair.ed25519_public_key().as_bytes());
     let dilithium_pk = hex::encode(keypair.dilithium_public_key().as_bytes());
@@ -2061,7 +2061,7 @@ fn decode_backup_seed(bundle: &BackupBundle) -> Result<[u8; 32], EgoDesktopError
     let keypair = KeyPair::from_bytes(&seed)
         .map_err(|e| EgoDesktopError::CryptoError(format!("Backup keypair: {e}")))?;
     let derived_address = keypair
-        .derive_bech32_address(1, AddressType::EOA, "egot")
+        .derive_bech32_address(crate::net::CHAIN_ID as u32, AddressType::EOA, crate::net::HRP)
         .map_err(|e| EgoDesktopError::CryptoError(format!("Backup address: {e}")))?;
     if derived_address != bundle.address {
         return Err(EgoDesktopError::InvalidInput(

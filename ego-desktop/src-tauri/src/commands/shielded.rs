@@ -22,7 +22,7 @@ const NOTES_EXPORT_WINDOW_SECS: i64 = 300;
 /// proposed, so a node keeping up is normally a block or two below it.
 const SYNC_LAG_TOLERANCE: u64 = 3;
 const NOTES_KEY_LABEL: &[u8] = b"ego/shielded-notes/v1:";
-const CHAIN_ID: u8 = 1;
+const CHAIN_ID: u8 = crate::net::CHAIN_ID;
 
 static NOTES_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 static LAST_DERIVED_SCAN: Lazy<Mutex<std::collections::HashMap<String, std::time::Instant>>> =
@@ -337,8 +337,8 @@ pub(crate) fn verify_notes_export_request(
         .ok()
         .and_then(|v| v.try_into().ok())
         .ok_or("signature must be 64 hex bytes")?;
-    let owner = ego_core::EgoAddress::from_public_key_bytes(&pk, 1, ego_core::AddressType::EOA)
-        .to_bech32("egot")
+    let owner = ego_core::EgoAddress::from_public_key_bytes(&pk, crate::net::CHAIN_ID as u32, ego_core::AddressType::EOA)
+        .to_bech32(crate::net::HRP)
         .unwrap_or_default();
     if owner != address {
         return Err("that key does not own this address".into());

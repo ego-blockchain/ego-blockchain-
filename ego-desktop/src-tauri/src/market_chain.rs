@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-pub const MARKET_ESCROW_ADDR: &str = "egot1marketescrow000000000000000000000000000";
-pub const MARKET_CHAIN_ID: u8 = 1;
+pub const MARKET_ESCROW_ADDR: &str = sys_addr!("marketescrow000000000000000000000000000");
+pub const MARKET_CHAIN_ID: u8 = crate::net::CHAIN_ID;
 pub const ACTIVATION_HEIGHT: Option<u64> = Some(crate::drs::NODE_PAY_V2_FROM_HEIGHT);
 
 pub const TX_OFFER: &str = "market_offer";
@@ -342,8 +342,11 @@ const CHAIN_TIME_WINDOW: u64 = 11;
 const OWNER_SCAN_LIMIT: usize = 512;
 const PENDING_SCAN_LIMIT: usize = 64;
 
+#[cfg(not(feature = "mainnet"))]
 const ARBITER_SCHEDULE: &[(u64, &[&str])] =
     &[(0, &["egot1ypxxgvy0y5g8gynm3y2tkegzggs64rcts5dq7sl8"])];
+#[cfg(feature = "mainnet")]
+const ARBITER_SCHEDULE: &[(u64, &[&str])] = &[];
 
 const BODY_DOMAIN: &[u8] = b"ego/market/body/v1:";
 const SETTLE_DOMAIN: &[u8] = b"ego/market/settle/v1:";
@@ -1043,7 +1046,7 @@ pub fn fiat_for(amount_micro: u64, price_micro: u64) -> Option<u64> {
 
 pub(crate) fn address_of(pubkey: &[u8; 32]) -> String {
     ego_core::EgoAddress::from_public_key_bytes(pubkey, MARKET_CHAIN_ID as u32, ego_core::AddressType::EOA)
-        .to_bech32("egot")
+        .to_bech32(crate::net::HRP)
         .unwrap_or_default()
 }
 

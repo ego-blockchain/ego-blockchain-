@@ -5,8 +5,8 @@ use crate::tokenomics::{staking_pool_remaining_uegoc, effective_apr_bps, node_ap
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
-const STAKING_ADDR: &str = "egot1staking000000000000000000000000000000000";
-const STAKING_CHAIN_ID: u8 = 1;
+const STAKING_ADDR: &str = sys_addr!("staking000000000000000000000000000000000");
+const STAKING_CHAIN_ID: u8 = crate::net::CHAIN_ID;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct StakingInfo {

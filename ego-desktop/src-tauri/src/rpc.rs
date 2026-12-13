@@ -127,7 +127,7 @@ async fn resolve_site(Path(name): Path<String>) -> Response {
 
 async fn list_nodes() -> Response {
     let rpc_port: u16 = std::env::var("EGO_RPC_PORT")
-        .ok().and_then(|v| v.parse().ok()).unwrap_or(47395);
+        .ok().and_then(|v| v.parse().ok()).unwrap_or(crate::net::RPC_PORT);
     let mut urls = vec![format!("http://localhost:{}", rpc_port)];
     if let Ok(ip) = local_ip_address::local_ip() {
         let s = ip.to_string();
@@ -177,7 +177,7 @@ pub async fn start_rpc_server() {
         .with_state(subs)
         .layer(middleware::from_fn(cors_layer));
 
-    let rpc_port: u16 = std::env::var("EGO_RPC_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(47395);
+    let rpc_port: u16 = std::env::var("EGO_RPC_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(crate::net::RPC_PORT);
     let addr = SocketAddr::from((rpc_bind_ip(), rpc_port));
     eprintln!("[RPC] JSON-RPC server listening on http://{}", addr);
 
@@ -851,7 +851,7 @@ fn handle_method(req: RpcRequest) -> RpcResponse {
 
         "eth_getCode" => {
             let addr = p[0].as_str().unwrap_or_default();
-            if addr.starts_with("egot1") || addr.is_empty() {
+            if addr.starts_with(crate::net::ADDR_PREFIX) || addr.is_empty() {
                 return RpcResponse::ok(req.id, json!("0x"));
             }
             let has_code = crate::contract_exec::manifest(addr).is_some();
@@ -1310,7 +1310,7 @@ async fn site_status(Path(name): Path<String>) -> Response {
 
 fn loading_page(site_name: &str) -> Response {
     let rpc_port: u16 = std::env::var("EGO_RPC_PORT")
-        .ok().and_then(|v| v.parse().ok()).unwrap_or(47395);
+        .ok().and_then(|v| v.parse().ok()).unwrap_or(crate::net::RPC_PORT);
     let html = format!(r#"<!DOCTYPE html><html><head><meta charset="utf-8">
 <title>Starting {n}…</title>
 <style>

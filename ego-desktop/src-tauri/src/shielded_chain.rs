@@ -9,7 +9,7 @@ use rocksdb::{Direction, IteratorMode, WriteBatch, DB};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-pub const SHIELDED_POOL_ADDR: &str = "egot1shieldedpool000000000000000000000000000";
+pub const SHIELDED_POOL_ADDR: &str = sys_addr!("shieldedpool000000000000000000000000000");
 pub const FEATURE_SHIELDED_POOL: &str = "shielded_pool";
 pub const TX_SHIELD: &str = "shield";
 pub const TX_UNSHIELD: &str = "unshield";
@@ -783,7 +783,7 @@ fn recipient_is_acceptable(addr: &str) -> Result<(), String> {
     if addr != addr.trim() || addr.is_empty() {
         return Err("unshield recipient is empty or padded".into());
     }
-    if !addr.starts_with("egot1") || addr.len() < 10 || addr.len() > 100 {
+    if !addr.starts_with(crate::net::ADDR_PREFIX) || addr.len() < 10 || addr.len() > 100 {
         return Err("unshield recipient is not a testnet address".into());
     }
     if !addr.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) {

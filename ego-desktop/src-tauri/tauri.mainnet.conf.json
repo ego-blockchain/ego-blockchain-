@@ -1,0 +1,10 @@
+{
+  "package": {
+    "productName": "Ego Desktop Mainnet"
+  },
+  "tauri": {
+    "bundle": {
+      "identifier": "com.ego.mainnet"
+    }
+  }
+}

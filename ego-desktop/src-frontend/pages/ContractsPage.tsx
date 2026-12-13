@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/tauri';
 import { useLocation } from 'react-router-dom';
 import { useWallet } from '../App';
+import { sysAddr, addrPrefix } from '../lib/network';
 
 interface ContractInfo {
   address:     string;
@@ -275,11 +276,11 @@ const DeployTab: React.FC<{ onDeployed: () => void }> = ({ onDeployed }) => {
   );
 };
 
-const GENESIS_CONTRACTS = [
-  { name: 'EgoDAO',        address: 'egot1qdao000000000000000000000000000000001', standard: 'EGO-8',  icon: '🗳️' },
-  { name: 'EgoPriceFeed',  address: 'egot1qoracle00000000000000000000000000001', standard: 'EGO-9',  icon: '📊' },
-  { name: 'EgoBridge',     address: 'egot1qbridge00000000000000000000000000001', standard: 'EGO-10', icon: '🌉' },
-  { name: 'EGUSD',         address: 'egot1qegusd000000000000000000000000000001', standard: 'EGO-11', icon: '💵' },
+const genesisContracts = () => [
+  { name: 'EgoDAO',        address: sysAddr('qdao000000000000000000000000000000001'), standard: 'EGO-8',  icon: '🗳️' },
+  { name: 'EgoPriceFeed',  address: sysAddr('qoracle00000000000000000000000000001'), standard: 'EGO-9',  icon: '📊' },
+  { name: 'EgoBridge',     address: sysAddr('qbridge00000000000000000000000000001'), standard: 'EGO-10', icon: '🌉' },
+  { name: 'EGUSD',         address: sysAddr('qegusd000000000000000000000000000001'), standard: 'EGO-11', icon: '💵' },
 ];
 
 const InteractTab: React.FC<{ contracts: ContractInfo[]; initialAddr?: string }> = ({ contracts, initialAddr }) => {
@@ -324,7 +325,7 @@ const InteractTab: React.FC<{ contracts: ContractInfo[]; initialAddr?: string }>
       <div>
         <div className="text-xs text-gray-500 font-medium mb-2">Genesis Contracts</div>
         <div className="grid grid-cols-2 gap-2">
-          {GENESIS_CONTRACTS.map(gc => (
+          {genesisContracts().map(gc => (
             <button
               key={gc.address}
               onClick={() => setAddr(gc.address)}
@@ -604,7 +605,7 @@ const StateTab: React.FC<{ contracts: ContractInfo[] }> = ({ contracts }) => {
             type="text"
             value={key}
             onChange={e => setKey(e.target.value)}
-            placeholder="e.g. egot1abc…"
+            placeholder={`e.g. ${addrPrefix()}abc…`}
             className="w-full bg-gray-900 border border-gray-700 focus:border-blue-500 rounded-xl px-4 py-3 text-sm outline-none font-mono transition"
           />
         </div>

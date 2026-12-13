@@ -138,7 +138,7 @@ pub(crate) async fn send_self_tx(state: &State<'_, AppState>, memo: String, fee:
         )));
     }
     let nonce = crate::ledger::next_nonce_for(&from, ledger.nonce);
-    const CHAIN_ID: u8 = 1;
+    const CHAIN_ID: u8 = crate::net::CHAIN_ID;
     let summary = crate::ledger::tx_human_summary(&from, &from, 0, &memo, CHAIN_ID, nonce, fee);
     let mut tx = LedgerTx {
         from: from.clone(),

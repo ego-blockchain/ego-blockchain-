@@ -85,7 +85,7 @@ pub async fn protect_wallet_pq(state: State<'_, AppState>) -> Result<String, Ego
         )));
     }
     let nonce = crate::ledger::next_nonce_for(&from, ledger.nonce);
-    const CHAIN_ID: u8 = 1;
+    const CHAIN_ID: u8 = crate::net::CHAIN_ID;
     let summary = crate::ledger::tx_human_summary(&from, &from, 0, PIN_MEMO, CHAIN_ID, nonce, fee);
     let mut tx = LedgerTx {
         from: from.clone(),

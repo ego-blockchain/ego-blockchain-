@@ -9,6 +9,9 @@ authors.workspace = true
 [lib]
 crate-type = ["rlib", "staticlib"]
 
+[features]
+mainnet = []
+
 # Same versions as ego-desktop, so both derive byte-identical addresses.
 [dependencies]
 aes-gcm = "0.10"

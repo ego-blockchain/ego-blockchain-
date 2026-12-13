@@ -272,7 +272,7 @@ pub fn check_propose(b: &ProposeBody) -> Result<(), String> {
 }
 
 fn arbiter_address_ok(a: &str) -> bool {
-    a.starts_with("egot1") && (20..=80).contains(&a.len()) && a.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    a.starts_with(crate::net::ADDR_PREFIX) && (20..=80).contains(&a.len()) && a.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
 pub fn check_propose_at(b: &ProposeBody, height: u64) -> Result<(), String> {

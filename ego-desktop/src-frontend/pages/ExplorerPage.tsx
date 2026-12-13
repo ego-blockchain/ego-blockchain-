@@ -5,6 +5,7 @@ import Pagination from '../components/Pagination';
 import { txDisplayAmount } from '../constants';
 import { open as openUrl } from '@tauri-apps/api/shell';
 import { txUrl, blockUrl, addressUrl, searchUrl } from '../config';
+import { sysAddr } from '../lib/network';
 
 type DetailRow = { label: string; val: string; mono?: boolean; href?: string };
 
@@ -645,10 +646,10 @@ const ExplorerPage: React.FC = () => {
                                           : tx.tx_type === 'transfer'      ? '↔️ Transfer'
                                           : tx.tx_type === 'faucet'        ? '🚰 Test Coins'
                                           : tx.tx_type                     ? tx.tx_type
-                                          : tx.from.startsWith('egot1faucet') ? '🚰 Test Coins'
+                                          : tx.from.startsWith(sysAddr('faucet')) ? '🚰 Test Coins'
                                           : '↔️ Transfer';
-                        const fromLabel = tx.from.startsWith('egot1rewards') ? 'Rewards Pool'
-                                        : tx.from.startsWith('egot1faucet')  ? 'Test Coins Faucet'
+                        const fromLabel = tx.from.startsWith(sysAddr('rewards')) ? 'Rewards Pool'
+                                        : tx.from.startsWith(sysAddr('faucet'))  ? 'Test Coins Faucet'
                                         : shortAddr(tx.from);
                         const fromFinal = tx.from === 'Shielded' ? <span className="text-yellow-500/70">🛡 Hidden</span> : fromLabel;
                         const toFinal   = tx.to   === 'Shielded' ? <span className="text-yellow-500/70">🛡 Hidden</span> : shortAddr(tx.to);

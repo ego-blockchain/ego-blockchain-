@@ -34,7 +34,7 @@ pub(crate) fn validate_ego_address(addr: &str) -> Result<(), EgoDesktopError> {
         ));
     }
     // Accept egot1… (user EOA) and egot1staking…/egot1rewards…/egot1faucet… (system)
-    if !addr.starts_with("egot1") && !addr.starts_with("ego1") {
+    if !crate::net::accepts_address(addr) {
         return Err(EgoDesktopError::InvalidInput(
             "Invalid address: must start with 'egot1' (testnet) or 'ego1' (mainnet)".into(),
         ));
@@ -194,7 +194,7 @@ pub async fn send_transaction(
     let nonce      = crate::ledger::next_nonce_for(&from, ledger.nonce);
     let ts         = chrono::Utc::now().timestamp();
     let memo_str   = request.memo.as_deref().unwrap_or("");
-    const CHAIN_ID: u8 = 1; // testnet
+    const CHAIN_ID: u8 = crate::net::CHAIN_ID;
     let Some(kp) = state.get_keypair() else {
         return Err(EgoDesktopError::WalletError(
             "Wallet not initialized – call init_wallet first".into(),
@@ -954,7 +954,7 @@ pub async fn request_tx_code(
 
     let (tx_id, masked_email, email_bg, code_bg, amount_bg, recipient_bg) =
         tokio::task::spawn_blocking(move || -> Result<(String, String, String, String, String, String), EgoDesktopError> {
-            const CHAIN_ID_2FA: u8 = 1;
+            const CHAIN_ID_2FA: u8 = crate::net::CHAIN_ID;
 
             let ledger = Ledger::load();
             let from   = ledger.address.clone();
@@ -1604,7 +1604,7 @@ pub async fn terminate_reservation_early(
             nonce:     0,
             tx_type:   "early_termination_penalty".to_string(),
             tx_version: 2,
-            chain_id:   1,
+            chain_id:   crate::net::CHAIN_ID,
             ..crate::ledger::LedgerTx::default()
         });
     }
@@ -1628,7 +1628,7 @@ pub async fn terminate_reservation_early(
             nonce:     0,
             tx_type:   "early_termination_refund".to_string(),
             tx_version: 2,
-            chain_id:   1,
+            chain_id:   crate::net::CHAIN_ID,
             ..crate::ledger::LedgerTx::default()
         });
     }

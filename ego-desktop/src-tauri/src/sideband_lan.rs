@@ -16,7 +16,7 @@ use std::sync::OnceLock;
 ///
 /// This is deliberately not addressed to anyone. There is no peer discovery to fail, no
 /// handshake to time out, and no configuration to get wrong.
-pub const LAN_SIDEBAND_PORT: u16 = 47421;
+pub const LAN_SIDEBAND_PORT: u16 = crate::net::LAN_SIDEBAND_PORT;
 
 /// UDP keeps a datagram whole, so a frame is never split further and never reassembled out
 /// of order within itself. Staying inside the smallest MTU anyone realistically has avoids

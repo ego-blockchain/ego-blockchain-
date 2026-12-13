@@ -189,7 +189,7 @@ fn is_tx_hash(s: &str) -> bool {
 }
 
 fn valid_addr(s: &str) -> bool {
-    (s.starts_with("egot1") || s.starts_with("ego1"))
+    crate::net::accepts_address(s)
         && (20..=100).contains(&s.len())
         && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
@@ -496,7 +496,7 @@ pub fn settle_txs(ov: &Ov, height: u64, now: i64, balance: &dyn Fn(&str) -> u64)
                 tx_type: TX_SETTLE.into(),
                 signature: "hold".into(),
                 tx_version: 3,
-                chain_id: 1,
+                chain_id: crate::net::CHAIN_ID,
                 ..LedgerTx::default()
             });
         }

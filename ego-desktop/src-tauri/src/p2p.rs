@@ -467,16 +467,16 @@ pub fn p2p_port() -> u16 {
     std::env::var("EGO_P2P_PORT")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(47393)
+        .unwrap_or(crate::net::P2P_PORT)
 }
 
 pub fn https_port() -> u16 {
     std::env::var("EGO_HTTPS_PORT")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(47396) // Default to 47396 if not set
+        .unwrap_or(crate::net::HTTPS_PORT)
 }
-pub const P2P_PORT: u16 = 47393;
+pub const P2P_PORT: u16 = crate::net::P2P_PORT;
 
 pub fn offline_mode() -> bool {
     static OFFLINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -496,7 +496,7 @@ pub const RELAY_NODES: &[&str] = &[
     "/dns4/egorelay.egoblockchain.com/tcp/4001/p2p/12D3KooWFFjZdk4nhpsXKxa44eUsggQ9rAzELeVv34Eav8qA5t9y",
 ];
 
-const SEED_PEERS: &str = include_str!("../seed_peers.txt");
+const SEED_PEERS: &str = crate::net::SEED_PEERS;
 const SEED_DIALS_PER_TICK: usize = 12;
 const SEED_WHEN_FEWER_PEERS_THAN: usize = 3;
 
@@ -627,11 +627,7 @@ pub async fn fetch_and_cache_egoc_price() {
     tracing::debug!("[Price] Network median price: ${:.6}", price);
 }
 
-pub const ORACLE_RPCS: &[&str] = &[
-    "https://rpc.egoblockchain.com",
-    "https://rpc2.egoblockchain.com",
-    "https://rpc3.egoblockchain.com",
-];
+pub const ORACLE_RPCS: &[&str] = crate::net::ORACLE_RPCS;
 
 pub const ORACLE_RPC: &str = ORACLE_RPCS[0];
 
@@ -2611,8 +2607,8 @@ fn learn_voter_pubkey(address: &str, pubkey_hex: &str) -> bool {
     if address.is_empty() || pubkey_hex.len() != 64 { return false; }
     let Ok(bytes) = hex::decode(pubkey_hex) else { return false; };
     if bytes.len() != 32 { return false; }
-    let derived = ego_core::EgoAddress::from_public_key_bytes(&bytes, 1, ego_core::AddressType::EOA)
-        .to_bech32("egot").unwrap_or_default();
+    let derived = ego_core::EgoAddress::from_public_key_bytes(&bytes, crate::net::CHAIN_ID as u32, ego_core::AddressType::EOA)
+        .to_bech32(crate::net::HRP).unwrap_or_default();
     if derived != address { return false; }
     record_peer_ed25519(address, pubkey_hex);
     true
@@ -3932,11 +3928,11 @@ fn verify_peer_announce_identity(
     let ed_pk: Option<Vec<u8>>  = hex::decode(vrf_pubkey).ok().filter(|b| b.len() == 32);
 
     let dil_derived = dil_pk.as_ref().map(|b| ego_core::EgoAddress::from_dilithium_pk(
-        b, 1, ego_core::AddressType::EOA,
-    ).to_bech32("egot").unwrap_or_default());
+        b, crate::net::CHAIN_ID as u32, ego_core::AddressType::EOA,
+    ).to_bech32(crate::net::HRP).unwrap_or_default());
     let ed_derived = ed_pk.as_ref().map(|b| ego_core::EgoAddress::from_public_key_bytes(
-        b, 1, ego_core::AddressType::EOA,
-    ).to_bech32("egot").unwrap_or_default());
+        b, crate::net::CHAIN_ID as u32, ego_core::AddressType::EOA,
+    ).to_bech32(crate::net::HRP).unwrap_or_default());
 
     if dil_derived.as_deref() != Some(address) && ed_derived.as_deref() != Some(address) {
         tracing::debug!("[P2P] Rejected peer {} - announced keys do not derive this address", address);
@@ -5188,13 +5184,13 @@ static SWARM_TX: OnceLock<mpsc::Sender<SwarmCmd>> = OnceLock::new();
 // handshake; the provider authenticates it exactly like a compute-exec request
 // before connecting to the container's published host port.
 
-const TUNNEL_PROTOCOL: StreamProtocol = StreamProtocol::new("/ego/tunnel/1");
+const TUNNEL_PROTOCOL: StreamProtocol = StreamProtocol::new(net_proto!("/ego/tunnel/1"));
 
 /// Clonable handle to open outbound `/ego/tunnel/1` streams. Set once the swarm
 /// is built; cloned per connection (cheap) so opens don't serialise.
 static TUNNEL_CONTROL: OnceLock<libp2p_stream::Control> = OnceLock::new();
 
-const DAO_CHAT_PROTOCOL: StreamProtocol = StreamProtocol::new("/ego/dao-chat/1");
+const DAO_CHAT_PROTOCOL: StreamProtocol = StreamProtocol::new(net_proto!("/ego/dao-chat/1"));
 const DAO_CHAT_SYNC_PEERS: usize = 3;
 const DAO_CHAT_SERVE_GAP_SECS: i64 = 10;
 const DAO_CHAT_FIRST_SYNC_DAYS: i64 = 7;
@@ -5245,7 +5241,7 @@ fn is_foreign(peer: &PeerId) -> bool {
 }
 
 fn speaks_ego(protocol_version: &str) -> bool {
-    protocol_version.starts_with("/ego/")
+    crate::net::speaks_ego(protocol_version)
 }
 
 fn direct_peer_changed(peer: PeerId, connected: bool) -> usize {
@@ -7333,8 +7329,8 @@ fn storage_msg_signed(signer: &str, pubkey: &str, sig: &str, bytes: &[u8]) -> bo
     use ed25519_dalek::{Signature, VerifyingKey};
     let Ok(pk) = <[u8; 32]>::try_from(hex::decode(pubkey).unwrap_or_default()) else { return false };
     let Ok(sig) = <[u8; 64]>::try_from(hex::decode(sig).unwrap_or_default()) else { return false };
-    let derived = ego_core::EgoAddress::from_public_key_bytes(&pk, 1, ego_core::AddressType::EOA)
-        .to_bech32("egot")
+    let derived = ego_core::EgoAddress::from_public_key_bytes(&pk, crate::net::CHAIN_ID as u32, ego_core::AddressType::EOA)
+        .to_bech32(crate::net::HRP)
         .unwrap_or_default();
     if signer.is_empty() || derived != signer {
         return false;
@@ -7440,7 +7436,7 @@ pub fn bump_payout_floor() {
 const UNDER_REPLICATED_WARN_SECS:     i64 = 3_600;      // 1 hour  → warning + immediate retry
 const UNDER_REPLICATED_CRITICAL_SECS: i64 = 86_400;     // 24 hours → critical alert
 const STORAGE_PAYOUT_INTERVAL_SECS:   i64 = 3_600;      // stream escrow at most hourly
-const STORAGE_FEES_POOL: &str = "egot1storagefees000000000000000000000000000000";
+const STORAGE_FEES_POOL: &str = sys_addr!("storagefees000000000000000000000000000000");
 
 fn holds_file_data(local_path: &str) -> bool {
     !local_path.is_empty() && !local_path.starts_with("sender:") && std::path::Path::new(local_path).exists()
@@ -8133,12 +8129,12 @@ pub async fn start_p2p_server(app: Option<tauri::AppHandle<tauri::Wry>>) {
     }
 
     // ── Gossipsub subscriptions ───────────────────────────────────────────────
-    let tx_topic       = gossipsub::IdentTopic::new("ego-txs-v1");
-    let block_topic    = gossipsub::IdentTopic::new("ego-blocks-v1");
-    let proposal_topic = gossipsub::IdentTopic::new("ego-proposals-v1");
-    let vote_topic     = gossipsub::IdentTopic::new("ego-votes-v1");
-    let peers_topic    = gossipsub::IdentTopic::new("ego-peers-v1");
-    let vc_topic       = gossipsub::IdentTopic::new("ego-viewchange-v1");
+    let tx_topic       = gossipsub::IdentTopic::new(crate::net::wire_topic("ego-txs-v1"));
+    let block_topic    = gossipsub::IdentTopic::new(crate::net::wire_topic("ego-blocks-v1"));
+    let proposal_topic = gossipsub::IdentTopic::new(crate::net::wire_topic("ego-proposals-v1"));
+    let vote_topic     = gossipsub::IdentTopic::new(crate::net::wire_topic("ego-votes-v1"));
+    let peers_topic    = gossipsub::IdentTopic::new(crate::net::wire_topic("ego-peers-v1"));
+    let vc_topic       = gossipsub::IdentTopic::new(crate::net::wire_topic("ego-viewchange-v1"));
     
     let _ = swarm.behaviour_mut().gossipsub.subscribe(&tx_topic);
     let _ = swarm.behaviour_mut().gossipsub.subscribe(&block_topic);
@@ -8148,49 +8144,49 @@ pub async fn start_p2p_server(app: Option<tauri::AppHandle<tauri::Wry>>) {
     let _ = swarm.behaviour_mut().gossipsub.subscribe(&vc_topic);
     // Consensus-v2 shadow topic (cutover step 2). Subscribed always (cheap); only
     // produces/consumes when EGO_CONSENSUS_V2_SHADOW is set.
-    let bftv2_topic = gossipsub::IdentTopic::new(V2_TOPIC);
+    let bftv2_topic = gossipsub::IdentTopic::new(crate::net::wire_topic(V2_TOPIC));
     let _ = swarm.behaviour_mut().gossipsub.subscribe(&bftv2_topic);
 
-    let shard_topic = gossipsub::IdentTopic::new("ego-shards-v1");
+    let shard_topic = gossipsub::IdentTopic::new(crate::net::wire_topic("ego-shards-v1"));
     swarm.behaviour_mut().gossipsub.subscribe(&shard_topic).ok();
 
-    let price_topic = gossipsub::IdentTopic::new("ego-price-v1");
+    let price_topic = gossipsub::IdentTopic::new(crate::net::wire_topic("ego-price-v1"));
     swarm.behaviour_mut().gossipsub.subscribe(&price_topic).ok();
 
-    let storage_topic = gossipsub::IdentTopic::new("ego-storage-v1");
+    let storage_topic = gossipsub::IdentTopic::new(crate::net::wire_topic("ego-storage-v1"));
     swarm.behaviour_mut().gossipsub.subscribe(&storage_topic).ok();
 
-    let sync_req_topic = gossipsub::IdentTopic::new("ego-sync-v1");
+    let sync_req_topic = gossipsub::IdentTopic::new(crate::net::wire_topic("ego-sync-v1"));
     swarm.behaviour_mut().gossipsub.subscribe(&sync_req_topic).ok();
 
-    let snapshot_topic = gossipsub::IdentTopic::new("ego-snapshot-v1");
+    let snapshot_topic = gossipsub::IdentTopic::new(crate::net::wire_topic("ego-snapshot-v1"));
     swarm.behaviour_mut().gossipsub.subscribe(&snapshot_topic).ok();
 
-    let hosting_topic = gossipsub::IdentTopic::new("ego-hosting-v1");
+    let hosting_topic = gossipsub::IdentTopic::new(crate::net::wire_topic("ego-hosting-v1"));
     swarm.behaviour_mut().gossipsub.subscribe(&hosting_topic).ok();
 
-    let compute_topic = gossipsub::IdentTopic::new("ego-compute-v1");
+    let compute_topic = gossipsub::IdentTopic::new(crate::net::wire_topic("ego-compute-v1"));
     swarm.behaviour_mut().gossipsub.subscribe(&compute_topic).ok();
 
-    let shard_tx_topic = gossipsub::IdentTopic::new("ego-shard-txs-v1");
+    let shard_tx_topic = gossipsub::IdentTopic::new(crate::net::wire_topic("ego-shard-txs-v1"));
     swarm.behaviour_mut().gossipsub.subscribe(&shard_tx_topic).ok();
 
-    let shard_rebalance_topic = gossipsub::IdentTopic::new("ego-shard-rebalance-v1");
+    let shard_rebalance_topic = gossipsub::IdentTopic::new(crate::net::wire_topic("ego-shard-rebalance-v1"));
     swarm.behaviour_mut().gossipsub.subscribe(&shard_rebalance_topic).ok();
 
-    let poc_topic = gossipsub::IdentTopic::new("ego-poc-v1");
+    let poc_topic = gossipsub::IdentTopic::new(crate::net::wire_topic("ego-poc-v1"));
     swarm.behaviour_mut().gossipsub.subscribe(&poc_topic).ok();
 
-    let dm_topic = gossipsub::IdentTopic::new(DM_TOPIC);
+    let dm_topic = gossipsub::IdentTopic::new(crate::net::wire_topic(DM_TOPIC));
     swarm.behaviour_mut().gossipsub.subscribe(&dm_topic).ok();
 
-    let dao_chat_topic = gossipsub::IdentTopic::new(crate::dao_chat::TOPIC);
+    let dao_chat_topic = gossipsub::IdentTopic::new(crate::net::wire_topic(crate::dao_chat::TOPIC));
     swarm.behaviour_mut().gossipsub.subscribe(&dao_chat_topic).ok();
 
-    let gateways_topic = gossipsub::IdentTopic::new(crate::gateway::GOSSIP_TOPIC);
+    let gateways_topic = gossipsub::IdentTopic::new(crate::net::wire_topic(crate::gateway::GOSSIP_TOPIC));
     swarm.behaviour_mut().gossipsub.subscribe(&gateways_topic).ok();
 
-    let drs_topic = gossipsub::IdentTopic::new(DRS_TOPIC);
+    let drs_topic = gossipsub::IdentTopic::new(crate::net::wire_topic(DRS_TOPIC));
     swarm.behaviour_mut().gossipsub.subscribe(&drs_topic).ok();
 
     let _ = swarm.behaviour_mut().kad.bootstrap();
@@ -8266,7 +8262,7 @@ pub async fn start_p2p_server(app: Option<tauri::AppHandle<tauri::Wry>>) {
         rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut seed);
         if let Ok(_) = crate::ledger::save_seed(&seed) {
             if let Ok(kp) = ego_core::KeyPair::from_bytes(&seed) {
-                if let Ok(addr) = kp.derive_bech32_address(1, ego_core::AddressType::EOA, "egot") {
+                if let Ok(addr) = kp.derive_bech32_address(crate::net::CHAIN_ID as u32, ego_core::AddressType::EOA, crate::net::HRP) {
                     let _guard = crate::ledger::TX_MUTEX.lock().await;
                     let mut ledger = crate::ledger::Ledger::load();
                     ledger.address = addr.clone();
@@ -8363,7 +8359,7 @@ pub async fn start_p2p_server(app: Option<tauri::AppHandle<tauri::Wry>>) {
     loop {
         tokio::select! {
             Some((topic_str, data)) = gossip_rx.recv() => {
-                let topic = gossipsub::IdentTopic::new(topic_str.clone());
+                let topic = gossipsub::IdentTopic::new(crate::net::wire_topic(&topic_str));
                 match swarm.behaviour_mut().gossipsub.publish(topic, data) {
                     Ok(_) => {}
                     Err(gossipsub::PublishError::NoPeersSubscribedToTopic) => {}
@@ -8383,7 +8379,7 @@ pub async fn start_p2p_server(app: Option<tauri::AppHandle<tauri::Wry>>) {
                         let _ = reply.send(ep);
                     }
                     SwarmCmd::GossipPublish { topic, data } => {
-                        let t = gossipsub::IdentTopic::new(topic.clone());
+                        let t = gossipsub::IdentTopic::new(crate::net::wire_topic(&topic));
                         match swarm.behaviour_mut().gossipsub.publish(t, data) {
                             Ok(_) => {}
                             Err(gossipsub::PublishError::NoPeersSubscribedToTopic) => {
@@ -8759,7 +8755,11 @@ async fn build_swarm(
             let mut kad_store_cfg = kad::store::MemoryStoreConfig::default();
             kad_store_cfg.max_value_bytes = 4 * 1024 * 1024; // 4 MB
             let store = kad::store::MemoryStore::with_config(peer_id, kad_store_cfg);
-            let mut kad_behaviour = kad::Behaviour::new(peer_id, store);
+            let mut kad_behaviour = if crate::net::is_mainnet() {
+                kad::Behaviour::with_config(peer_id, store, kad::Config::new(StreamProtocol::new(net_proto!("/ego/kad/1.0.0"))))
+            } else {
+                kad::Behaviour::new(peer_id, store)
+            };
 
             if !offline_mode() {
                 for relay_str in RELAY_NODES {
@@ -8816,17 +8816,17 @@ async fn build_swarm(
                 }),
                 dcutr:    dcutr::Behaviour::new(peer_id),
                 identify: identify::Behaviour::new(
-                    identify::Config::new("/ego/identify/1.0.0".to_string(), key.public())
+                    identify::Config::new(net_proto!("/ego/identify/1.0.0").to_string(), key.public())
                         .with_interval(Duration::from_secs(60)),
                 ),
                 request_response: request_response::Behaviour::new(
-                    [(StreamProtocol::new("/ego/msg/1.1.0"), ProtocolSupport::Full)],
+                    [(StreamProtocol::new(net_proto!("/ego/msg/1.1.0")), ProtocolSupport::Full)],
                     request_response::Config::default()
                         .with_request_timeout(Duration::from_secs(120))
                         .with_max_concurrent_streams(MESSAGE_STREAMS_PER_PEER),
                 ),
                 compute_exec: request_response::Behaviour::new(
-                    [(StreamProtocol::new("/ego/compute-exec/1.0.0"), ProtocolSupport::Full)],
+                    [(StreamProtocol::new(net_proto!("/ego/compute-exec/1.0.0")), ProtocolSupport::Full)],
                     request_response::Config::default()
                         .with_request_timeout(Duration::from_secs(180)),
                 ),
@@ -9558,7 +9558,7 @@ async fn handle_event(
             if !check_peer_rate(&peer_id_str) {
                 return;
             }
-            let topic = message.topic.to_string();
+            let topic = crate::net::logical_topic(message.topic.as_str()).to_string();
             if topic == crate::dao_chat::TOPIC {
                 let data = message.data.clone();
                 let app2 = app.cloned();
@@ -10655,7 +10655,7 @@ pub async fn handle_incoming(msg: P2PMessage, app: Option<&tauri::AppHandle<taur
                     chain2.transactions.push(crate::ledger::LedgerTx {
                         hash:        tx_hash.clone(),
                         from:        my_addr.clone(),
-                        to:          "egot1collateral000000000000000000000000000000".into(),
+                        to:          sys_addr!("collateral000000000000000000000000000000").into(),
                         amount:      collateral,
                         memo:        Some(format!("lock_collateral: {}", &cid[..16.min(cid.len())])),
                         timestamp:   now2, signature: sig_hex, status: "Confirmed".into(),
@@ -12125,7 +12125,7 @@ P2PMessage::FileData { cid, enc_data_b64, file_name, key_nonce_hex } => {
                 let tx = LedgerTx {
                     hash:            tx_hash.clone(),
                     from:            accused_addr.clone(),
-                    to:              "egot1slashpool0000000000000000000000000000000".into(),
+                    to:              sys_addr!("slashpool0000000000000000000000000000000").into(),
                     amount:          0,
                     memo:            Some(format!("external_slash by {} | cid {}", &reporter_addr[..16.min(reporter_addr.len())], &cid[..16.min(cid.len())])),
                     timestamp:       now,
@@ -13742,7 +13742,7 @@ pub fn maybe_emit_validator_registration() {
         public_key_ed25519: ed_pk_hex,
         tx_type: "validator_register".into(),
         tx_version: crate::ledger::signing_tx_version(),
-        chain_id: 1,
+        chain_id: crate::net::CHAIN_ID,
         call_args: pop_args,
         ..crate::ledger::LedgerTx::default()
     };
@@ -13802,7 +13802,7 @@ pub fn maybe_send_machine_bind() {
         public_key_ed25519: hex::encode(sk.verifying_key().as_bytes()),
         tx_type: crate::drs::TX_MACHINE_BIND.into(),
         tx_version: crate::ledger::signing_tx_version(),
-        chain_id: 1,
+        chain_id: crate::net::CHAIN_ID,
         call_args: machine,
         ..crate::ledger::LedgerTx::default()
     };

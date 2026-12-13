@@ -9,7 +9,9 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "tauri-dev": "tauri dev",
-    "tauri-build": "tauri build"
+    "tauri-build": "tauri build",
+    "tauri-dev-mainnet": "tauri dev --features mainnet --config src-tauri/tauri.mainnet.conf.json",
+    "tauri-build-mainnet": "tauri build --features mainnet --config src-tauri/tauri.mainnet.conf.json"
   },
   "dependencies": {
     "@heroicons/react": "^2.0.16",

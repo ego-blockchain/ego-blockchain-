@@ -16,7 +16,7 @@ pub const ECOSYSTEM_EGOC: u64 = 200_000_000;
 
 pub const FOUNDATION_EGOC: u64 = 150_000_000;
 
-pub const CHAIN_ID: u8 = 1;
+pub const CHAIN_ID: u8 = crate::net::CHAIN_ID;
 
 pub const FAUCET_EGOC: u64 = 10_000_000;
 

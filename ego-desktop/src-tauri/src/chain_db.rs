@@ -362,7 +362,7 @@ pub fn get_faucet_keypair() -> &'static ego_core::KeyPair {
 
 pub fn get_faucet_address() -> String {
     FAUCET_ADDRESS.get_or_init(|| {
-        get_faucet_keypair().derive_bech32_address(1, ego_core::AddressType::EOA, "egot").unwrap_or_default()
+        get_faucet_keypair().derive_bech32_address(crate::net::CHAIN_ID as u32, ego_core::AddressType::EOA, crate::net::HRP).unwrap_or_default()
     }).clone()
 }
 
@@ -410,14 +410,14 @@ fn init_db(db: &DB) {
 
 /// Genesis addresses for pre-minted supply pools.
 /// These hold the non-circulating allocations defined in tokenomics.rs.
-pub const ECOSYSTEM_ADDR:   &str = "egot1ecosystem00000000000000000000000000000000";
-pub const FOUNDATION_ADDR:  &str = "egot1foundation00000000000000000000000000000000";
-pub const NODE_POOL_ADDR:   &str = "egot1nodepool000000000000000000000000000000000";
-pub const STAKING_ADDR:     &str = "egot1staking000000000000000000000000000000000";
-pub const STAKING_POOL_ADDR:&str = "egot1stakingpool0000000000000000000000000000000";
-pub const SLASH_POOL_ADDR:  &str = "egot1slashpool0000000000000000000000000000000";
-pub const FAUCET_ADDR_FULL: &str = "egot1faucet000000000000000000000000000000000000";
-pub const SAFU_ADDR:        &str = "egot1safupool00000000000000000000000000000000";
+pub const ECOSYSTEM_ADDR:   &str = sys_addr!("ecosystem00000000000000000000000000000000");
+pub const FOUNDATION_ADDR:  &str = sys_addr!("foundation00000000000000000000000000000000");
+pub const NODE_POOL_ADDR:   &str = sys_addr!("nodepool000000000000000000000000000000000");
+pub const STAKING_ADDR:     &str = sys_addr!("staking000000000000000000000000000000000");
+pub const STAKING_POOL_ADDR:&str = sys_addr!("stakingpool0000000000000000000000000000000");
+pub const SLASH_POOL_ADDR:  &str = sys_addr!("slashpool0000000000000000000000000000000");
+pub const FAUCET_ADDR_FULL: &str = sys_addr!("faucet000000000000000000000000000000000000");
+pub const SAFU_ADDR:        &str = sys_addr!("safupool00000000000000000000000000000000");
 pub const SAFU_FEE_TX: &str = "safu_fee";
 
 pub fn is_safu_fee_tx(tx: &LedgerTx) -> bool {
@@ -2293,7 +2293,7 @@ pub fn check_checkpoint(block: &LedgerBlock) -> Result<(), String> {
 
 // ── Core write primitive ──────────────────────────────────────────────────────
 
-const FAUCET_ADDR: &str = "egot1faucet000000000000000000000000000000000";
+const FAUCET_ADDR: &str = sys_addr!("faucet000000000000000000000000000000000");
 
 static BLOCK_COMMIT_MUTEX: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
 fn block_commit_mutex() -> &'static std::sync::Mutex<()> {
@@ -3315,7 +3315,7 @@ const MIN_POOL_RESERVE: u64 = 1_000_000_000_000;
 
 /// Burn tokens from the staking pool (slash penalty — tokens are permanently destroyed).
 pub fn burn_from_staking_pool(amount_uegoc: u64) {
-    const STAKING_ADDR_STR: &str = "egot1staking000000000000000000000000000000000";
+    const STAKING_ADDR_STR: &str = sys_addr!("staking000000000000000000000000000000000");
     let db = get_db().lock().unwrap_or_else(|e| e.into_inner());
     let cf = db.cf_handle(CF_BALANCES).unwrap();
     let cur = db.get_cf(cf, STAKING_ADDR_STR.as_bytes())
@@ -6705,7 +6705,7 @@ pub fn holders_summary() -> HoldersSummary {
     let rows = db.iterator_cf(cf, rocksdb::IteratorMode::Start).filter_map(|item| {
         let (k, v) = item.ok()?;
         let addr = std::str::from_utf8(&k).ok()?;
-        (addr.starts_with("egot1") || addr.starts_with("ego1")).then(|| (addr.to_string(), read_u64_le(&v)))
+        crate::net::accepts_address(addr).then(|| (addr.to_string(), read_u64_le(&v)))
     });
     let mut summary = summarize_holders(height, rows);
     summary.safu_credits = safu_fund_in(&db).1;
@@ -7806,7 +7806,7 @@ pub fn get_hosting_plan(owner: &str) -> Option<ActiveHostingPlan> {
 
 // ── Decentralized Compute (DePIN / DAI) ──────────────────────────────────────
 
-pub const COMPUTE_ESCROW_ADDR: &str = "egot1computeescrow000000000000000000000000000";
+pub const COMPUTE_ESCROW_ADDR: &str = sys_addr!("computeescrow000000000000000000000000000");
 pub const COMPUTE_COLLATERAL_BPS: u64 = 2_000; // 20% of bid
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -7867,7 +7867,7 @@ pub struct ComputeJob {
 /// Move EGOC between two addresses directly in the balance CF.
 /// Used for protocol-level escrow operations (compute, future contracts).
 /// Does NOT create a mempool TX — call before creating the audit TX.
-pub const CREDITS_BURN_ADDR: &str = "egot1burncredits00000000000000000000000000000";
+pub const CREDITS_BURN_ADDR: &str = sys_addr!("burncredits00000000000000000000000000000");
 pub const MICRO_USD_PER_CREDIT: u64 = 10_000;
 pub const CREDITS_PRICE_TOLERANCE_PCT: u64 = 25;
 
@@ -8251,7 +8251,7 @@ pub fn is_escrow_source(addr: &str) -> bool {
         || addr == COMPUTE_ESCROW_ADDR
         || addr == CLUSTER_ESCROW_ADDR
         || addr == STORAGE_ESCROW_ADDR
-        || addr.starts_with("egot1storagefees")
+        || addr.starts_with(sys_addr!("storagefees"))
 }
 
 fn escrow_released_key(deal_id: &str, recipient: &str) -> Vec<u8> {
@@ -8437,7 +8437,7 @@ pub fn prune_stale_compute_nodes() {
 // ── Compute Capacity Reservations ────────────────────────────────────────────
 
 pub const RESERVATION_SLA_BPS: u64 = 3_000;
-pub const RESERVATION_ESCROW_ADDR: &str = "egot1reserveescrow00000000000000000000000000";
+pub const RESERVATION_ESCROW_ADDR: &str = sys_addr!("reserveescrow00000000000000000000000000");
 pub const MAX_BREACH_BEFORE_TERMINATE: u32 = 3;
 pub const HEARTBEAT_INTERVAL_SECS: i64 = 86_400;
 
@@ -8722,7 +8722,7 @@ pub fn list_compute_reservations() -> Vec<ComputeReservation> {
 
 // ── Storage Deals (escrow-based) ─────────────────────────────────────────────
 
-pub const STORAGE_ESCROW_ADDR:       &str = "egot1storageescrow000000000000000000000000";
+pub const STORAGE_ESCROW_ADDR:       &str = sys_addr!("storageescrow000000000000000000000000");
 pub const STORAGE_DEAL_HEARTBEAT_SECS: i64 = 86_400;
 pub const STORAGE_DEAL_GRACE_SECS:    i64 = 7_200;
 
@@ -8778,7 +8778,7 @@ pub fn list_storage_deals() -> Vec<StorageDeal> {
 
 // ── Cluster Bookings (distributed multi-node compute) ────────────────────────
 
-pub const CLUSTER_ESCROW_ADDR: &str = "egot1clusterescrow00000000000000000000000";
+pub const CLUSTER_ESCROW_ADDR: &str = sys_addr!("clusterescrow00000000000000000000000");
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ClusterNode {

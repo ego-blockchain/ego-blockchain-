@@ -153,7 +153,7 @@ pub async fn prove_stored_files() -> Result<PostChallengeResult, EgoDesktopError
             call_args: serde_json::to_string(&body).map_err(|e| EgoDesktopError::SerializationError(e.to_string()))?,
             timestamp: chrono::Utc::now().timestamp(),
             nonce,
-            chain_id: 1,
+            chain_id: crate::net::CHAIN_ID,
             status: "Pending".to_string(),
             ..Default::default()
         };
@@ -222,7 +222,7 @@ pub async fn claim_storage_if_due() -> bool {
         memo: Some(crate::storage_pay::claim_memo(offer)),
         timestamp: now,
         nonce,
-        chain_id: 1,
+        chain_id: crate::net::CHAIN_ID,
         status: "Pending".to_string(),
         ..Default::default()
     };
@@ -300,7 +300,7 @@ pub async fn record_my_stored_files() -> usize {
             call_args,
             timestamp: chrono::Utc::now().timestamp(),
             nonce,
-            chain_id: 1,
+            chain_id: crate::net::CHAIN_ID,
             status: "Pending".to_string(),
             ..Default::default()
         };
@@ -339,7 +339,7 @@ pub async fn unrecord_stored_file(cid: &str) {
         call_args: serde_json::to_string(&rec.record).unwrap_or_default(),
         timestamp: chrono::Utc::now().timestamp(),
         nonce,
-        chain_id: 1,
+        chain_id: crate::net::CHAIN_ID,
         status: "Pending".to_string(),
         ..Default::default()
     };
@@ -375,7 +375,7 @@ pub async fn report_price_if_due() {
         memo: Some(format!("price:{micro}")),
         timestamp: chrono::Utc::now().timestamp(),
         nonce,
-        chain_id: 1,
+        chain_id: crate::net::CHAIN_ID,
         status: "Pending".to_string(),
         ..Default::default()
     };

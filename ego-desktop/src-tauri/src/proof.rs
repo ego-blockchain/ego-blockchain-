@@ -571,8 +571,8 @@ pub async fn burn_collateral(addr: &str, cid: &str, collateral: u64) {
     let return_hash = format!("0x{}", ego_core::hash_data(format!("return_collateral:{}:{}:{}", addr, cid, return_nonce).as_bytes()).to_hex());
 
     crate::p2p::push_protocol_tx(LedgerTx {
-        hash: burn_hash.clone(), from: "egot1collateral000000000000000000000000000000".into(),
-        to:   "egot1burn0000000000000000000000000000000000000".into(),
+        hash: burn_hash.clone(), from: sys_addr!("collateral000000000000000000000000000000").into(),
+        to:   sys_addr!("burn0000000000000000000000000000000000000").into(),
         amount: burn_amount,
         memo:   Some(format!("slash_burn 10%: cid {}", &cid[..16.min(cid.len())])),
         timestamp: now, signature: sig_hex.clone(), status: "Confirmed".into(),
@@ -581,7 +581,7 @@ pub async fn burn_collateral(addr: &str, cid: &str, collateral: u64) {
     });
     if return_amount > 0 {
         crate::p2p::push_protocol_tx(LedgerTx {
-            hash: return_hash, from: "egot1collateral000000000000000000000000000000".into(),
+            hash: return_hash, from: sys_addr!("collateral000000000000000000000000000000").into(),
             to:   addr.to_string(), amount: return_amount,
             memo: Some(format!("collateral_return 90%: cid {}", &cid[..16.min(cid.len())])),
             timestamp: now, signature: sig_hex, status: "Confirmed".into(),
@@ -610,7 +610,7 @@ pub async fn return_collateral(addr: &str, cid: &str, collateral: u64) {
         .unwrap_or_default();
     let tx_hash = format!("0x{}", ego_core::hash_data(sign_input.as_bytes()).to_hex());
     let _ = crate::mempool::get_mempool().push(LedgerTx {
-        hash: tx_hash.clone(), from: "egot1collateral000000000000000000000000000000".into(),
+        hash: tx_hash.clone(), from: sys_addr!("collateral000000000000000000000000000000").into(),
         to: addr.to_string(), amount: collateral,
         memo: Some(format!("collateral_return full: cid {}", &cid[..16.min(cid.len())])),
         timestamp: now, signature: sig_hex, status: "Pending".into(),
@@ -644,7 +644,7 @@ async fn record_slash_tx(addr: &str, cid: &str, strikes: u32) {
     crate::p2p::push_protocol_tx(LedgerTx {
         hash:            tx_hash.clone(),
         from:            addr.to_string(),
-        to:              "egot1slashpool0000000000000000000000000000000".into(),
+        to:              sys_addr!("slashpool0000000000000000000000000000000").into(),
         amount:          0,  // no token burn yet — rewards just withheld
         memo:            Some(format!("slash_storage: strike {} | cid {}", strikes, &cid[..16.min(cid.len())])),
         timestamp:       now,

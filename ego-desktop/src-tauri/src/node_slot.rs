@@ -20,16 +20,16 @@ fn slots_dir() -> PathBuf {
         std::env::var_os("ProgramData")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
-            .join("EgoDesktop")
+            .join(crate::net::DATA_DIR)
             .join("node-slots")
     }
     #[cfg(target_os = "macos")]
     {
-        PathBuf::from("/Users/Shared/EgoDesktop/node-slots")
+        PathBuf::from("/Users/Shared").join(crate::net::DATA_DIR).join("node-slots")
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        PathBuf::from("/var/tmp/ego-node-slots")
+        PathBuf::from(if crate::net::is_mainnet() { "/var/tmp/ego-mainnet-node-slots" } else { "/var/tmp/ego-node-slots" })
     }
 }
 

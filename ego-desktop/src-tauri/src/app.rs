@@ -213,7 +213,7 @@ impl Default for AppSettings {
             language: "en".to_string(),
             storage_path: dirs::data_local_dir()
                 .unwrap_or_else(|| std::path::PathBuf::from("."))
-                .join("EgoDesktop")
+                .join(crate::net::DATA_DIR)
                 .to_string_lossy()
                 .to_string(),
             testnet_mode: true,

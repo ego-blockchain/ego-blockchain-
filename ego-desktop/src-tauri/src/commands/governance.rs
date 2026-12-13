@@ -38,7 +38,7 @@ pub async fn submit_governance_vote(
     let nonce      = crate::ledger::next_nonce_for(&ledger.address, ledger.nonce);
     let ts         = chrono::Utc::now().timestamp();
     let sign_bytes = tx_signing_bytes(
-        &from, "egot1governance000000000000000000000000000000", activate_at, nonce, ts,
+        &from, sys_addr!("governance000000000000000000000000000000"), activate_at, nonce, ts,
     );
     let (ed_sig, dil_pk, dil_sig) = match state.get_keypair() {
         Some(kp) => (
@@ -51,7 +51,7 @@ pub async fn submit_governance_vote(
     let tx_hash = format!("0x{}", ego_core::hash_data(&sign_bytes).to_hex());
     let tx = LedgerTx {
         hash: tx_hash.clone(), from: from.clone(),
-        to:   "egot1governance000000000000000000000000000000".into(),
+        to:   sys_addr!("governance000000000000000000000000000000").into(),
         amount: activate_at, timestamp: ts, signature: ed_sig,
         dilithium_pubkey: dil_pk, dilithium_signature: dil_sig,
         status: "Pending".into(), nonce, tx_type: "governance".into(),
@@ -518,7 +518,7 @@ fn build_dao_tx(
         status:    "Pending".into(),
         nonce:     crate::ledger::next_nonce_for(&ledger.address, ledger.nonce),
         fee_uegoc: fee,
-        chain_id:  1,
+        chain_id:  crate::net::CHAIN_ID,
         tx_type:   tx_type.to_string(),
         call_args,
         ..LedgerTx::default()

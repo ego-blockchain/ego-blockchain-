@@ -5,7 +5,7 @@ use ego_vm::{CallResult, VmError};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
-const CHAIN_ID: u8 = 1;
+const CHAIN_ID: u8 = crate::net::CHAIN_ID;
 
 /// Sign a contract transaction and hand it to the network.
 ///
@@ -93,7 +93,7 @@ fn err(msg: impl Into<String>) -> EgoDesktopError {
 
 pub(crate) fn is_contract_address(addr: &str) -> bool {
     (addr.len() == 40 && addr.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-        || (addr.starts_with("egot1") && addr.len() <= 100)
+        || (addr.starts_with(crate::net::ADDR_PREFIX) && addr.len() <= 100)
 }
 
 fn check_address(addr: &str) -> Result<(), EgoDesktopError> {

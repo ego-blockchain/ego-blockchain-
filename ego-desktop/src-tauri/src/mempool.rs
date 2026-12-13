@@ -168,7 +168,7 @@ impl ShardedMempool {
             || tx.tx_type == "reward"
             || tx.tx_type == "coinbase"
             || tx.tx_type == "faucet"
-            || tx.from.starts_with("egot1faucet");
+            || tx.from.starts_with(sys_addr!("faucet"));
 
         let is_validator_reg = crate::ledger::fee_exempt(&tx);
 

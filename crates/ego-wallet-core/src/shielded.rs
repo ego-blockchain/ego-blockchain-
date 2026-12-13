@@ -15,7 +15,10 @@ use serde::{Deserialize, Serialize};
 
 pub use ego_stark::air::POOL_TREE_DEPTH;
 
+#[cfg(not(feature = "mainnet"))]
 pub const POOL_ADDRESS: &str = "egot1shieldedpool000000000000000000000000000";
+#[cfg(feature = "mainnet")]
+pub const POOL_ADDRESS: &str = "ego1shieldedpool000000000000000000000000000";
 pub const TX_SHIELD: &str = "shield";
 pub const TX_UNSHIELD: &str = "unshield";
 pub const MAX_UNSHIELD_SPENDS: usize = 16;

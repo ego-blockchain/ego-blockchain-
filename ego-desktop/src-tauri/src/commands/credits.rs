@@ -4,7 +4,7 @@ use crate::ledger::{Ledger, LedgerTx};
 use serde::Serialize;
 use tauri::State;
 
-const CHAIN_ID: u8 = 1;
+const CHAIN_ID: u8 = crate::net::CHAIN_ID;
 
 #[derive(Serialize)]
 pub struct CreditsBalance {
@@ -164,7 +164,7 @@ pub async fn pay_credits(
     }
     crate::commands::totp::consume("send")?;
     let to = to_address.trim().to_string();
-    if !to.starts_with("egot1") || to.len() < 20 {
+    if !to.starts_with(crate::net::ADDR_PREFIX) || to.len() < 20 {
         return Err(EgoDesktopError::InvalidInput("Invalid recipient address".into()));
     }
     let _guard = crate::ledger::TX_MUTEX.lock().await;

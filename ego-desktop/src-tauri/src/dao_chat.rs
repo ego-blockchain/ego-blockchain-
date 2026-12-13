@@ -250,7 +250,7 @@ pub fn clean_body(raw: &str) -> Result<String, String> {
 }
 
 pub fn is_address(s: &str) -> bool {
-    let rest = s.strip_prefix("egot1").or_else(|| s.strip_prefix("ego1"));
+    let rest = s.strip_prefix(crate::net::ADDR_PREFIX).or_else(|| s.strip_prefix("ego1"));
     match rest {
         Some(r) => (20..=90).contains(&r.len()) && r.chars().all(|c| "qpzry9x8gf2tvdw0s3jn54khce6mua7l".contains(c)),
         None => false,

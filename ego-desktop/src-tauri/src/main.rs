@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[macro_use]
+mod net;
 mod app;
 mod clock;
 mod node_slot;
@@ -635,7 +637,7 @@ fn server_main() {
     crate::chain_db::repair_finality_marker();
     start_node_services();
 
-    let rpc_port: u16 = std::env::var("EGO_RPC_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(47395);
+    let rpc_port: u16 = std::env::var("EGO_RPC_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(crate::net::RPC_PORT);
     eprintln!("Node running. RPC on port {rpc_port}. Press Ctrl+C to stop.");
     tauri::async_runtime::block_on(async {
         tokio::signal::ctrl_c().await.ok();
@@ -1453,6 +1455,7 @@ fn main() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            net::network_info,
             commands::auth::init_wallet,
             commands::auth::generate_keypair,
             commands::auth::import_keypair,

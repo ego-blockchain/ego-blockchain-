@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-const APP_KEY: &str = "EgoDesktop";
+const APP_KEY: &str = crate::net::DATA_DIR;
 const HIDDEN_FLAG: &str = "--hidden";
 
 pub fn launched_hidden() -> bool {

@@ -16,7 +16,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         let data_dir = dirs::data_local_dir()
             .unwrap_or_else(|| std::path::PathBuf::from("."))
-            .join("EgoDesktop");
+            .join(crate::net::DATA_DIR);
 
         Self {
             database_path: data_dir.join("app.db"),
@@ -33,7 +33,7 @@ impl AppConfig {
     pub fn load() -> EgoResult<Self> {
         let config_path = dirs::config_dir()
             .unwrap_or_else(|| std::path::PathBuf::from("."))
-            .join("EgoDesktop")
+            .join(crate::net::DATA_DIR)
             .join("config.json");
 
         if config_path.exists() {
@@ -50,7 +50,7 @@ impl AppConfig {
     pub fn save(&self) -> EgoResult<()> {
         let config_dir = dirs::config_dir()
             .unwrap_or_else(|| std::path::PathBuf::from("."))
-            .join("EgoDesktop");
+            .join(crate::net::DATA_DIR);
 
         std::fs::create_dir_all(&config_dir)
             .map_err(|e| EgoDesktopError::FileSystemError(format!("Failed to create config dir: {}", e)))?;

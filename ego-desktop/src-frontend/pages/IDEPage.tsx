@@ -13,6 +13,7 @@ import { invoke } from '@tauri-apps/api/tauri';
 loader.config({ monaco });
 import { open as dialogOpen } from '@tauri-apps/api/dialog';
 import { readDir, readTextFile, writeTextFile, createDir, type FileEntry } from '@tauri-apps/api/fs';
+import { addrPrefix } from '../lib/network';
 
 interface ProjectFile {
   name: string;
@@ -1116,7 +1117,7 @@ function PublishEoCard({ files, projectName, contract }: { files: Record<string,
 
   const pages = siteFilesFrom(files);
   const addr = contract.trim().toLowerCase();
-  const contractOk = /^[0-9a-f]{40}$/.test(addr) || (/^egot1[0-9a-z]+$/.test(addr) && addr.length <= 100);
+  const contractOk = /^[0-9a-f]{40}$/.test(addr) || (new RegExp(`^${addrPrefix()}[0-9a-z]+$`).test(addr) && addr.length <= 100);
   const clean = name.trim().toLowerCase().replace(/\.eo$/, '');
   const nameOk = /^[a-z0-9](?:[a-z0-9-]{1,61})[a-z0-9]$/.test(clean);
   const owned = names.includes(clean);

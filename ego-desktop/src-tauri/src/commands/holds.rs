@@ -139,7 +139,7 @@ async fn submit(state: &AppState, tx_type: &str, body: &impl Serialize, fee_floo
         status: "Pending".into(),
         nonce: crate::ledger::next_nonce_for(&ledger.address, ledger.nonce),
         fee_uegoc: fee,
-        chain_id: 1,
+        chain_id: crate::net::CHAIN_ID,
         tx_type: tx_type.to_string(),
         call_args,
         ..LedgerTx::default()

@@ -92,7 +92,7 @@ pub async fn compute_earnings(state: &AppState) -> Result<EarningsData, EgoDeskt
                 .into_iter()
                 .filter(|tx| {
                     (tx.from == crate::chain_db::NODE_POOL_ADDR
-                        || tx.from.starts_with("egot1rewards"))
+                        || tx.from.starts_with(sys_addr!("rewards")))
                         && tx.status == "Confirmed"
                         && (tx.tx_type == "reward" || tx.tx_type == "coinbase")
                 })
@@ -115,7 +115,7 @@ pub async fn compute_earnings(state: &AppState) -> Result<EarningsData, EgoDeskt
             if h > watermark
                 && tx.status == "Confirmed"
                 && (tx.tx_type == "reward" || tx.tx_type == "coinbase")
-                && (tx.from == crate::chain_db::NODE_POOL_ADDR || tx.from.starts_with("egot1rewards"))
+                && (tx.from == crate::chain_db::NODE_POOL_ADDR || tx.from.starts_with(sys_addr!("rewards")))
             {
                 sum = sum.saturating_add(tx.amount);
                 if h > maxh { maxh = h; }

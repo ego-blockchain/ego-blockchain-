@@ -206,7 +206,7 @@ pub fn password_key(owner: &str, password: &str) -> Result<ed25519_dalek::Signin
 }
 
 fn valid_addr(s: &str) -> bool {
-    (s.starts_with("egot1") || s.starts_with("ego1"))
+    crate::net::accepts_address(s)
         && (20..=100).contains(&s.len())
         && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
