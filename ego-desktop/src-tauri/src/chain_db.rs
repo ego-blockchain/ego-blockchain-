@@ -315,6 +315,16 @@ fn open_chain_db(db_path: &std::path::Path) -> DB {
         };
         eprintln!("[ChainDB] RocksDB opened successfully");
 
+        if crate::pool_chain::active() && !cfg!(test) {
+            let problems = crate::pool_chain::genesis_problems(crate::pool_chain::setup());
+            if !problems.is_empty() {
+                for p in &problems {
+                    eprintln!("[Genesis] {p}");
+                }
+                eprintln!("[Genesis] this mainnet build has no finished genesis, so it will not start");
+                std::process::exit(1);
+            }
+        }
         init_db(&db);
         eprintln!("[ChainDB] RocksDB init_db done");
 
@@ -324,18 +334,7 @@ fn open_chain_db(db_path: &std::path::Path) -> DB {
             let already_seeded = db.get_cf(cf_meta, META_POOLS_SEEDED).ok().flatten().is_some();
             if !already_seeded {
                 if let Some(cf_balances) = db.cf_handle(CF_BALANCES) {
-                    let faucet_addr = get_faucet_address();
-                    use crate::tokenomics::*;
-                    let mut allocs = vec![
-                        (ECOSYSTEM_ADDR.to_string(),    ECOSYSTEM_EGOC  * UEGOC_PER_EGOC),
-                        (FOUNDATION_ADDR.to_string(),   FOUNDATION_EGOC * UEGOC_PER_EGOC),
-                        (NODE_POOL_ADDR.to_string(),    NODE_POOL_UEGOC),
-                        (STAKING_POOL_ADDR.to_string(), STAKING_POOL_UEGOC),
-                    ];
-                    if is_testnet() {
-                        allocs.push((faucet_addr, FAUCET_EGOC * UEGOC_PER_EGOC));
-                    }
-                    for (addr, amount) in allocs {
+                    for (addr, amount) in genesis_pools() {
                         let cur = db.get_cf(cf_balances, addr.as_bytes())
                             .ok().flatten().map(|v| read_u64_le(&v)).unwrap_or(0);
                         if cur == 0 {
@@ -1994,6 +1993,23 @@ fn slash_from_equivocation_tx(
     Ok((payload.accused, slash_amount))
 }
 
+fn genesis_pools() -> Vec<(String, u64)> {
+    use crate::tokenomics::*;
+    let mut allocs = Vec::new();
+    if crate::pool_chain::active() {
+        allocs.extend(crate::pool_chain::genesis_balances());
+    } else {
+        allocs.push((ECOSYSTEM_ADDR.to_string(), ECOSYSTEM_EGOC * UEGOC_PER_EGOC));
+        allocs.push((FOUNDATION_ADDR.to_string(), FOUNDATION_EGOC * UEGOC_PER_EGOC));
+    }
+    allocs.push((NODE_POOL_ADDR.to_string(), NODE_POOL_UEGOC));
+    allocs.push((STAKING_POOL_ADDR.to_string(), STAKING_POOL_UEGOC));
+    if is_testnet() {
+        allocs.push((get_faucet_address(), FAUCET_EGOC * UEGOC_PER_EGOC));
+    }
+    allocs
+}
+
 fn seed_genesis(db: &DB) {
     use crate::tokenomics::*;
 
@@ -2003,17 +2019,7 @@ fn seed_genesis(db: &DB) {
     let cf_balances = db.cf_handle(CF_BALANCES).unwrap();
     let mut batch = WriteBatch::default();
 
-    let faucet_addr = get_faucet_address();
-    let mut allocs = vec![
-        (ECOSYSTEM_ADDR.to_string(),    ECOSYSTEM_EGOC  * UEGOC_PER_EGOC),
-        (FOUNDATION_ADDR.to_string(),   FOUNDATION_EGOC * UEGOC_PER_EGOC),
-        (NODE_POOL_ADDR.to_string(),    NODE_POOL_UEGOC),
-        (STAKING_POOL_ADDR.to_string(), STAKING_POOL_UEGOC),
-    ];
-    if is_testnet() {
-        allocs.push((faucet_addr, FAUCET_EGOC * UEGOC_PER_EGOC));
-    }
-    for (addr, amount) in allocs {
+    for (addr, amount) in genesis_pools() {
         batch.put_cf(cf_balances, addr.as_bytes(), u64_le(amount));
     }
     db.write(batch).expect("genesis balance batch");
@@ -2181,14 +2187,14 @@ fn migrate_from_json(db: &DB, path: &std::path::Path) -> bool {
 //
 // Add new checkpoints after each major milestone (mainnet launch, hard forks).
 // A checkpoint can never be rolled back — that is the guarantee.
+#[cfg(not(feature = "mainnet"))]
 pub const CHECKPOINTS: &[(u64, &str)] = &[
-    // (height, expected_block_hash)
-    // Genesis is always checkpoint 0 — immovable anchor.
-    (0, "ego00000000000000000000000000000000000000000000000000000000genesis2"),
+    (0, GENESIS_HASH),
     (29_000, "1d05b4bbeab6179e6ae7de51303377385fc76141a17a4e58e4ba0b0f80fd9cd1"),
-    // Production checkpoints added here after each major milestone.
-    // Dynamic checkpoints are also stored in RocksDB (see below).
 ];
+
+#[cfg(feature = "mainnet")]
+pub const CHECKPOINTS: &[(u64, &str)] = &[(0, GENESIS_HASH)];
 
 /// How often (in blocks) a dynamic checkpoint is automatically written.
 /// Every 10,000 blocks (~8.3 hours at 3s/block) the block hash is stored in
@@ -2579,6 +2585,23 @@ fn write_block_batch(db: &DB, block: &LedgerBlock, txs: &[LedgerTx]) -> bool {
         }
     }
 
+    if crate::pool_chain::active() {
+        let paid = {
+            let held = |a: &str| -> u64 {
+                let cur = db.get_cf(cf_balances, a.as_bytes()).ok().flatten().map(|v| read_u64_le(&v)).unwrap_or(0) as i128;
+                (cur + balance_delta.get(a).copied().unwrap_or(0)).max(0) as u64
+            };
+            crate::pool_chain::settle(&mut drs_ov, crate::pool_chain::setup(), block, &held)
+        };
+        for p in paid {
+            *balance_delta.entry(p.from.clone()).or_insert(0) -= p.amount as i128;
+            *balance_delta.entry(p.to.clone()).or_insert(0) += p.amount as i128;
+            if mine.contains(&p.to) {
+                reward_events.push((p.to.clone(), REWARD_GRANT, p.amount, p.grant.clone()));
+            }
+        }
+    }
+
     // Read current balances for affected addresses.
     let mut new_balances: std::collections::HashMap<String, u64> = Default::default();
     for addr in balance_delta.keys() {
@@ -2914,6 +2937,14 @@ fn write_block_batch(db: &DB, block: &LedgerBlock, txs: &[LedgerTx]) -> bool {
     crate::dao_chain::apply_block(&mut drs_ov, block, &confirmed_txs, staked_total);
     crate::vault_chain::apply_block(&mut drs_ov, block, &confirmed_txs);
     crate::hold_chain::apply_block(&mut drs_ov, block, &confirmed_txs, staked_total);
+    if crate::pool_chain::active() {
+        let bal = |a: &str| {
+            new_balances.get(a).copied().unwrap_or_else(|| {
+                db.get_cf(cf_balances, a.as_bytes()).ok().flatten().map(|v| read_u64_le(&v)).unwrap_or(0)
+            })
+        };
+        crate::pool_chain::apply_block(&mut drs_ov, crate::pool_chain::setup(), block, &confirmed_txs, &bal);
+    }
     crate::pq_chain::apply_block(&mut drs_ov, block, &confirmed_txs);
     randao_v2_apply(&mut drs_ov, block);
     let opened_checkpoint = crate::state_cert::apply_block(&mut drs_ov, block, &confirmed_txs, &rota_seed_in(db, block));
@@ -3831,6 +3862,7 @@ pub fn recent_tx_history_for_addr(
 pub const REWARD_NODE: &str = "node";
 pub const REWARD_STORAGE: &str = "storage";
 pub const REWARD_STAKING: &str = "staking";
+pub const REWARD_GRANT: &str = "grant";
 const REWARD_PREFIX: &[u8] = b"rwd:";
 const LOCAL_ADDRESSES_TTL_SECS: i64 = 30;
 
@@ -4559,6 +4591,11 @@ pub fn build_block_proposal(txs: &[LedgerTx], miner: &str, poc_ticket: &str, poc
         sorted_txs.iter().filter(|t| is_unstake_tx(t)).map(|t| t.from.clone()).collect();
     let mut vault_plan = crate::vault_chain::Planner::new(height, timestamp);
     let mut hold_plan = crate::hold_chain::Planner::new(height, timestamp);
+    let pool_pauses = if crate::pool_chain::active() {
+        crate::pool_chain::Pauses::read(&dao_ov)
+    } else {
+        crate::pool_chain::Pauses::none()
+    };
     let mut pq_plan = crate::pq_chain::Planner::new(height);
     let hold_bal = |a: &str| db.get_cf(cf_bal, a.as_bytes()).ok().flatten().map(|v| read_u64_le(&v)).unwrap_or(0);
     let valid_txs: Vec<&LedgerTx> = sorted_txs.iter().filter(|tx| {
@@ -4581,6 +4618,11 @@ pub fn build_block_proposal(txs: &[LedgerTx], miner: &str, poc_ticket: &str, poc
             return false;
         }
         if tx_retired(tx, height) {
+            return false;
+        }
+        if let Some((f, until)) = pool_pauses.blocks(tx, timestamp) {
+            eprintln!("[TX] {:.12} Held back: {f} is paused until {until}", tx.hash);
+            held_back.push((*tx).clone());
             return false;
         }
         if crate::drs::is_batch_tx(tx) {
@@ -5575,6 +5617,7 @@ fn validate_peer_block_checked(
             let bal = |a: &str| db.get_cf(cf_hold_bal, a.as_bytes()).ok().flatten().map(|v| read_u64_le(&v)).unwrap_or(0);
             crate::hold_chain::validate(&crate::drs::Ov::new(db), block, txs, &bal)?;
         }
+        crate::pool_chain::validate(&crate::drs::Ov::new(db), block, txs)?;
         crate::pq_chain::validate(&crate::drs::Ov::new(db), block, txs)?;
         crate::drs::validate_machine_binds(&crate::drs::Ov::new(db), block, txs)?;
         if block.height >= CHECKIN_FROM_HEIGHT {
@@ -6621,6 +6664,7 @@ pub fn holder_label(addr: &str) -> Option<&'static str> {
         CREDITS_BURN_ADDR => Some("Credits burn"),
         a if a == crate::shielded_chain::SHIELDED_POOL_ADDR => Some("Shielded pool"),
         a if a == crate::market_chain::MARKET_ESCROW_ADDR => Some("P2P trade escrow"),
+        a if crate::pool_chain::pool_label(a).is_some() => crate::pool_chain::pool_label(a),
         _ => None,
     };
     if named.is_some() {
@@ -6768,6 +6812,7 @@ fn circulating_supply_inner(db: &DB) -> u64 {
         .saturating_sub(foundation)
         .saturating_sub(staking_pool)
         .saturating_sub(faucet)
+        .saturating_sub(read(crate::pool_chain::WARRANT_ADDR))
 }
 
 pub fn get_total_circulating_supply() -> u64 {

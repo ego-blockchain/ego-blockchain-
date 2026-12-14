@@ -23,6 +23,7 @@ pub const KIND_ARBITER_ADD: &str = "arbiter_add";
 pub const KIND_ARBITER_REMOVE: &str = "arbiter_remove";
 pub const ARBITER_KINDS: [&str; 2] = [KIND_ARBITER_ADD, KIND_ARBITER_REMOVE];
 pub const KIND_SAFU_PAYOUT: &str = "safu_payout";
+pub const KIND_POOL_CANCEL: &str = "pool_cancel";
 pub const SAFU_MIN_TURNOUT_PERCENT: u128 = 10;
 pub const SAFU_MIN_DAYS: u32 = 7;
 pub const TX_SAFU_PAYOUT: &str = "safu_payout";
@@ -33,7 +34,9 @@ pub fn safu_rules_active(height: u64) -> bool {
 }
 
 fn stake_decided(kind: &str, height: u64, safu_from: u64) -> bool {
-    (is_arbiter_kind(kind) && arbiter_rules_active(height)) || (kind == KIND_SAFU_PAYOUT && height >= safu_from)
+    (is_arbiter_kind(kind) && arbiter_rules_active(height))
+        || (kind == KIND_SAFU_PAYOUT && height >= safu_from)
+        || (kind == KIND_POOL_CANCEL && crate::pool_chain::active())
 }
 
 fn is_zero(v: &u64) -> bool {
@@ -310,6 +313,19 @@ fn check_propose_rules(b: &ProposeBody, height: u64, safu_from: u64) -> Result<(
         if !b.questions.is_empty() {
             return Err("an arbiter proposal is decided by stake alone, with no knowledge test".into());
         }
+    } else if b.kind == KIND_POOL_CANCEL && crate::pool_chain::active() {
+        if !crate::pool_chain::is_grant_id(&b.target) {
+            return Err("a pool cancel names the grant it would cancel".into());
+        }
+        if b.options.iter().map(String::as_str).ne(ARBITER_OPTIONS.iter().copied()) {
+            return Err("a pool cancel is voted Yes or No".into());
+        }
+        if !b.questions.is_empty() {
+            return Err("a pool cancel is decided by stake alone, with no knowledge test".into());
+        }
+        if b.duration_days > crate::pool_chain::DAO_MAX_DAYS {
+            return Err(format!("a pool cancel vote lasts at most {} days", crate::pool_chain::DAO_MAX_DAYS));
+        }
     } else if !KINDS.contains(&b.kind.as_str()) {
         return Err(format!("unknown type '{}'; use {}", b.kind, KINDS.join(", ")));
     }
@@ -501,9 +517,31 @@ pub fn is_safu_payout_tx(tx: &LedgerTx) -> bool {
     tx.tx_type == TX_SAFU_PAYOUT && tx.from == crate::chain_db::SAFU_ADDR && tx.signature == "dao" && tx.fee_uegoc == 0
 }
 
+fn decide_pool_cancel(ov: &mut Ov, p: &Proposal, network_stake: u64, height: u64) -> u8 {
+    if p.withdrawn || p.target.is_empty() {
+        return OUTCOME_REJECTED;
+    }
+    let tallies: Vec<u64> = load(ov, &tally_key(&p.id)).unwrap_or_default();
+    let yes = tallies.first().copied().unwrap_or(0);
+    let no = tallies.get(1).copied().unwrap_or(0);
+    let voters = u64_at(ov, &stake_count_key(&p.id));
+    let quorum = voters >= MIN_STAKE_VOTERS
+        && (yes as u128 + no as u128) * 100 >= network_stake as u128 * MIN_STAKE_PERCENT;
+    if !quorum || yes <= no {
+        return OUTCOME_REJECTED;
+    }
+    match crate::pool_chain::cancel_grant(ov, &p.target, crate::pool_chain::DAO_CANCELLER, height) {
+        Ok(()) => OUTCOME_APPLIED,
+        Err(_) => OUTCOME_UNCHANGED,
+    }
+}
+
 fn decide_arbiter(ov: &mut Ov, p: &Proposal, network_stake: u64, height: u64) -> u8 {
     if p.kind == KIND_SAFU_PAYOUT {
         return decide_safu(ov, p, network_stake);
+    }
+    if p.kind == KIND_POOL_CANCEL {
+        return decide_pool_cancel(ov, p, network_stake, height);
     }
     if p.withdrawn || p.target.is_empty() || !is_arbiter_kind(&p.kind) {
         return OUTCOME_REJECTED;
@@ -740,6 +778,9 @@ fn propose(ov: &mut Ov, block: &LedgerBlock, tx: &LedgerTx, network_stake: u64) 
     };
     if arbiter_vote {
         ov.put(arbiter_end_key(p.ends_at, &id), Vec::new());
+        if p.kind == KIND_POOL_CANCEL {
+            crate::pool_chain::hold_for_vote(ov, &p.target, &id);
+        }
     }
     save(ov, tally_key(&id), &vec![0u64; p.options.len()]);
     ov.put(idx_key(p.created_at, &id), Vec::new());
@@ -1554,6 +1595,43 @@ mod safu_payout_tests {
         apply_block(&mut ov, &LedgerBlock { height: h + 1, timestamp: 60, ..LedgerBlock::default() }, &[&tx], 20_000);
         ov.commit_memory();
         assert!(next_safu_payout(&ov).is_none(), "paid once");
+    }
+
+    #[test]
+    fn a_pool_cancel_is_not_a_proposal_type_on_testnet() {
+        let mut b = ProposeBody { kind: KIND_POOL_CANCEL.into(), title: "stop it".into(), options: vec!["Yes".into(), "No".into()], duration_days: 3, target: "grant0123456789abcdef".into(), ..ProposeBody::default() };
+        assert_eq!(check_propose_rules(&b, 1, 1).is_ok(), crate::pool_chain::active());
+        b.duration_days = crate::pool_chain::DAO_MAX_DAYS + 1;
+        assert!(check_propose_rules(&b, 1, 1).is_err());
+    }
+
+    #[cfg(feature = "mainnet")]
+    #[test]
+    fn a_passed_pool_cancel_vote_cancels_the_waiting_grant() {
+        use crate::pool_chain as pc;
+        let mut ov = Ov::memory();
+        let s = pc::Setup { keys: pc::Keys { pool_key: format!("{}poolkey{}", crate::net::ADDR_PREFIX, "0".repeat(30)), backup_key: String::new(), warrant_to: String::new() }, genesis_ts: 1 };
+        let body = pc::GrantBody { pool: pc::ECOSYSTEM.into(), to: format!("{}partner{}", crate::net::ADDR_PREFIX, "0".repeat(30)), amount: 5, purpose: "ads".into() };
+        let call_args = serde_json::to_string(&body).unwrap();
+        let tx = LedgerTx { hash: format!("0x{:064x}", 7), from: s.keys.pool_key.clone(), to: s.keys.pool_key.clone(), memo: pc::memo_for(pc::TX_GRANT, &call_args), tx_type: pc::TX_GRANT.into(), call_args, ..LedgerTx::default() };
+        let big = |_: &str| 1_000_000u64;
+        pc::apply_block(&mut ov, &s, &LedgerBlock { height: 1, timestamp: 10, ..LedgerBlock::default() }, &[&tx], &big);
+        let grant = pc::grant_id(&tx.hash);
+        let id = "d".repeat(64);
+        let p = Proposal { id: id.clone(), kind: KIND_POOL_CANCEL.into(), ends_at: 50, target: grant.clone(), ..Proposal::default() };
+        save(&mut ov, p_key(&id), &p);
+        pc::hold_for_vote(&mut ov, &grant, &id);
+        ov.put(arbiter_end_key(p.ends_at, &id), Vec::new());
+        save(&mut ov, tally_key(&id), &vec![900u64, 100]);
+        put_u64(&mut ov, stake_count_key(&id), 4);
+        ov.commit_memory();
+        let late = 10 + pc::WAIT_SECS + 1;
+        assert!(pc::settle(&mut ov, &s, &LedgerBlock { height: 2, timestamp: late, ..LedgerBlock::default() }, &big).is_empty());
+        apply_block(&mut ov, &LedgerBlock { height: crate::drs::NODE_PAY_V2_FROM_HEIGHT, timestamp: late, ..LedgerBlock::default() }, &[], 2_000);
+        ov.commit_memory();
+        assert_eq!(arbiter_outcome(&ov, &id), Some(OUTCOME_APPLIED));
+        assert_eq!(pc::load_grant(&ov, &grant).unwrap().status, pc::CANCELLED);
+        assert!(pc::settle(&mut ov, &s, &LedgerBlock { height: 4, timestamp: late + 1, ..LedgerBlock::default() }, &big).is_empty());
     }
 
     #[test]

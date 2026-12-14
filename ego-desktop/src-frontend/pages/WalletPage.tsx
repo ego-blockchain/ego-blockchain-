@@ -377,7 +377,7 @@ function isRewardTx(tx: LedgerTx): boolean {
   );
 }
 
-type RewardKind = 'all' | 'block' | 'staking' | 'node' | 'storage' | 'compute';
+type RewardKind = 'all' | 'block' | 'staking' | 'node' | 'storage' | 'compute' | 'grant';
 
 interface RewardItem {
   kind: string;
@@ -400,6 +400,7 @@ const REWARD_KINDS: { key: RewardKind; label: string; row: string; icon: string 
   { key: 'node',    label: 'Check-ins', row: 'Daily check-in', icon: '✅' },
   { key: 'storage', label: 'Storage',  row: 'Storage pay',   icon: '💾' },
   { key: 'compute', label: 'Compute',  row: 'Compute pay',   icon: '🖥' },
+  { key: 'grant',   label: 'Grants',   row: 'Pool grant',    icon: '🎁' },
 ];
 
 function rewardKindInfo(kind: string) {

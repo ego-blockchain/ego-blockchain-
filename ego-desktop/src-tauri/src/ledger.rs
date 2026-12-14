@@ -1183,9 +1183,9 @@ pub fn contracts_dir() -> PathBuf {
     dir
 }
 
-pub const GENESIS_HASH: &str  = "ego00000000000000000000000000000000000000000000000000000000genesis2";
+pub const GENESIS_HASH: &str  = crate::net::GENESIS_HASH;
 pub const GENESIS_MINER: &str = sys_addr!("genesis0000000000000000000000000000000000");
-pub const GENESIS_TS: i64     = 1_744_588_800;
+pub const GENESIS_TS: i64     = crate::net::GENESIS_TS;
 
 pub fn genesis_block() -> LedgerBlock {
     LedgerBlock {
@@ -1793,6 +1793,7 @@ pub fn is_reserved_system_source(addr: &str) -> bool {
         || addr.starts_with(sys_addr!("shielded"))
         || addr.starts_with(sys_addr!("marketescrow"))
         || addr.starts_with(sys_addr!("safupool"))
+        || (crate::pool_chain::active() && crate::pool_chain::is_pool_addr(addr))
 }
 
 pub fn pays_fee_from_amount(tx: &LedgerTx) -> bool {
@@ -1879,6 +1880,7 @@ pub fn verify_incoming_tx_with_miner(tx: &LedgerTx, block_miner: &str) -> Result
     crate::dao_chain::admit(tx)?;
     crate::vault_chain::admit(tx)?;
     crate::hold_chain::admit(tx)?;
+    crate::pool_chain::admit(tx)?;
     crate::pq_chain::admit(tx)?;
     crate::drs::admit_machine_bind(tx)?;
 

@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/tauri';
 import { useWallet } from '../App';
 import CommunityChat from './governance/CommunityChat';
 import TheftHolds from './governance/TheftHolds';
+import Pools from './governance/Pools';
 import { addrPrefix } from '../lib/network';
 
 // ── Types ──────────────────────────────────────────────────────────────────────
@@ -776,6 +777,7 @@ const TABS = [
   { key: 'failed',  label: 'Failed' },
   { key: 'expired', label: 'Expired' },
   { key: 'holds',   label: 'Theft holds' },
+  { key: 'pools',   label: 'Pools' },
 ];
 
 interface RateLimit { used: number; max: number; window_days: number; resets_in_secs: number; }
@@ -932,6 +934,8 @@ export default function GovernancePage() {
           <div className="flex-1 overflow-y-auto px-6 py-5">
             {tab === 'holds' ? (
               <TheftHolds />
+            ) : tab === 'pools' ? (
+              <Pools />
             ) : loading ? (
               <div className="flex items-center justify-center h-40 text-gray-500 text-sm">Loading proposals…</div>
             ) : proposals.length === 0 ? (

@@ -13,6 +13,7 @@ mod genesis;
 mod invariants;
 mod robustness;
 mod rule_switch;
+mod pool_chain;
 mod scale;
 mod shielded;
 mod shielded_chain;
@@ -1688,6 +1689,11 @@ fn main() {
             commands::governance::is_feature_active,
             commands::governance::create_dao_proposal,
             commands::holds::get_holds,
+            commands::pools::get_pools,
+            commands::pools::pool_grant,
+            commands::pools::pool_cancel,
+            commands::pools::pool_pause,
+            commands::pools::pool_rekey,
             commands::phone_access::get_phone_access,
             commands::phone_access::allow_phone_access,
             commands::holds::hold_request,
