@@ -997,7 +997,7 @@ pub async fn purchase_hosting_plan(
 }
 
 fn switch_rules_on() -> bool {
-    crate::storage_pay::hosting_switch_on(crate::chain_db::local_chain_height().saturating_add(1))
+    crate::chain_db::rule_switch_active(crate::rule_switch::HOSTING_SWITCH, crate::chain_db::local_chain_height().saturating_add(1))
 }
 
 fn switch_preview(owner: &str, now: i64, tier: &str, months: u32) -> Option<crate::storage_pay::PlanSpan> {

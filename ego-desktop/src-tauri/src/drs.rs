@@ -47,10 +47,8 @@ pub const PROVEN_DRAW_FROM_HEIGHT: u64 = 300_401;
 pub const PROVEN_WIDE_EVERY: u32 = 4;
 const WIDEN_READY_EPOCHS: u64 = 8;
 const WIDEN_MAX_OUTSIDERS: usize = 512;
-pub const RULE_CHANGES: &[u64] = &[32_801, 32_901, DRAW_V3_FROM_HEIGHT, SPLIT_FROM_HEIGHT, PAY_V2_READY_FROM_HEIGHT, MACHINE_READY_FROM_HEIGHT, MACHINE_RESERVE_READY_FROM_HEIGHT, SAFU_READY_FROM_HEIGHT, RANDAO_V2_READY_FROM_HEIGHT, PROVEN_DRAW_READY_FROM_HEIGHT, HOSTING_SWITCH_READY_FROM_HEIGHT];
+pub const RULE_CHANGES: &[u64] = &[32_801, 32_901, DRAW_V3_FROM_HEIGHT, SPLIT_FROM_HEIGHT, PAY_V2_READY_FROM_HEIGHT, MACHINE_READY_FROM_HEIGHT, MACHINE_RESERVE_READY_FROM_HEIGHT, SAFU_READY_FROM_HEIGHT, RANDAO_V2_READY_FROM_HEIGHT, PROVEN_DRAW_READY_FROM_HEIGHT];
 
-pub const HOSTING_SWITCH_READY_FROM_HEIGHT: u64 = crate::storage_pay::HOSTING_SWITCH_FROM_HEIGHT.saturating_add(SHORT_EPOCH);
-const _: () = assert!(crate::storage_pay::HOSTING_SWITCH_FROM_HEIGHT == u64::MAX || (crate::storage_pay::HOSTING_SWITCH_FROM_HEIGHT - SHORT_EPOCH_FROM_HEIGHT) % SHORT_EPOCH == 0);
 pub const PROVEN_DRAW_READY_FROM_HEIGHT: u64 = PROVEN_DRAW_FROM_HEIGHT.saturating_add(SHORT_EPOCH);
 pub const RANDAO_V2_FROM_HEIGHT: u64 = u64::MAX;
 pub const RANDAO_V2_READY_FROM_HEIGHT: u64 = RANDAO_V2_FROM_HEIGHT.saturating_add(SHORT_EPOCH);
@@ -924,6 +922,21 @@ fn save_rec(ov: &mut Ov, addr: &str, rec: &NodeRec) {
     ov.put(rec_key(addr), rec.encode());
 }
 
+#[cfg(test)]
+pub fn save_rec_for_tests(ov: &mut Ov, addr: &str, rec: &NodeRec) {
+    save_rec(ov, addr, rec);
+}
+
+#[cfg(test)]
+pub fn seed_tm_rota_for_tests(ov: &mut Ov, epoch: u64, members: &[String], ready: &[usize]) {
+    ov.put(rota_key(epoch), serde_json::to_vec(&Rota { seed: "s".into(), members: members.to_vec() }).unwrap());
+    let mut bits = Vec::new();
+    for i in ready {
+        set_bit(&mut bits, *i);
+    }
+    ov.put(tm_ready_key(epoch), bits);
+}
+
 pub fn addr_at(ov: &Ov, idx: u64) -> Option<String> {
     ov.get(&addr_key(idx)).and_then(|v| String::from_utf8(v).ok())
 }
@@ -1348,6 +1361,8 @@ pub struct ReadyBatch {
     pub epoch: u64,
     pub sig: String,
     pub members: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::rule_switch::lenient")]
+    pub signals: Vec<crate::rule_switch::SwitchSignal>,
 }
 
 pub fn batch_tx(kind: &str, height: u64, timestamp: i64, call_args: String) -> LedgerTx {
@@ -1547,11 +1562,11 @@ pub fn ready_set(ov: &Ov, epoch: u64) -> Vec<u8> {
     ov.get(&ready_key(epoch)).unwrap_or_default()
 }
 
-fn bit(bits: &[u8], i: usize) -> bool {
+pub(crate) fn bit(bits: &[u8], i: usize) -> bool {
     bits.get(i / 8).map(|b| b & (1 << (i % 8)) != 0).unwrap_or(false)
 }
 
-fn set_bit(bits: &mut Vec<u8>, i: usize) {
+pub(crate) fn set_bit(bits: &mut Vec<u8>, i: usize) {
     if bits.len() <= i / 8 {
         bits.resize(i / 8 + 1, 0);
     }
@@ -1708,8 +1723,10 @@ pub fn apply_block(
                 }
                 ov.put(tm_ready_key(batch.epoch), bits);
             }
+            crate::rule_switch::apply_signals(ov, &batch);
         }
     }
+    crate::rule_switch::on_block(ov, block.height);
 
     if let Some(tx) = txs.iter().find(|t| t.tx_type == TX_COVERAGE_BATCH) {
         if let Ok(batch) = serde_json::from_str::<CoverageBatch>(&tx.call_args) {
@@ -1860,7 +1877,7 @@ pub fn tm_ready_epoch_at(height: u64) -> Option<u64> {
 
 fn tm_ready_in(ov: &Ov, epoch: u64) -> Vec<String> {
     let rota = load_rota(ov, epoch).unwrap_or_default();
-    let bits = tm_ready_set(ov, epoch);
+    let bits = crate::rule_switch::eligible(ov, epoch, tm_ready_set(ov, epoch));
     rota.members
         .iter()
         .enumerate()
@@ -2292,7 +2309,7 @@ mod tests {
             let sigs: Vec<Vec<u8>> = signers.iter().map(|i| crate::bls_agg::sign_shared(&sks[*i], &msg(e))).collect();
             let ids: Vec<u64> = signers.iter().map(|i| *i as u64).collect();
             let agg = crate::bls_agg::aggregate_shared(&sigs).unwrap();
-            serde_json::to_string(&ReadyBatch { epoch: e, sig: hex::encode(agg), members: encode_members(&ids) }).unwrap()
+            serde_json::to_string(&ReadyBatch { epoch: e, sig: hex::encode(agg), members: encode_members(&ids), ..ReadyBatch::default() }).unwrap()
         };
         let good = signed(&[0, 1, 2], &|ep| tm_ready_message(ep, "seed"));
         let old_kind = signed(&[0, 1, 2], &|ep| ready_message(ep, "seed"));

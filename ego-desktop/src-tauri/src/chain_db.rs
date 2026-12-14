@@ -10412,6 +10412,7 @@ pub struct PooledSig {
     pub key: (u64, u64),
     pub sig: Vec<u8>,
     pub signer: String,
+    pub signals: Vec<(u32, Vec<u8>)>,
 }
 
 pub fn drs_build_batches(
@@ -10499,7 +10500,7 @@ pub fn drs_build_batches(
                 let ids: Vec<u64> = chosen.iter().map(|(p, _)| *p).collect();
                 let sigs: Vec<Vec<u8>> = chosen.into_iter().map(|(_, s)| s).collect();
                 if let Some(agg) = crate::bls_agg::aggregate_shared(&sigs) {
-                    let rb = crate::drs::ReadyBatch { epoch: next, sig: hex::encode(agg), members: crate::drs::encode_members(&ids) };
+                    let rb = crate::drs::ReadyBatch { epoch: next, sig: hex::encode(agg), members: crate::drs::encode_members(&ids), ..Default::default() };
                     if let Ok(args) = serde_json::to_string(&rb) {
                         out.push(crate::drs::batch_tx(crate::drs::TX_READY_BATCH, height, now, args));
                     }
@@ -10510,28 +10511,48 @@ pub fn drs_build_batches(
     if let Some(next) = crate::drs::tm_ready_epoch_at(height) {
         if let Some(rota) = crate::drs::load_rota(&ov, next) {
             let bits = crate::drs::tm_ready_set(&ov, next);
-            let mut chosen: Vec<(u64, Vec<u8>)> = tm_readies
+            let owed: Vec<(u32, Vec<u8>)> = crate::rule_switch::signalling(&ov, next)
+                .into_iter()
+                .map(|id| (id, crate::rule_switch::signal_bits(&ov, id, next)))
+                .collect();
+            let mut chosen: Vec<(u64, Vec<u8>, Vec<(u32, Vec<u8>)>)> = tm_readies
                 .into_iter()
                 .filter(|r| r.key.0 == next)
                 .filter(|r| {
                     let pos = r.key.1 as usize;
-                    let unset = bits.get(pos / 8).map(|b| b & (1 << (pos % 8)) == 0).unwrap_or(true);
-                    unset
+                    let unset = !crate::drs::bit(&bits, pos);
+                    let adds_signal = r.signals.iter().any(|(id, _)| owed.iter().any(|(w, b)| w == id && !crate::drs::bit(b, pos)));
+                    (unset || adds_signal)
                         && rota
                             .members
                             .get(pos)
                             .and_then(|a| crate::drs::load_rec(&ov, a))
                             .map_or(false, |rec| rec.pop_key == r.signer)
                 })
-                .map(|r| (r.key.1, r.sig))
+                .map(|r| (r.key.1, r.sig, r.signals))
                 .collect();
-            chosen.sort_by_key(|(p, _)| *p);
-            chosen.dedup_by_key(|(p, _)| *p);
-            let ids: Vec<u64> = chosen.iter().map(|(p, _)| *p).collect();
+            chosen.sort_by_key(|(p, _, _)| *p);
+            chosen.dedup_by_key(|(p, _, _)| *p);
+            let ids: Vec<u64> = chosen.iter().map(|(p, _, _)| *p).collect();
             if !chosen.is_empty() && tm_batch_carriable(db, height, now, &rota, &bits, &ids) {
-                let sigs: Vec<Vec<u8>> = chosen.into_iter().map(|(_, s)| s).collect();
+                let signals: Vec<crate::rule_switch::SwitchSignal> = owed
+                    .iter()
+                    .filter_map(|(id, have)| {
+                        let part: Vec<(u64, Vec<u8>)> = chosen
+                            .iter()
+                            .filter(|(p, _, _)| !crate::drs::bit(have, *p as usize))
+                            .filter_map(|(p, _, s)| s.iter().find(|(i, _)| i == id).map(|(_, sig)| (*p, sig.clone())))
+                            .collect();
+                        let members: Vec<u64> = part.iter().map(|(p, _)| *p).collect();
+                        let sigs: Vec<Vec<u8>> = part.into_iter().map(|(_, s)| s).collect();
+                        let agg = crate::bls_agg::aggregate_shared(&sigs)?;
+                        Some(crate::rule_switch::SwitchSignal { switch: *id, sig: hex::encode(agg), members: crate::drs::encode_members(&members) })
+                    })
+                    .take(crate::rule_switch::MAX_SIGNALS)
+                    .collect();
+                let sigs: Vec<Vec<u8>> = chosen.into_iter().map(|(_, s, _)| s).collect();
                 if let Some(agg) = crate::bls_agg::aggregate_shared(&sigs) {
-                    let rb = crate::drs::ReadyBatch { epoch: next, sig: hex::encode(agg), members: crate::drs::encode_members(&ids) };
+                    let rb = crate::drs::ReadyBatch { epoch: next, sig: hex::encode(agg), members: crate::drs::encode_members(&ids), signals };
                     if let Ok(args) = serde_json::to_string(&rb) {
                         out.push(crate::drs::batch_tx(crate::drs::TX_TM_READY_BATCH, height, now, args));
                     }
@@ -10559,22 +10580,27 @@ fn tm_batch_carriable(db: &DB, height: u64, now: i64, rota: &crate::drs::Rota, b
     on_new_rules >= quorum_of(committee.len())
 }
 
-pub fn drs_tm_rota_position(epoch: u64, addr: &str) -> Option<(usize, String, bool)> {
+pub fn drs_tm_rota_position(epoch: u64, addr: &str) -> Option<(usize, String, bool, Vec<u32>)> {
     let db = get_db().lock().unwrap_or_else(|e| e.into_inner());
     let ov = crate::drs::Ov::new(db);
     let (pos, seed) = crate::drs::rota_position(&ov, epoch, addr)?;
-    let bits = crate::drs::tm_ready_set(&ov, epoch);
-    let ready = bits.get(pos / 8).map(|b| b & (1 << (pos % 8)) != 0).unwrap_or(false);
-    Some((pos, seed, ready))
+    let ready = crate::drs::bit(&crate::drs::tm_ready_set(&ov, epoch), pos) && !crate::rule_switch::owes_signal(&ov, epoch, pos);
+    Some((pos, seed, ready, crate::rule_switch::signalling(&ov, epoch)))
 }
 
-pub fn drs_tm_ready_signer(epoch: u64, pos: u64) -> Option<(String, String)> {
+pub fn rule_switch_active(id: u32, height: u64) -> bool {
+    let db = get_db().lock().unwrap_or_else(|e| e.into_inner());
+    let ov = crate::drs::Ov::new(db);
+    crate::rule_switch::active_at(&ov, id, height)
+}
+
+pub fn drs_tm_ready_signer(epoch: u64, pos: u64) -> Option<(String, String, Vec<u32>)> {
     let db = get_db().lock().unwrap_or_else(|e| e.into_inner());
     let ov = crate::drs::Ov::new(db);
     let rota = crate::drs::load_rota(&ov, epoch)?;
     let addr = rota.members.get(pos as usize)?;
     let rec = crate::drs::load_rec(&ov, addr)?;
-    (!rec.pop_key.is_empty()).then(|| (rota.seed.clone(), rec.pop_key.clone()))
+    (!rec.pop_key.is_empty()).then(|| (rota.seed.clone(), rec.pop_key.clone(), crate::rule_switch::signalling(&ov, epoch)))
 }
 
 fn storage_pay_in(db: &DB, ov: &mut crate::drs::Ov, block: &LedgerBlock, txs: &[&LedgerTx]) -> Vec<(String, u64)> {
@@ -10601,6 +10627,7 @@ fn storage_pay_in(db: &DB, ov: &mut crate::drs::Ov, block: &LedgerBlock, txs: &[
         crate::storage_pay::process_plan_drops(ov, at);
     }
     let mut out = Vec::new();
+    let switch_now = crate::rule_switch::active_at(ov, crate::rule_switch::HOSTING_SWITCH, block.height);
     for tx in txs {
         if let Some((bytes, price_micro, period)) = crate::storage_pay::plan_payment(tx, block.height) {
             crate::storage_pay::add_plan(ov, &tx.from, at, bytes, price_micro, period);
@@ -10608,8 +10635,7 @@ fn storage_pay_in(db: &DB, ov: &mut crate::drs::Ov, block: &LedgerBlock, txs: &[
                 crate::storage_pay::want_hosts(ov, &tx.from, at);
             }
         }
-        let switch_now = crate::storage_pay::hosting_switch_on(block.height);
-        if let Some((bytes, price_micro, period)) = crate::storage_pay::hosting_plan_payment(tx, block.height, price) {
+        if let Some((bytes, price_micro, period)) = crate::storage_pay::hosting_plan_payment(tx, block.height, price, switch_now) {
             crate::storage_pay::add_hosting_plan(ov, &tx.from, at, switch_now, bytes, price_micro, period);
             if plan_mode {
                 crate::storage_pay::want_hosts(ov, &crate::storage_pay::hosting_plan_owner(&tx.from), at);

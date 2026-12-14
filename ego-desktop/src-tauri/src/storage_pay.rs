@@ -775,22 +775,17 @@ pub fn hosting_payment_terms(tx: &LedgerTx, price_micro_per_egoc: Option<u64>) -
     Some((gb * 1_000_000_000, cents * months as u64 * 10_000, months as i64 * HOSTING_MONTH_SECS))
 }
 
-pub fn hosting_plan_payment(tx: &LedgerTx, height: u64, price_micro_per_egoc: Option<u64>) -> Option<(u64, u64, i64)> {
+pub fn hosting_plan_payment(tx: &LedgerTx, height: u64, price_micro_per_egoc: Option<u64>, switch_on: bool) -> Option<(u64, u64, i64)> {
     if height < HOSTING_PLAN_FROM_HEIGHT {
         return None;
     }
-    if hosting_switch_on(height) && tx.tx_type == "hosting_plan" {
+    if switch_on && tx.tx_type == "hosting_plan" {
         return None;
     }
     hosting_payment_terms(tx, price_micro_per_egoc)
 }
 
-pub const HOSTING_SWITCH_FROM_HEIGHT: u64 = u64::MAX;
 pub const HOSTING_CANCEL_MEMO: &str = "hosting_cancel";
-
-pub fn hosting_switch_on(height: u64) -> bool {
-    height >= HOSTING_SWITCH_FROM_HEIGHT
-}
 
 pub fn is_hosting_cancel(tx: &LedgerTx) -> bool {
     matches!(tx.tx_type.as_str(), "" | "transfer")
@@ -905,8 +900,8 @@ mod hosting_plan_tests {
 
     #[test]
     fn hosting_plans_wait_for_the_switch_and_keep_apart_from_storage() {
-        assert_eq!(hosting_plan_payment(&egusd("credits_pay:149:hosting:starter:1"), HOSTING_PLAN_FROM_HEIGHT - 1, None), None);
-        assert!(hosting_plan_payment(&egusd("credits_pay:149:hosting:starter:1"), HOSTING_PLAN_FROM_HEIGHT, None).is_some());
+        assert_eq!(hosting_plan_payment(&egusd("credits_pay:149:hosting:starter:1"), HOSTING_PLAN_FROM_HEIGHT - 1, None, false), None);
+        assert!(hosting_plan_payment(&egusd("credits_pay:149:hosting:starter:1"), HOSTING_PLAN_FROM_HEIGHT, None, false).is_some());
         assert_eq!(hosting_plan_owner("egot1abc"), "hosting.egot1abc");
         assert!(!hosting_plan_owner("egot1abc").contains(':'));
         assert_eq!(hosting_tier_of_bytes(500 * 1_000_000_000), Some("business"));
@@ -985,10 +980,9 @@ mod hosting_plan_tests {
 
         let price = Some(100_000);
         let fair = 299 * 3 * 10_000 * 1_000_000 / 100_000;
-        let on = HOSTING_SWITCH_FROM_HEIGHT;
-        assert!(hosting_switch_on(on));
-        assert_eq!(hosting_plan_payment(&egoc("hosting_plan:pro:3", fair), on, price), None, "a coin payment has no EGUSD to return");
-        assert!(hosting_plan_payment(&egusd("credits_pay:897:hosting:pro:3"), on, price).is_some());
-        assert!(hosting_plan_payment(&egoc("hosting_plan:pro:3", fair), HOSTING_PLAN_FROM_HEIGHT, price).is_some());
+        let on = HOSTING_PLAN_FROM_HEIGHT;
+        assert_eq!(hosting_plan_payment(&egoc("hosting_plan:pro:3", fair), on, price, true), None, "a coin payment has no EGUSD to return");
+        assert!(hosting_plan_payment(&egusd("credits_pay:897:hosting:pro:3"), on, price, true).is_some());
+        assert!(hosting_plan_payment(&egoc("hosting_plan:pro:3", fair), HOSTING_PLAN_FROM_HEIGHT, price, false).is_some());
     }
 }

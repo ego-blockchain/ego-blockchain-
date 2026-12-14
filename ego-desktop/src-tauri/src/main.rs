@@ -10,6 +10,7 @@ mod adversary;
 mod genesis;
 mod invariants;
 mod robustness;
+mod rule_switch;
 mod scale;
 mod shielded;
 mod shielded_chain;

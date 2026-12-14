@@ -4188,6 +4188,8 @@ pub enum P2PMessage {
         epoch: u64,
         pos: u64,
         sig: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::rule_switch::lenient")]
+        signals: Vec<(u32, String)>,
     },
     DrsBeacon {
         prover: String,
@@ -10402,8 +10404,8 @@ pub async fn handle_incoming(msg: P2PMessage, app: Option<&tauri::AppHandle<taur
         P2PMessage::DrsReady { epoch, pos, sig } => {
             receive_drs_ready(epoch, pos, sig).await;
         }
-        P2PMessage::DrsReadyTm { epoch, pos, sig } => {
-            receive_tm_ready(epoch, pos, sig).await;
+        P2PMessage::DrsReadyTm { epoch, pos, sig, signals } => {
+            receive_tm_ready(epoch, pos, sig, signals).await;
         }
         P2PMessage::DrsBeacon { prover, challenge, reply_to } => {
             answer_drs_beacon(prover, challenge, reply_to).await;
@@ -13885,13 +13887,23 @@ pub fn maybe_send_uptime_checkin() {
     if crate::drs::tm_ready_epoch_at(next_height) == Some(epoch + 1)
         && now - LAST_TM_READY.load(Ordering::Relaxed) >= 120
     {
-        if let Some((pos, seed, false)) = crate::chain_db::drs_tm_rota_position(epoch + 1, &addr) {
+        if let Some((pos, seed, false, switches)) = crate::chain_db::drs_tm_rota_position(epoch + 1, &addr) {
             let sig = crate::bls_agg::sign_shared(sk, &crate::drs::tm_ready_message(epoch + 1, &seed));
+            let signals: Vec<(u32, Vec<u8>)> = switches
+                .iter()
+                .map(|id| (*id, crate::bls_agg::sign_shared(sk, &crate::rule_switch::signal_message(*id, epoch + 1, &seed))))
+                .collect();
             ready_tm_pool().insert((epoch + 1, pos as u64), (sig.clone(), my_key.clone()));
+            signal_pool().insert((epoch + 1, pos as u64), signals.clone());
             LAST_TM_READY.store(now, Ordering::Relaxed);
-            let msg = P2PMessage::DrsReadyTm { epoch: epoch + 1, pos: pos as u64, sig: hex::encode(sig) };
+            let signals = signals.into_iter().map(|(id, s)| (id, hex::encode(s))).collect();
+            let msg = P2PMessage::DrsReadyTm { epoch: epoch + 1, pos: pos as u64, sig: hex::encode(sig), signals };
             tauri::async_runtime::spawn(async move { send_drs_message(msg).await; });
-            eprintln!("[DRS] said ready for the new consensus in epoch {} (seat {pos})", epoch + 1);
+            if switches.is_empty() {
+                eprintln!("[DRS] said ready for the new consensus in epoch {} (seat {pos})", epoch + 1);
+            } else {
+                eprintln!("[DRS] said ready for the new consensus in epoch {} (seat {pos}), supporting rule switches {switches:?}", epoch + 1);
+            }
         }
     }
 }
@@ -13918,12 +13930,13 @@ fn ready_tm_pool() -> std::sync::MutexGuard<'static, SigPool> {
     READY_TM_POOL.get_or_init(|| std::sync::Mutex::new(Default::default())).lock().unwrap_or_else(|e| e.into_inner())
 }
 
-async fn receive_tm_ready(epoch: u64, pos: u64, sig: String) {
+async fn receive_tm_ready(epoch: u64, pos: u64, sig: String, signals: Vec<(u32, String)>) {
     let tip = crate::chain_db::latest_block_info().0;
     if crate::drs::tm_ready_epoch_at(tip.saturating_add(1)) != Some(epoch) {
         return;
     }
-    if ready_tm_pool().contains_key(&(epoch, pos)) {
+    let have_signals = signals.is_empty() || signal_pool().get(&(epoch, pos)).map_or(false, |s| !s.is_empty());
+    if ready_tm_pool().contains_key(&(epoch, pos)) && have_signals {
         return;
     }
     let Ok(sig_bytes) = hex::decode(&sig) else { return };
@@ -13931,12 +13944,32 @@ async fn receive_tm_ready(epoch: u64, pos: u64, sig: String) {
         .await
         .ok()
         .flatten();
-    let Some((seed, pop_key)) = signer else { return };
+    let Some((seed, pop_key, wanted)) = signer else { return };
     let Ok(pk) = hex::decode(&pop_key) else { return };
     if !crate::bls_agg::verify_shared(&sig_bytes, &pk, &crate::drs::tm_ready_message(epoch, &seed)) {
         return;
     }
+    let mut verified: Vec<(u32, Vec<u8>)> = Vec::new();
+    for (id, s) in signals.into_iter().take(crate::rule_switch::MAX_SIGNALS) {
+        if !wanted.contains(&id) || verified.iter().any(|(v, _)| *v == id) {
+            continue;
+        }
+        let Ok(bytes) = hex::decode(&s) else { continue };
+        if crate::bls_agg::verify_shared(&bytes, &pk, &crate::rule_switch::signal_message(id, epoch, &seed)) {
+            verified.push((id, bytes));
+        }
+    }
+    if !verified.is_empty() {
+        signal_pool().insert((epoch, pos), verified);
+    }
     ready_tm_pool().insert((epoch, pos), (sig_bytes, pop_key));
+}
+
+type SignalPool = std::collections::BTreeMap<(u64, u64), Vec<(u32, Vec<u8>)>>;
+static SIGNAL_POOL: std::sync::OnceLock<std::sync::Mutex<SignalPool>> = std::sync::OnceLock::new();
+
+fn signal_pool() -> std::sync::MutexGuard<'static, SignalPool> {
+    SIGNAL_POOL.get_or_init(|| std::sync::Mutex::new(Default::default())).lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn prune_drs_pools(tip: u64) {
@@ -13945,18 +13978,30 @@ fn prune_drs_pools(tip: u64) {
     let epoch = crate::drs::epoch_of(tip.saturating_add(1));
     ready_pool().retain(|(e, _), _| *e > epoch);
     ready_tm_pool().retain(|(e, _), _| *e > epoch);
+    signal_pool().retain(|(e, _), _| *e > epoch);
 }
 
 fn pooled(pool: &SigPool) -> Vec<crate::chain_db::PooledSig> {
     pool.iter()
-        .map(|(k, (sig, signer))| crate::chain_db::PooledSig { key: *k, sig: sig.clone(), signer: signer.clone() })
+        .map(|(k, (sig, signer))| crate::chain_db::PooledSig { key: *k, sig: sig.clone(), signer: signer.clone(), signals: Vec::new() })
         .collect()
+}
+
+fn pooled_tm() -> Vec<crate::chain_db::PooledSig> {
+    let mut out = pooled(&ready_tm_pool());
+    let signals = signal_pool();
+    for p in out.iter_mut() {
+        if let Some(s) = signals.get(&p.key) {
+            p.signals = s.clone();
+        }
+    }
+    out
 }
 
 pub fn drs_batches_for(height: u64, now: i64) -> Vec<LedgerTx> {
     let checkins = pooled(&checkin_pool());
     let readies = pooled(&ready_pool());
-    let tm_readies = pooled(&ready_tm_pool());
+    let tm_readies = pooled_tm();
     let coverage: Vec<crate::drs::CoverageProof> = coverage_pool().values().cloned().collect();
     let mut out = crate::chain_db::drs_build_batches(height, now, checkins, readies, tm_readies, coverage);
     if let Some(tx) = crate::chain_db::state_cert_tx_for(height, now, state_cert_votes_for_block()) {
