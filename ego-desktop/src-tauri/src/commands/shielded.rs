@@ -1052,6 +1052,7 @@ mod export_tests {
         assert_eq!(legacy[0].index, None, "a notes file written before derivation still reads");
     }
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn a_request_signed_by_the_extension_is_accepted() {
         assert_eq!(verify_notes_export_request(ADDRESS, PUBLIC_KEY, TS, SIGNATURE, TS + 10), Ok(()));

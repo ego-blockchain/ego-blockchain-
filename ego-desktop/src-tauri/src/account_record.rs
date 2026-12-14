@@ -982,6 +982,7 @@ mod tests {
 
     const FIXTURE: &str = r#"{"owner":"egot1yq4xhaep9ne54m33sc9dj0lh2k7mam5zmc6s5max","pubkey":"fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618","slot":"desktop","ver":1800000000000,"data":"jiuR5E0D659H1HmDJTI1PIRUj6EIVsFLkHvCqijT8PeKR4Kcdpzou1Q2uX/LIF8MlHxbQAtAwQgHCwl9MZt2qQe3a1DK9uq2LuLthTFzjGjTDcaQjUUQy0fe9WjG7btBiOUJk3hRkfzIPDRiUJsvGFv/GaRKxuEsO0NAOc1Boh5zzL+yCTqP06jXVWbFbW/GAQK007OJn/yUAVCePGU1gqSoiq3kzgbKhWF8yyRAqbhsqWh1rnqFhSDGLCIrNzNnogA74itAoLiDFHagOYNvpA3mQlr000FEIOFFKCtPqvSGVUXC5TlHzAVf1JlKi0efujHd8y0si7E8hykAGxuM+mzMSQcAAwUA4+GMDm5QMjVlULxExoSv/g/xK8ShP3NCIS0YFt6DOJEYOUffEzqiH5uXnLKyZykU+mq1xH/SDXkPpSZYxEEEcfvYZ8g6mo2KqhwFi5DxXKIj7mn/YqqGKbm3hiL3MRusE4DGjJBXSqiP7gXAheTu72ekLfddUVWlOW09ltoBUMuTb4zDMiqD+l0x5usKBlDLQUvvEf7zioX5v14ts4fcajNQoUkthQsDB8FnY9QX7czpfgrqwV3fC42W5JOH0zpNiIn9o/QQa+7ShAx18KvJVX5wJfnZntJ4laABMlVvUOOAO3X9HCWtAmsQRWkxriWWCiPdF4rdgnkyDm7xHbXm4rpQ2Z8d6MJZl7x/as+gs7DGSTIJo/m43redFAS+KMVVFnjyNDKx49XuB7fLucVxb0AbPffbVXWykA1JplDrzHVxx0H6ljULe3Y5p+4qZELcdSpu5nkvnwTmlidpxg==","sig":"d0fd8a5020ad6cb4705a9e592a4935064736f976063a72f2f15f664ecf2fa57624bd4ba2722f3426720ae00042ab02642f539e7d3114567b7a897bde53c6910c"}"#;
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn a_record_written_once_still_opens_the_same_way() {
         let env: Envelope = serde_json::from_str(FIXTURE).unwrap();

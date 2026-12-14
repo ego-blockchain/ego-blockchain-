@@ -1,5 +1,6 @@
 {
   "pool_key": "",
   "backup_key": "",
-  "warrant_to": ""
+  "warrant_to": "",
+  "arbiters": []
 }

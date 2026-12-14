@@ -116,9 +116,30 @@ pub(crate) fn global_db() -> &'static DB {
     get_db().lock().unwrap_or_else(|e| e.into_inner())
 }
 
+pub const GENESIS_DRAFT_ENV: &str = "EGO_GENESIS_DRAFT";
+
+fn chain_dir_name() -> &'static str {
+    if !crate::net::is_mainnet() || cfg!(test) {
+        return "chain_rocksdb";
+    }
+    let problems = crate::pool_chain::launch_problems();
+    if problems.is_empty() {
+        return "chain_rocksdb";
+    }
+    for p in &problems {
+        eprintln!("[Genesis] {p}");
+    }
+    if std::env::var(GENESIS_DRAFT_ENV).map(|v| v.trim() == "1").unwrap_or(false) {
+        eprintln!("[Genesis] draft run: the chain is kept in chain_rocksdb_draft and is never the real mainnet");
+        return "chain_rocksdb_draft";
+    }
+    eprintln!("[Genesis] this mainnet build has no finished genesis, so it will not start (set {GENESIS_DRAFT_ENV}=1 to make a founder wallet)");
+    std::process::exit(1);
+}
+
 pub fn get_db() -> DbWrapper {
     DbWrapper(CHAIN_DB.get_or_init(|| {
-        let db_path = base_data_dir().join("chain_rocksdb");
+        let db_path = base_data_dir().join(chain_dir_name());
         if resync_requested() {
             wipe_local_chain(&db_path);
         }
@@ -315,16 +336,6 @@ fn open_chain_db(db_path: &std::path::Path) -> DB {
         };
         eprintln!("[ChainDB] RocksDB opened successfully");
 
-        if crate::pool_chain::active() && !cfg!(test) {
-            let problems = crate::pool_chain::genesis_problems(crate::pool_chain::setup());
-            if !problems.is_empty() {
-                for p in &problems {
-                    eprintln!("[Genesis] {p}");
-                }
-                eprintln!("[Genesis] this mainnet build has no finished genesis, so it will not start");
-                std::process::exit(1);
-            }
-        }
         init_db(&db);
         eprintln!("[ChainDB] RocksDB init_db done");
 
@@ -886,7 +897,7 @@ pub const GENESIS_GRACE_BLOCKS: u64 = 10_000;
 
 /// From this height a seat outside the starting committee needs real stake, joiners are
 /// seated one per committee epoch, and the faucet is held to its per-address total.
-pub const SEAT_RULES_FROM_HEIGHT: u64 = 29_306;
+pub const SEAT_RULES_FROM_HEIGHT: u64 = crate::net::at(29_306, 1);
 
 /// How far a proposed block's time may be from a voter's clock. Only proposals are held to
 /// it; a block already finalized is accepted whatever its stamp, so syncing never breaks.
@@ -907,7 +918,7 @@ pub fn seat_rules_active(height: u64) -> bool {
 // EGOC at the median price the validators report. The owner's payment is burned, so paying
 // yourself to host your own files always loses money.
 
-pub const STORAGE_PAY_FROM_HEIGHT: u64 = 35_000;
+pub const STORAGE_PAY_FROM_HEIGHT: u64 = crate::net::at(35_000, 1_301);
 pub const STORAGE_PAY_EPOCH: u64 = 100;
 pub const STORAGE_PAY_HOSTS: u64 = 3;
 pub const STORAGE_PAY_SHARE_PERCENT: u64 = 80;
@@ -5531,7 +5542,7 @@ pub fn validate_tm_block_for(block: &LedgerBlock, txs: &[LedgerTx], parent_ts: i
     validate_peer_block_checked(block, txs, true, false, Some(miners))
 }
 
-pub const FAUCET_CLOSED_FROM_HEIGHT: u64 = 107_100;
+pub const FAUCET_CLOSED_FROM_HEIGHT: u64 = crate::net::at(107_100, 1);
 
 pub fn faucet_closed_for(height: u64, is_proposal: bool) -> bool {
     is_proposal || height >= FAUCET_CLOSED_FROM_HEIGHT
@@ -8200,6 +8211,9 @@ fn apply_credit_txs(db: &DB, txs: &[&crate::ledger::LedgerTx], height: u64) {
 pub const FEATURE_EMISSION_V2: &str = "emission_v2";
 
 pub fn emission_v2_active(height: u64) -> bool {
+    if crate::net::is_mainnet() {
+        return false;
+    }
     if let Ok(v) = std::env::var("EGO_EMISSION_V2_HEIGHT") {
         if let Ok(h) = v.parse::<u64>() {
             return height >= h;
@@ -8279,6 +8293,9 @@ pub const FEATURE_ESCROW_VALIDATION: &str = "escrow_validation";
 /// Inactive by default so existing chains don't fork; ALL validators must
 /// activate together.
 pub fn escrow_rule_active(block_height: u64) -> bool {
+    if crate::net::is_mainnet() {
+        return false;
+    }
     if let Ok(v) = std::env::var("EGO_ESCROW_RULE_HEIGHT") {
         if let Ok(h) = v.parse::<u64>() {
             return block_height >= h;
@@ -10285,7 +10302,7 @@ mod storage_pay_tests {
 }
 
 pub use crate::drs::{CHECKIN_FROM_HEIGHT, DRS_FROM_HEIGHT};
-pub const LEGACY_CHECKIN_FROM_HEIGHT: u64 = 31_000;
+pub const LEGACY_CHECKIN_FROM_HEIGHT: u64 = crate::net::at(31_000, 1);
 pub const DRS_EPOCH: u64 = crate::drs::EPOCH;
 pub const COMMITTEE_REDRAW_SECS: i64 = 300;
 pub const COMMITTEE_GUARD_SECS: i64 = 30;
@@ -11228,7 +11245,7 @@ pub const TM_PRECOMMIT: u8 = 2;
 pub const TM_CERT_VERSION: u8 = 3;
 pub const TM_CERT_V4: u8 = 4;
 pub const TM_MAX_ATTEMPT: u32 = 32;
-pub const TM_EXTENDED_FROM_HEIGHT: u64 = 40_572;
+pub const TM_EXTENDED_FROM_HEIGHT: u64 = crate::net::at(40_572, 1_201);
 
 pub fn extended_attempts_at(height: u64) -> bool {
     height >= TM_EXTENDED_FROM_HEIGHT

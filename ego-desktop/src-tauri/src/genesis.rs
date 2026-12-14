@@ -3,8 +3,12 @@ use serde::{Deserialize, Serialize};
 pub const GENESIS_FILE_ENV: &str = "EGO_GENESIS_VALIDATORS_FILE";
 pub const GENESIS_INLINE_ENV: &str = "EGO_GENESIS_VALIDATORS";
 
+#[cfg(not(feature = "mainnet"))]
 const BAKED_IN: &str = include_str!("../genesis_validators.json");
-pub const FOUNDERS_RETIRE_AT: u64 = 32_650;
+#[cfg(feature = "mainnet")]
+const BAKED_IN: &str = include_str!("../genesis_validators_mainnet.json");
+pub const DILITHIUM2_PUBKEY_BYTES: usize = 1312;
+pub const FOUNDERS_RETIRE_AT: u64 = crate::net::at(32_650, 750);
 
 /// One member of the committee the network starts with. Two nodes cannot agree on whose
 /// turn it is to propose unless they already agree on who is playing, and that agreement
@@ -61,6 +65,9 @@ pub fn parse(raw: &str) -> Vec<GenesisValidator> {
 }
 
 fn source() -> String {
+    if crate::net::is_mainnet() {
+        return BAKED_IN.to_string();
+    }
     if let Ok(path) = std::env::var(GENESIS_FILE_ENV) {
         if !path.trim().is_empty() {
             return std::fs::read_to_string(path.trim()).unwrap_or_else(|e| {
@@ -84,6 +91,39 @@ fn validators_ref() -> &'static [GenesisValidator] {
 
 pub fn validators() -> Vec<GenesisValidator> {
     validators_ref().to_vec()
+}
+
+pub fn baked_in() -> Vec<GenesisValidator> {
+    parse(BAKED_IN)
+}
+
+pub fn list_problems(list: &[GenesisValidator]) -> Vec<String> {
+    let mut out = Vec::new();
+    if list.len() < crate::drs::MIN_COMMITTEE {
+        out.push(format!(
+            "the genesis names {} starting validators; at least {} are needed to make blocks",
+            list.len(),
+            crate::drs::MIN_COMMITTEE
+        ));
+    }
+    let mut engines = Vec::new();
+    for v in list {
+        let addr_ok = matches!(bech32::decode(&v.address), Ok((hrp, data, _)) if hrp == crate::net::HRP && !data.is_empty());
+        if !addr_ok {
+            out.push(format!("starting validator {} is not a {} address", v.address, crate::net::NAME));
+        }
+        match hex::decode(&v.dilithium_pubkey) {
+            Ok(k) if k.len() == DILITHIUM2_PUBKEY_BYTES => engines.push(crate::consensus_host::address_from_dilithium(k)),
+            _ => out.push(format!("starting validator {} carries no usable Dilithium key", v.address)),
+        }
+    }
+    let n = engines.len();
+    engines.sort_by_key(|a| format!("{a}"));
+    engines.dedup_by_key(|a| format!("{a}"));
+    if engines.len() != n {
+        out.push("two starting validators share one Dilithium key".to_string());
+    }
+    out
 }
 
 /// Membership test that does not rebuild the list. Every block arriving over sync is
@@ -191,7 +231,6 @@ mod tests {
         if list.is_empty() {
             return;
         }
-        const DILITHIUM2_PUBKEY_BYTES: usize = 1312;
         let mut engine = Vec::new();
         for v in &list {
             let key = hex::decode(&v.dilithium_pubkey).expect("checked by parse");

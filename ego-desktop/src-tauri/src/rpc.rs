@@ -1875,6 +1875,7 @@ mod market_rpc_tests {
         resp.result.expect("a result")
     }
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn the_parameters_tell_a_wallet_everything_it_needs_to_build_a_trade() {
         let p = call("market.params", json!({}));
@@ -1905,6 +1906,7 @@ mod market_rpc_tests {
         assert!(call("market.leaderboard", json!({ "limit": 3 }))["leaders"].is_array());
     }
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn helpers_build_exactly_what_the_chain_checks() {
         let args = r#"{"trade_id":"0x00"}"#;

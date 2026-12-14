@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { network } from '../lib/network';
 import { invoke } from '@tauri-apps/api/tauri';
 import { useNavigate } from 'react-router-dom';
 
@@ -528,7 +529,7 @@ const EarningsPage: React.FC = () => {
                 )}
               </div>
               <div className="flex justify-between items-center">
-                <span className="text-gray-400">DRS score (relay) <span className="text-blue-400/70 text-xs font-normal">testnet</span></span>
+                <span className="text-gray-400">DRS score (relay) <span className="text-blue-400/70 text-xs font-normal">{network().name}</span></span>
                 {pocScore ? (
                   <span className={`font-semibold ${pocScore.drs_score > 0 ? 'text-green-400' : 'text-gray-500'}`}>
                     {pocScore.drs_score.toFixed(2)}

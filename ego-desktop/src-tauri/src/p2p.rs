@@ -19344,6 +19344,7 @@ mod poison_tx_tests {
         assert_eq!(super::discovery_pause_for(40).as_secs(), 900);
     }
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn a_new_node_joins_from_the_checkpoint_and_never_replays_the_old_history() {
         let cp = crate::state_cert::STATE_CERT_FROM_HEIGHT;
@@ -19980,6 +19981,7 @@ mod peer_storage_tests {
 mod seed_peer_tests {
     use super::*;
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn every_built_in_seed_is_a_relay_address_with_a_peer_id() {
         let seeds = seed_peers();
@@ -19993,6 +19995,7 @@ mod seed_peer_tests {
         }
     }
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn seed_selection_skips_this_node_and_respects_the_limit() {
         let seeds = seed_peers();
@@ -20003,6 +20006,7 @@ mod seed_peer_tests {
         assert_eq!(seeds_to_dial(seeds.clone(), None, usize::MAX).len(), seeds.len());
     }
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn a_peer_reached_through_the_relay_is_not_mistaken_for_the_relay() {
         let relay = RELAY_NODES[0];
@@ -20122,6 +20126,7 @@ mod member_queue_tests {
         assert!(timeouts.is_empty(), "and the count starts over");
     }
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn only_ego_nodes_count_as_peers_and_the_foreign_list_stays_bounded() {
         assert!(speaks_ego("/ego/identify/1.0.0"));
@@ -20406,8 +20411,8 @@ mod storage_message_auth_tests {
 
     fn who(n: u8) -> (SigningKey, String) {
         let key = SigningKey::from_bytes(&[n; 32]);
-        let addr = ego_core::EgoAddress::from_public_key_bytes(&key.verifying_key().to_bytes(), 1, ego_core::AddressType::EOA)
-            .to_bech32("egot")
+        let addr = ego_core::EgoAddress::from_public_key_bytes(&key.verifying_key().to_bytes(), crate::net::CHAIN_ID as u32, ego_core::AddressType::EOA)
+            .to_bech32(crate::net::HRP)
             .unwrap();
         (key, addr)
     }

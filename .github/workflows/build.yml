@@ -2,7 +2,7 @@ name: Build & Release
 
 on:
   push:
-    tags: ['v*']
+    tags: ['v*', 'mainnet-v*']
   workflow_dispatch:
     inputs:
       version:
@@ -24,12 +24,18 @@ on:
         required: false
         type: boolean
         default: false
+      mainnet:
+        description: 'Build the mainnet app (Ego Desktop Mainnet) instead of the testnet app'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  NET_ARGS: ${{ (startsWith(github.ref_name, 'mainnet-v') || inputs.mainnet == true) && '--features mainnet --config src-tauri/tauri.mainnet.conf.json' || '' }}
   RELEASE_BODY: |
     ## Download
 
@@ -116,6 +122,7 @@ jobs:
           # SIGNTOOL_SIGN_COMMAND: 'signtool sign /f cert.pfx /p ${{ secrets.WIN_CERT_PASS }} /t http://timestamp.digicert.com'
         with:
           projectPath: ego-desktop
+          args: ${{ env.NET_ARGS }}
           releaseId: ${{ needs.release.outputs.id }}
 
   # ── macOS Apple Silicon (aarch64 — M1/M2/M3/M4) ──────────────────────────
@@ -162,6 +169,7 @@ jobs:
           RUSTFLAGS: '-C target-cpu=apple-m1'
         with:
           projectPath: ego-desktop
+          args: ${{ env.NET_ARGS }}
           releaseId: ${{ needs.release.outputs.id }}
 
   # ── macOS Intel (x64 cross-compiled from Apple Silicon) ──────────────────
@@ -213,7 +221,7 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: '10.13'
         with:
           projectPath: ego-desktop
-          args: --target x86_64-apple-darwin
+          args: --target x86_64-apple-darwin ${{ env.NET_ARGS }}
           releaseId: ${{ needs.release.outputs.id }}
 
   # ── Linux (x64, .AppImage) ───────────────────────────────────────
@@ -295,7 +303,7 @@ jobs:
 
       - name: Build Tauri app
         working-directory: ego-desktop
-        run: npx tauri build
+        run: npx tauri build $NET_ARGS
 
       - name: Use the system Wayland library in the AppImage
         working-directory: ego-desktop/src-tauri/target/release/bundle/appimage

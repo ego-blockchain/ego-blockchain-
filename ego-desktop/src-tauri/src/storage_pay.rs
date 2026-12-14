@@ -219,7 +219,7 @@ pub fn plan_payment(tx: &LedgerTx, height: u64) -> Option<(u64, u64, i64)> {
     Some((gb.saturating_mul(1_000_000_000), price_micro, period))
 }
 
-pub const PLAN_PAY_FROM_HEIGHT: u64 = 92_500;
+pub const PLAN_PAY_FROM_HEIGHT: u64 = crate::net::at(92_500, 1_301);
 pub const PLAN_HOSTS: usize = 3;
 pub const TX_STORAGE_CLAIM: &str = "storage_claim";
 pub const CLAIM_EVERY_SECS: i64 = 6 * 3600;

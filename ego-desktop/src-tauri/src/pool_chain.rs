@@ -60,6 +60,8 @@ pub struct Keys {
     pub backup_key: String,
     #[serde(default)]
     pub warrant_to: String,
+    #[serde(default)]
+    pub arbiters: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,8 +191,9 @@ pub fn foundation_released(genesis_ts: i64, at: i64) -> u64 {
     (pool_size(FOUNDATION) as u128 * days / VEST_DAYS as u128) as u64
 }
 
-pub fn genesis_hash_for(chain_id: u8, timestamp: i64, keys: &Keys) -> String {
-    let body = serde_json::to_string(&(chain_id, timestamp, keys, genesis_balances())).unwrap_or_default();
+pub fn genesis_hash_for(chain_id: u8, timestamp: i64, keys: &Keys, validators: &[crate::genesis::GenesisValidator]) -> String {
+    let seats: Vec<(&str, &str)> = validators.iter().map(|v| (v.address.as_str(), v.dilithium_pubkey.as_str())).collect();
+    let body = serde_json::to_string(&(chain_id, timestamp, keys, genesis_balances(), seats)).unwrap_or_default();
     let mut m = GENESIS_DOMAIN.to_vec();
     m.extend_from_slice(body.as_bytes());
     blake3::hash(&m).to_hex().to_string()
@@ -210,11 +213,31 @@ pub fn genesis_problems(s: &Setup) -> Vec<String> {
     if !s.keys.pool_key.is_empty() && s.keys.pool_key == s.keys.backup_key {
         out.push("the pool key and the backup key are the same address".to_string());
     }
+    if s.keys.arbiters.is_empty() {
+        out.push("the genesis names no market arbiter".to_string());
+    }
+    for a in &s.keys.arbiters {
+        if !key_ok(a) {
+            out.push(format!("market arbiter {a} is not a valid address"));
+        }
+    }
     if !s.keys.warrant_to.is_empty() && !recipient_ok(&s.keys.warrant_to) {
         out.push("the warrant recipient is not a valid address".to_string());
     }
-    if active() && genesis_hash_for(crate::net::CHAIN_ID, s.genesis_ts, &s.keys) != crate::net::GENESIS_HASH {
-        out.push("the genesis hash in net.rs does not match genesis_mainnet.json and the launch time".to_string());
+    out
+}
+
+pub fn launch_problems() -> Vec<String> {
+    let s = setup();
+    let seats = crate::genesis::baked_in();
+    let mut out = genesis_problems(s);
+    out.extend(crate::genesis::list_problems(&seats));
+    if crate::p2p::seed_peers().is_empty() {
+        out.push("this build ships no seed peers (seed_peers_mainnet.txt is empty)".to_string());
+    }
+    let want = genesis_hash_for(crate::net::CHAIN_ID, s.genesis_ts, &s.keys, &seats);
+    if want != crate::net::GENESIS_HASH {
+        out.push(format!("the genesis hash in net.rs does not match the genesis files and launch time; it should be {want}"));
     }
     out
 }
@@ -731,7 +754,7 @@ mod tests {
     }
 
     fn setup_for() -> Setup {
-        Setup { keys: Keys { pool_key: addr("poolkey"), backup_key: addr("backupkey"), warrant_to: String::new() }, genesis_ts: T0 }
+        Setup { keys: Keys { pool_key: addr("poolkey"), backup_key: addr("backupkey"), ..Keys::default() }, genesis_ts: T0 }
     }
 
     fn block(height: u64, timestamp: i64) -> LedgerBlock {
@@ -980,13 +1003,13 @@ mod tests {
     #[test]
     fn an_unfinished_genesis_is_reported() {
         let empty = Setup { keys: Keys::default(), genesis_ts: 0 };
-        assert_eq!(genesis_problems(&empty).len(), 3);
+        assert_eq!(genesis_problems(&empty).len(), 4);
     }
 
     #[cfg(feature = "mainnet")]
     #[test]
     fn the_mainnet_genesis_hash_commits_to_the_genesis_file() {
-        let want = genesis_hash_for(crate::net::CHAIN_ID, crate::net::GENESIS_TS, genesis_keys());
-        assert_eq!(crate::net::GENESIS_HASH, want);
+        let want = genesis_hash_for(crate::net::CHAIN_ID, crate::net::GENESIS_TS, genesis_keys(), &crate::genesis::baked_in());
+        assert_eq!(crate::net::GENESIS_HASH, want, "set the mainnet GENESIS_HASH in net.rs to {want}");
     }
 }

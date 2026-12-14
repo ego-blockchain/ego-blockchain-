@@ -4,8 +4,8 @@ use crate::ledger::{LedgerBlock, LedgerTx};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const ACTIVATION_HEIGHT: Option<u64> = Some(67922);
-pub const RETIRED_FROM_HEIGHT: u64 = 72580;
+pub const ACTIVATION_HEIGHT: Option<u64> = Some(crate::net::at(67_922, 1_301));
+pub const RETIRED_FROM_HEIGHT: u64 = crate::net::at(72_580, 1_301);
 const RETIRED: &str = "the wallet vault was removed from Ego";
 
 pub const TX_SET: &str = "vault_set";
@@ -29,7 +29,7 @@ pub const FEE_ALLOWANCE_UEGOC: u64 = 100_000;
 /// From this block the allowance covers a normal fee (0.5 EGOC at most), so a vault
 /// with a zero limit can still freeze, cancel, vote and stake, and EGOC put into
 /// staking no longer counts as leaving: an unstake can only return it to this wallet.
-pub const FEES_V2_FROM_HEIGHT: u64 = 71_000;
+pub const FEES_V2_FROM_HEIGHT: u64 = crate::net::at(71_000, 1);
 pub const FEE_ALLOWANCE_V2_UEGOC: u64 = crate::tokenomics::TRANSFER_FEE_UEGOC;
 pub const MAX_BODY_BYTES: usize = 4_096;
 pub const LIST_LIMIT: usize = 256;
@@ -780,7 +780,7 @@ pub fn admit(tx: &LedgerTx) -> Result<(), String> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "mainnet")))]
 mod tests {
     use super::*;
 

@@ -4,9 +4,9 @@ use crate::ledger::{LedgerBlock, LedgerTx};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-pub const ACTIVATION_HEIGHT: Option<u64> = Some(65103);
+pub const ACTIVATION_HEIGHT: Option<u64> = Some(crate::net::at(65_103, 1_301));
 #[cfg(not(test))]
-pub const KNOW_TALLY_FROM: Option<u64> = Some(67922);
+pub const KNOW_TALLY_FROM: Option<u64> = Some(crate::net::at(67_922, 1_301));
 #[cfg(test)]
 pub const KNOW_TALLY_FROM: Option<u64> = Some(1_000);
 
@@ -1147,8 +1147,8 @@ pub fn results(ov: &Ov, p: &Proposal, now: i64, network_stake: u64) -> DaoPropos
 mod tests {
     use super::*;
 
-    const ALICE: &str = "egot1alice";
-    const BOB: &str = "egot1bob";
+    const ALICE: &str = sys_addr!("alice");
+    const BOB: &str = sys_addr!("bob");
 
     fn block(height: u64, timestamp: i64) -> LedgerBlock {
         LedgerBlock { height, timestamp, ..LedgerBlock::default() }
@@ -1245,7 +1245,7 @@ mod tests {
         assert_eq!(r.total_stake_voters, 2);
         assert_eq!(r.winning_option_index, Some(1));
         assert_eq!(locked_until(&ov, ALICE), p.ends_at);
-        assert!(run(&mut ov, &b, &tx("egot1nostake", TX_VOTE, &VoteBody { id, option: 0 }, 1)).is_err());
+        assert!(run(&mut ov, &b, &tx(sys_addr!("nostake"), TX_VOTE, &VoteBody { id, option: 0 }, 1)).is_err());
     }
 
     #[test]
@@ -1343,12 +1343,12 @@ mod tests {
     #[test]
     fn staked_reports_stop_a_proposer_and_expire() {
         let mut ov = Ov::memory();
-        let reporters = ["egot1r1", "egot1r2", "egot1r3"];
+        let reporters = [sys_addr!("r1"), sys_addr!("r2"), sys_addr!("r3")];
         for r in reporters {
             with_stake(&mut ov, r, 10);
         }
         let t = block(10, 1_000);
-        assert!(run(&mut ov, &t, &tx("egot1free", TX_REPORT, &ReportBody { target: ALICE.into() }, 1)).is_err(), "a wallet without stake cannot report");
+        assert!(run(&mut ov, &t, &tx(sys_addr!("free"), TX_REPORT, &ReportBody { target: ALICE.into() }, 1)).is_err(), "a wallet without stake cannot report");
         assert!(run(&mut ov, &t, &tx(ALICE, TX_REPORT, &ReportBody { target: ALICE.into() }, 1)).is_err());
         for (i, r) in reporters.iter().enumerate() {
             run(&mut ov, &t, &tx(r, TX_REPORT, &ReportBody { target: ALICE.into() }, i as u64)).unwrap();
@@ -1428,12 +1428,13 @@ mod arbiter_vote_tests {
         put_u64(ov, stake_count_key(id), voters);
     }
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn a_passed_vote_adds_a_staked_arbiter_when_it_ends_and_not_before() {
         let h = crate::drs::NODE_PAY_V2_FROM_HEIGHT;
         let mut ov = Ov::memory();
         ov.put(b"stake:egot1newarbiter0000000000".to_vec(), (20_000u64 * 1_000_000).to_le_bytes().to_vec());
-        let id = proposal(&mut ov, KIND_ARBITER_ADD, "egot1newarbiter0000000000", 1_000);
+        let id = proposal(&mut ov, KIND_ARBITER_ADD, sys_addr!("newarbiter0000000000"), 1_000);
         votes(&mut ov, &id, 900, 100, 5);
         ov.commit_memory();
         apply_block(&mut ov, &block(h, 999), &[], 10_000);
@@ -1443,7 +1444,7 @@ mod arbiter_vote_tests {
         ov.commit_memory();
         assert_eq!(arbiter_outcome(&ov, &id), Some(OUTCOME_APPLIED));
         let list = arbiter_list(&ov, h);
-        assert!(list.contains(&"egot1newarbiter0000000000".to_string()));
+        assert!(list.contains(&sys_addr!("newarbiter0000000000").to_string()));
         assert!(list.len() >= 2, "the founding arbiter stays until the DAO removes it");
     }
 
@@ -1461,16 +1462,17 @@ mod arbiter_vote_tests {
             if staked {
                 ov.put(b"stake:egot1candidate000000000".to_vec(), (20_000u64 * 1_000_000).to_le_bytes().to_vec());
             }
-            let id = proposal(&mut ov, KIND_ARBITER_ADD, "egot1candidate000000000", 10);
+            let id = proposal(&mut ov, KIND_ARBITER_ADD, sys_addr!("candidate000000000"), 10);
             votes(&mut ov, &id, yes, no, voters);
             ov.commit_memory();
             apply_block(&mut ov, &block(h, 10), &[], 10_000);
             ov.commit_memory();
             assert_eq!(arbiter_outcome(&ov, &id), Some(want), "{yes} {no} {voters} {staked}");
-            assert!(!arbiter_list(&ov, h).contains(&"egot1candidate000000000".to_string()));
+            assert!(!arbiter_list(&ov, h).contains(&sys_addr!("candidate000000000").to_string()));
         }
     }
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn the_last_arbiter_cannot_be_voted_away() {
         let h = crate::drs::NODE_PAY_V2_FROM_HEIGHT;
@@ -1496,7 +1498,7 @@ mod arbiter_vote_tests {
             duration_days: 7,
             questions: Vec::new(),
             answers_commit: String::new(),
-            target: "egot1candidate000000000".into(),
+            target: sys_addr!("candidate000000000").into(),
             ..ProposeBody::default()
         };
         assert!(check_propose_at(&b, h - 1).is_err(), "old nodes do not know this type, so it waits for the switch");
@@ -1519,7 +1521,7 @@ mod safu_payout_tests {
             kind: kind.into(),
             options: vec!["Yes".into(), "No".into()],
             duration_days: 7,
-            target: "egot1victim0000000000000".into(),
+            target: sys_addr!("victim0000000000000").into(),
             safu_uegoc: 5_000_000,
             ..ProposeBody::default()
         }
@@ -1567,7 +1569,7 @@ mod safu_payout_tests {
             kind: KIND_SAFU_PAYOUT.into(),
             options: vec!["Yes".into(), "No".into()],
             ends_at: 50,
-            target: "egot1victim0000000000000".into(),
+            target: sys_addr!("victim0000000000000").into(),
             safu_uegoc: 5_000_000,
             safu_credits: 900,
             ..Proposal::default()
@@ -1582,14 +1584,14 @@ mod safu_payout_tests {
         ov.commit_memory();
         assert_eq!(arbiter_outcome(&ov, &id), Some(OUTCOME_APPLIED));
         let due = next_safu_payout(&ov).expect("due after the vote");
-        assert_eq!((due.target.as_str(), due.uegoc, due.credits), ("egot1victim0000000000000", 5_000_000, 900));
+        assert_eq!((due.target.as_str(), due.uegoc, due.credits), (sys_addr!("victim0000000000000"), 5_000_000, 900));
 
         let tx = safu_payout_tx(&due, h + 1, 60, 2_000_000, 10_000);
         assert_eq!(tx.amount, 2_000_000, "never more than the fund holds");
         assert_eq!(safu_payout_credits(&tx), Some((id.clone(), 900)));
         assert!(is_safu_payout_tx(&tx));
         let mut forged = tx.clone();
-        forged.from = "egot1someone".into();
+        forged.from = sys_addr!("someone").into();
         assert!(!is_safu_payout_tx(&forged));
 
         apply_block(&mut ov, &LedgerBlock { height: h + 1, timestamp: 60, ..LedgerBlock::default() }, &[&tx], 20_000);
@@ -1610,7 +1612,7 @@ mod safu_payout_tests {
     fn a_passed_pool_cancel_vote_cancels_the_waiting_grant() {
         use crate::pool_chain as pc;
         let mut ov = Ov::memory();
-        let s = pc::Setup { keys: pc::Keys { pool_key: format!("{}poolkey{}", crate::net::ADDR_PREFIX, "0".repeat(30)), backup_key: String::new(), warrant_to: String::new() }, genesis_ts: 1 };
+        let s = pc::Setup { keys: pc::Keys { pool_key: format!("{}poolkey{}", crate::net::ADDR_PREFIX, "0".repeat(30)), ..pc::Keys::default() }, genesis_ts: 1 };
         let body = pc::GrantBody { pool: pc::ECOSYSTEM.into(), to: format!("{}partner{}", crate::net::ADDR_PREFIX, "0".repeat(30)), amount: 5, purpose: "ads".into() };
         let call_args = serde_json::to_string(&body).unwrap();
         let tx = LedgerTx { hash: format!("0x{:064x}", 7), from: s.keys.pool_key.clone(), to: s.keys.pool_key.clone(), memo: pc::memo_for(pc::TX_GRANT, &call_args), tx_type: pc::TX_GRANT.into(), call_args, ..LedgerTx::default() };
@@ -1639,7 +1641,7 @@ mod safu_payout_tests {
         let h = crate::drs::NODE_PAY_V2_FROM_HEIGHT;
         let mut ov = Ov::memory();
         let id = "c".repeat(64);
-        let p = Proposal { id: id.clone(), kind: KIND_SAFU_PAYOUT.into(), ends_at: 50, target: "egot1victim0000000000000".into(), safu_uegoc: 1, ..Proposal::default() };
+        let p = Proposal { id: id.clone(), kind: KIND_SAFU_PAYOUT.into(), ends_at: 50, target: sys_addr!("victim0000000000000").into(), safu_uegoc: 1, ..Proposal::default() };
         save(&mut ov, p_key(&id), &p);
         ov.put(arbiter_end_key(p.ends_at, &id), Vec::new());
         save(&mut ov, tally_key(&id), &vec![500u64, 500]);

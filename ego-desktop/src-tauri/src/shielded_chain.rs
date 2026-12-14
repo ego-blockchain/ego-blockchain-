@@ -784,7 +784,7 @@ fn recipient_is_acceptable(addr: &str) -> Result<(), String> {
         return Err("unshield recipient is empty or padded".into());
     }
     if !addr.starts_with(crate::net::ADDR_PREFIX) || addr.len() < 10 || addr.len() > 100 {
-        return Err("unshield recipient is not a testnet address".into());
+        return Err(format!("unshield recipient is not a {} address", crate::net::NAME));
     }
     if !addr.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) {
         return Err("unshield recipient has characters outside bech32".into());
@@ -1250,7 +1250,7 @@ mod tests {
     fn deposit_tx(n: &Note) -> LedgerTx {
         LedgerTx {
             hash: format!("0x{}", hex::encode(n.commitment())),
-            from: "egot1depositor".into(),
+            from: sys_addr!("depositor").into(),
             to: SHIELDED_POOL_ADDR.into(),
             amount: n.value_uegoc(),
             memo: Some(shield_memo(&n.commitment())),
@@ -1325,7 +1325,7 @@ mod tests {
         let _g = DB_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("EGO_SHIELDED_POOL_HEIGHT", "0");
         let mut rng = StdRng::from_entropy();
-        let recipient = "egot1qw508d6qejxtdg4y5r3zarvary0c5xw7k".to_string();
+        let recipient = sys_addr!("qw508d6qejxtdg4y5r3zarvary0c5xw7k").to_string();
         let fee = 1_000u64;
         let state = state();
 
@@ -1371,7 +1371,7 @@ mod tests {
                 fee_uegoc: 1_000,
                 proof: hex::encode([0u8; 64]),
             }],
-            recipient: "egot1qw508d6qejxtdg4y5r3zarvary0c5xw7k".into(),
+            recipient: sys_addr!("qw508d6qejxtdg4y5r3zarvary0c5xw7k").into(),
             amount_uegoc: 1_000_000,
             fee_uegoc: 1_000,
         };
@@ -1556,7 +1556,7 @@ mod tests {
     fn a_withdrawal_credits_the_recipient_net_of_the_fee() {
         let tx = LedgerTx {
             from: SHIELDED_POOL_ADDR.into(),
-            to: "egot1someone".into(),
+            to: sys_addr!("someone").into(),
             amount: 1_000_000,
             fee_uegoc: 1_000,
             tx_type: TX_UNSHIELD.into(),
@@ -1565,18 +1565,18 @@ mod tests {
         assert_eq!(credited_to_recipient(&tx), 999_000);
         let mut out = std::collections::HashMap::new();
         assert!(reverse_balance_delta(&tx, &mut out));
-        assert_eq!(out["egot1someone"], -999_000);
+        assert_eq!(out[sys_addr!("someone")], -999_000);
         assert_eq!(out[SHIELDED_POOL_ADDR], 1_000_000);
         assert!(!reverse_balance_delta(&deposit_tx(&note(1_000_000, 3)), &mut out));
     }
 
     #[test]
     fn recipients_are_checked_for_shape_and_reservation() {
-        assert!(recipient_is_acceptable("egot1qw508d6qejxtdg4y5r3zarvary0c5xw7k").is_ok());
+        assert!(recipient_is_acceptable(sys_addr!("qw508d6qejxtdg4y5r3zarvary0c5xw7k")).is_ok());
         assert!(recipient_is_acceptable(SHIELDED_POOL_ADDR).is_err());
-        assert!(recipient_is_acceptable("egot1staking000000000000000000000000000000000").is_err());
+        assert!(recipient_is_acceptable(sys_addr!("staking000000000000000000000000000000000")).is_err());
         assert!(recipient_is_acceptable(" egot1qw508d6qejxtdg4y5r3zarvary0c5xw7k").is_err());
-        assert!(recipient_is_acceptable("ego1qw508d6qejxtdg4y5r3zarvary0c5xw7k").is_err());
+        assert!(recipient_is_acceptable(if crate::net::is_mainnet() { "egot1qw508d6qejxtdg4y5r3zarvary0c5xw7k" } else { "ego1qw508d6qejxtdg4y5r3zarvary0c5xw7k" }).is_err());
         assert!(recipient_is_acceptable("egot1QW508").is_err());
         assert!(recipient_is_acceptable("").is_err());
     }
@@ -1729,7 +1729,7 @@ mod tests {
         let _g = DB_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("EGO_SHIELDED_POOL_HEIGHT", "0");
         let mut rng = StdRng::from_entropy();
-        let recipient = "egot1qw508d6qejxtdg4y5r3zarvary0c5xw7k".to_string();
+        let recipient = sys_addr!("qw508d6qejxtdg4y5r3zarvary0c5xw7k").to_string();
         let height = 950_000_000 + (rng.next_u64() % 1_000_000);
         let fee = 1_000u64;
 
@@ -1796,7 +1796,7 @@ mod tests {
         let _g = DB_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("EGO_SHIELDED_POOL_HEIGHT", "0");
         let mut rng = StdRng::from_entropy();
-        let recipient = "egot1qw508d6qejxtdg4y5r3zarvary0c5xw7k".to_string();
+        let recipient = sys_addr!("qw508d6qejxtdg4y5r3zarvary0c5xw7k").to_string();
         let height = 950_000_000 + (rng.next_u64() % 1_000_000);
 
         let notes: Vec<Note> = vec![
@@ -1900,7 +1900,7 @@ mod tests {
         let mut rng = StdRng::from_entropy();
         let n = Note::random(1_000_000, &mut rng);
         let height = 950_000_000 + (rng.next_u64() % 1_000_000);
-        let recipient = "egot1qw508d6qejxtdg4y5r3zarvary0c5xw7k".to_string();
+        let recipient = sys_addr!("qw508d6qejxtdg4y5r3zarvary0c5xw7k").to_string();
         let fee = 1_000u64;
 
         let before = state();
@@ -1947,10 +1947,10 @@ mod tests {
         assert!(verify_incoming_unshield(&tx).is_ok());
         assert!(validate_block_shielded_txs(height + 1, &[tx.clone(), tx.clone()]).is_err(), "twice in one block");
 
-        let redirected = LedgerTx { to: "egot1qw508d6qejxtdg4y5r3zarvary0c5xw7l".into(), ..tx.clone() };
+        let redirected = LedgerTx { to: sys_addr!("qw508d6qejxtdg4y5r3zarvary0c5xw7l").into(), ..tx.clone() };
         assert!(verify_incoming_unshield(&redirected).is_err(), "fields disagree with the body");
         let mut rebodied = body.clone();
-        rebodied.recipient = "egot1qw508d6qejxtdg4y5r3zarvary0c5xw7l".into();
+        rebodied.recipient = sys_addr!("qw508d6qejxtdg4y5r3zarvary0c5xw7l").into();
         let redirected = LedgerTx {
             hash: rebodied.tx_hash(),
             to: rebodied.recipient.clone(),
@@ -2037,7 +2037,7 @@ mod tests {
         let mut rng = StdRng::from_entropy();
         let a = Note::random(1_000_000, &mut rng);
         let b = Note::random(10_000_000, &mut rng);
-        let twin = LedgerTx { hash: "0xtwin".into(), from: "egot1someoneelse".into(), ..deposit_tx(&a) };
+        let twin = LedgerTx { hash: "0xtwin".into(), from: sys_addr!("someoneelse").into(), ..deposit_tx(&a) };
         let height = 920_000_000 + (rng.next_u64() % 1_000_000);
 
         let mut seen = HashSet::new();
@@ -2079,7 +2079,7 @@ mod tests {
         let height = 940_000_000 + (StdRng::from_entropy().next_u64() % 1_000_000);
         let deposit = LedgerTx {
             hash: format!("0x{}", hex::encode(commitment)),
-            from: "egot1extensiondepositor".into(),
+            from: sys_addr!("extensiondepositor").into(),
             to: SHIELDED_POOL_ADDR.into(),
             amount: value,
             memo: Some(shield_memo(&commitment)),

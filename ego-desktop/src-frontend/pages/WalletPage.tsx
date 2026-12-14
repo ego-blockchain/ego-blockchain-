@@ -8,11 +8,11 @@ import PhoneAccessBanner from '../components/PhoneAccessBanner';
 import PqProtectBanner from '../components/PqProtectBanner';
 import { txDisplayAmount, EGOC_PRICE_USD } from '../constants';
 
-import { RPC_URL, txUrl, blockUrl, addressUrl } from '../config';
+import { rpcUrl, txUrl, blockUrl, addressUrl } from '../config';
 import { requireTotp } from '../lib/totp';
 import { open as openWebUrl } from '@tauri-apps/api/shell';
 import { useAppVersion, formatVersion } from '../lib/version';
-import { sysAddr, addrPrefix, isOwnAddress } from '../lib/network';
+import { sysAddr, addrPrefix, isOwnAddress, isMainnet } from '../lib/network';
 
 function makeQR(text: string): string {
   if (!text) return '';
@@ -474,7 +474,7 @@ const WalletPage: React.FC = () => {
   const [copied, setCopied]         = useState(false);
 
   const [showRemoteNode, setShowRemoteNode] = useState(false);
-  const [remoteRpcUrl, setRemoteRpcUrl]     = useState(RPC_URL);
+  const [remoteRpcUrl, setRemoteRpcUrl]     = useState(rpcUrl());
   const [remoteNode, setRemoteNode]         = useState<RemoteNodeInfo | null>(null);
   const [remoteLoading, setRemoteLoading]   = useState(false);
   const [remoteError, setRemoteError]       = useState('');
@@ -1340,6 +1340,9 @@ const WalletPage: React.FC = () => {
 
           {/* Network + flip button */}
           <div className="flex flex-col items-end gap-1.5">
+            {isMainnet() ? (
+              <span className="px-2.5 py-1.5 rounded-xl border text-xs font-bold bg-green-500/10 border-green-500/40 text-green-400">🟢 Mainnet</span>
+            ) : (
             <button
               onClick={async () => {
                 const next = !isLiveMode;
@@ -1363,6 +1366,7 @@ const WalletPage: React.FC = () => {
               </svg>
               {isLiveMode ? '🟢 Mainnet' : '🟡 Testnet'}
             </button>
+            )}
             <div className={`text-xs text-right ${isLiveMode ? 'text-gray-500' : 'text-blue-300'}`}>
               {isLiveMode ? 'Coming soon' : `Ego Chain · ${formatVersion(appVersion)}`}
             </div>
@@ -2738,7 +2742,7 @@ const WalletPage: React.FC = () => {
 
                 {!useChangenow && (
                   <div className="bg-red-500/10 border border-red-500/40 rounded-xl px-4 py-3 text-xs text-red-300">
-                    ⚠️ <span className="font-semibold">Bridge not live yet.</span> Do NOT send real crypto to the address below — it is a placeholder. The Ego bridge launches at mainnet. Testnet only.
+                    ⚠️ <span className="font-semibold">Bridge not live yet.</span> Do NOT send real crypto to the address below — it is a placeholder. {isMainnet() ? '' : 'The Ego bridge launches at mainnet. Testnet only.'}
                   </div>
                 )}
                 <div className="bg-gray-900 rounded-xl p-4 space-y-2">
@@ -3045,7 +3049,7 @@ const WalletPage: React.FC = () => {
         <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4 backdrop-blur-sm" onClick={e => { if (e.target === e.currentTarget) setShowShield(false); }}>
           <div className="bg-gray-800 rounded-2xl p-6 w-full max-w-2xl border border-gray-700 shadow-2xl max-h-[90vh] overflow-y-auto">
             <div className="flex justify-between items-center mb-4">
-              <h3 className="text-lg font-bold">🛡 Shielded Pool <span className="ml-2 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-amber-500/20 text-amber-300">Testnet preview</span></h3>
+              <h3 className="text-lg font-bold">🛡 Shielded Pool <span className="ml-2 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-amber-500/20 text-amber-300">{isMainnet() ? 'Unaudited' : 'Testnet preview'}</span></h3>
               <button onClick={() => setShowShield(false)} className="text-gray-400 hover:text-white text-xl">✕</button>
             </div>
             <div className="grid grid-cols-3 gap-3 mb-4">
@@ -3067,7 +3071,7 @@ const WalletPage: React.FC = () => {
               later pays a note out to any address with a zero-knowledge proof, and nothing on the chain links
               the two. Notes come in fixed sizes of {SHIELD_DENOMINATIONS_EGOC.slice().reverse().join(', ')} EGOC so
               amounts cannot identify them. Proofs are hash-based STARKs, so there is no trusted setup and no
-              ceremony keys to trust. The circuit is unaudited; use it on the testnet only.
+              ceremony keys to trust. The circuit is unaudited{isMainnet() ? ', so only shield amounts you could afford to lose.' : '; use it on the testnet only.'}
             </div>
             {shieldMsg && (
               <div className="text-xs px-3 py-2 mb-3 rounded-lg bg-amber-500/15 text-amber-200 break-words">{shieldMsg}</div>
@@ -3527,7 +3531,7 @@ const WalletPage: React.FC = () => {
                   <div className="border-t border-gray-700/50" />
                   <div className="flex justify-between text-xs">
                     <div><span className="text-gray-500">Signature</span> <span className="text-gray-300">Ed25519 + Dilithium-2</span></div>
-                    <div><span className="text-gray-500">Network</span> <span className="text-blue-300">Testnet (chain_id=1)</span></div>
+                    <div><span className="text-gray-500">Network</span> <span className="text-blue-300">{isMainnet() ? 'Mainnet (chain_id=0)' : 'Testnet (chain_id=1)'}</span></div>
                   </div>
                 </div>
                 <div className="flex gap-3">
@@ -3741,7 +3745,7 @@ const WalletPage: React.FC = () => {
                     </div>
                     <div className="flex justify-between">
                       <span className="text-gray-400">Network</span>
-                      <span className="text-gray-300">Ego Testnet</span>
+                      <span className="text-gray-300">{isMainnet() ? 'Ego Mainnet' : 'Ego Testnet'}</span>
                     </div>
                   </div>
                   <button
@@ -3775,7 +3779,7 @@ const WalletPage: React.FC = () => {
               <div className="text-gray-500 text-xs mt-2 text-center">Scan to send EGOC</div>
             </div>
             <div className="bg-gray-900 rounded-xl p-4 mb-5 text-left">
-              <div className="text-xs text-gray-400 mb-1.5">Your Testnet Address</div>
+              <div className="text-xs text-gray-400 mb-1.5">Your {isMainnet() ? 'Mainnet' : 'Testnet'} Address</div>
               <div className="text-xs font-mono text-green-400 break-all leading-relaxed">{myAddress}</div>
             </div>
             <div className="grid grid-cols-2 gap-3">

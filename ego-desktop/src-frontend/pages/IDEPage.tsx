@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTheme, useWallet } from '../App';
-import { RPC_URL } from '../config';
+import { rpcUrl } from '../config';
 import Editor, { loader } from '@monaco-editor/react';
 import * as monaco from 'monaco-editor';
 import editorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker';
@@ -13,7 +13,7 @@ import { invoke } from '@tauri-apps/api/tauri';
 loader.config({ monaco });
 import { open as dialogOpen } from '@tauri-apps/api/dialog';
 import { readDir, readTextFile, writeTextFile, createDir, type FileEntry } from '@tauri-apps/api/fs';
-import { addrPrefix } from '../lib/network';
+import { addrPrefix, isMainnet, network } from '../lib/network';
 
 interface ProjectFile {
   name: string;
@@ -1217,7 +1217,6 @@ interface RightPanelProps {
   projectName: string;
 }
 
-const TESTNET_RPC = 'https://rpc.egoblockchain.com';
 
 function RightPanel({
   tab, onTabChange, compiling, compileResult, deployResult, deployLive, dryRunResult,
@@ -1377,34 +1376,18 @@ function RightPanel({
             {}
             <div>
               <div className="text-xs text-gray-400 font-semibold uppercase tracking-wider mb-1.5">Network</div>
-              <div className="flex rounded-lg overflow-hidden border border-gray-600">
-                <button
-                  onClick={() => onNetworkChange('testnet')}
-                  className={`flex-1 py-2 text-xs font-semibold transition-colors ${
-                    deployNetwork === 'testnet'
-                      ? 'bg-green-700/60 text-green-200 border-r border-green-600'
-                      : 'bg-gray-700/40 text-gray-400 hover:text-gray-200 border-r border-gray-600'
-                  }`}
-                >
-                  🧪 Testnet
-                </button>
-                <button
-                  disabled
-                  title="Mainnet is not live yet"
-                  className="flex-1 py-2 text-xs font-semibold bg-gray-700/40 text-gray-600 cursor-not-allowed"
-                >
-                  🌐 Mainnet (not live yet)
-                </button>
+              <div className="rounded-lg border border-green-600 bg-green-700/40 py-2 text-center text-xs font-semibold text-green-200">
+                {deployNetwork === 'mainnet' ? '🌐 Mainnet' : '🧪 Testnet'}
               </div>
             </div>
 
             {}
             <div className="bg-green-900/20 border border-green-700/50 rounded-lg px-3 py-2 space-y-0.5">
-              <div className="text-xs text-green-400 font-semibold">Testnet</div>
+              <div className="text-xs text-green-400 font-semibold">{deployNetwork === 'mainnet' ? 'Mainnet' : 'Testnet'}</div>
               <div className="text-[11px] text-green-600">
-                Deploy fee about 0.8 EGOC in testnet coins (stakers pay a tiny fraction). init() runs here first as a free check, so a contract that fails never costs the fee.
+                Deploy fee about 0.8 EGOC{deployNetwork === 'mainnet' ? '' : ' in testnet coins'} (stakers pay a tiny fraction). init() runs here first as a free check, so a contract that fails never costs the fee.
               </div>
-              <div className="text-[10px] text-gray-500 font-mono mt-0.5">{TESTNET_RPC}</div>
+              <div className="text-[10px] text-gray-500 font-mono mt-0.5">{rpcUrl()}</div>
             </div>
 
             {}
@@ -1415,16 +1398,6 @@ function RightPanel({
             </div>
 
             {}
-            {deployNetwork === 'mainnet' && (
-              <div>
-                <label className="text-xs text-gray-400 block mb-1">Node URL</label>
-                <input
-                  value={nodeUrl}
-                  onChange={(e) => onNodeUrlChange(e.target.value)}
-                  className="w-full bg-gray-700 text-white text-xs px-2 py-1.5 rounded border border-gray-600 focus:outline-none focus:border-blue-500"
-                />
-              </div>
-            )}
 
             {}
             <div>
@@ -1459,7 +1432,7 @@ function RightPanel({
               {deploying ? (
                 <><span className="animate-spin">🚀</span> Deploying...</>
               ) : (
-                '🧪 Deploy to Testnet'
+                deployNetwork === 'mainnet' ? '🌐 Deploy to Mainnet' : '🧪 Deploy to Testnet'
               )}
             </button>
 
@@ -1775,13 +1748,13 @@ export default function IDEPage() {
   const [previewContract, setPreviewContract] = useState('');
   const livePoll = useRef<number | null>(null);
   const [deploying, setDeploying] = useState(false);
-  const [deployNetwork, setDeployNetwork] = useState<DeployNetwork>('testnet');
+  const [deployNetwork, setDeployNetwork] = useState<DeployNetwork>(isMainnet() ? 'mainnet' : 'testnet');
   const [consoleLogs, setConsoleLogs] = useState<ConsoleLog[]>([]);
   const [rightTab, setRightTab] = useState<RightTab>('build');
   const [showTemplates, setShowTemplates] = useState(false);
   const [showNewProject, setShowNewProject] = useState(false);
   const [deleteConfirmPath, setDeleteConfirmPath] = useState<string | null>(null);
-  const [nodeUrl, setNodeUrl] = useState(RPC_URL);
+  const [nodeUrl, setNodeUrl] = useState(rpcUrl());
   const [initArgs, setInitArgs] = useState('');
   const [consoleOpen,   setConsoleOpen]   = useState(true);
   const [consoleHeight, setConsoleHeight] = useState(140);
@@ -1909,7 +1882,7 @@ export default function IDEPage() {
         },
         'ego.toml': {
           name: 'ego.toml',
-          content: `[project]\nname = "${name.toLowerCase().replace(/\s+/g, '-')}"\nversion = "0.1.0"\n\n[network]\ntestnet = "https://rpc.egoblockchain.com"\n`,
+          content: `[project]\nname = "${name.toLowerCase().replace(/\s+/g, '-')}"\nversion = "0.1.0"\n\n[network]\n${network().name} = "${rpcUrl()}"\n`,
           language: 'ini',
         },
       },

@@ -4,7 +4,7 @@ use crate::ledger::{LedgerBlock, LedgerTx};
 use std::collections::BTreeMap;
 
 #[cfg(not(test))]
-pub const PIN_FROM: Option<u64> = Some(70623);
+pub const PIN_FROM: Option<u64> = Some(crate::net::at(70_623, 1));
 #[cfg(not(test))]
 pub const REQUIRE_PINNED_FROM: Option<u64> = None;
 #[cfg(test)]

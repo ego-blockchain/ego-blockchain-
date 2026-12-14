@@ -195,7 +195,7 @@ fn holds_status(params: &Value) -> RpcResult {
 mod tests {
     use super::*;
 
-    const ADDR: &str = "egot1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq";
+    const ADDR: &str = sys_addr!("qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq");
 
     #[test]
     fn requests_name_a_real_address() {

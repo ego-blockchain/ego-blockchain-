@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ledger::LedgerTx;
 
-pub const NAMES_FROM_HEIGHT: u64 = 276_251;
+pub const NAMES_FROM_HEIGHT: u64 = crate::net::at(276_251, 1_301);
 pub const FEE_PER_YEAR_UEGOC: u64 = 5_000_000;
 pub const YEAR_SECS: i64 = 365 * 86_400;
 pub const GRACE_SECS: i64 = 30 * 86_400;
@@ -393,7 +393,7 @@ mod tests {
     }
 
     fn addr(c: char) -> String {
-        format!("egot1{}", c.to_string().repeat(38))
+        format!("{}{}", crate::net::ADDR_PREFIX, c.to_string().repeat(38))
     }
 
     fn run(store: &mut BTreeMap<Vec<u8>, Vec<u8>>, height: u64, ts: i64, txs: &[LedgerTx]) {

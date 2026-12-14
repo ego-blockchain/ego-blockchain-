@@ -1031,12 +1031,12 @@ mod tests {
     use super::*;
 
     const EGOC: u64 = 1_000_000;
-    const ALICE: &str = "egot1alice00000000000000000000000000000000000";
-    const A: &str = "egot1thiefa0000000000000000000000000000000000";
-    const B: &str = "egot1thiefb0000000000000000000000000000000000";
-    const EXCHANGE: &str = "egot1exchange00000000000000000000000000000000";
-    const REQ: &str = "egot1requester000000000000000000000000000000";
-    const V1: &str = "egot1voter10000000000000000000000000000000000";
+    const ALICE: &str = sys_addr!("alice00000000000000000000000000000000000");
+    const A: &str = sys_addr!("thiefa0000000000000000000000000000000000");
+    const B: &str = sys_addr!("thiefb0000000000000000000000000000000000");
+    const EXCHANGE: &str = sys_addr!("exchange00000000000000000000000000000000");
+    const REQ: &str = sys_addr!("requester000000000000000000000000000000");
+    const V1: &str = sys_addr!("voter10000000000000000000000000000000000");
 
     fn ev(n: u64, from: &str, to: &str, amount: u64) -> Event {
         Event { height: n, pos: 0, hash: format!("0x{:064x}", n), from: from.into(), to: to.into(), amount, fee: 0, unstake: false }
@@ -1049,7 +1049,7 @@ mod tests {
     #[test]
     fn the_docs_example_traces_to_one_hundred_and_seven_hundred() {
         let events = vec![
-            ev(1, "egot1earlier000000000000000000000000000000000", A, 200 * EGOC),
+            ev(1, sys_addr!("earlier000000000000000000000000000000000"), A, 200 * EGOC),
             ev(2, ALICE, A, 1_000 * EGOC),
             ev(3, A, B, 700 * EGOC),
             ev(4, A, EXCHANGE, 400 * EGOC),
@@ -1068,7 +1068,7 @@ mod tests {
         let events = vec![
             ev(2, ALICE, A, 1_000 * EGOC),
             ev(3, A, EXCHANGE, 1_000 * EGOC),
-            ev(4, "egot1payer00000000000000000000000000000000000", A, 500 * EGOC),
+            ev(4, sys_addr!("payer00000000000000000000000000000000000"), A, 500 * EGOC),
         ];
         let now = |a: &str| if a == A { 500 * EGOC } else { 0 };
         assert!(trace(ALICE, &[h(2)], &[], &events, &now, &|_| false).unwrap().is_empty());
@@ -1076,9 +1076,9 @@ mod tests {
 
     #[test]
     fn a_trail_into_the_shielded_pool_ends_there() {
-        let events = vec![ev(2, ALICE, A, 1_000 * EGOC), ev(3, A, "egot1shieldedpool000000000000000000000000000", 600 * EGOC)];
+        let events = vec![ev(2, ALICE, A, 1_000 * EGOC), ev(3, A, sys_addr!("shieldedpool000000000000000000000000000"), 600 * EGOC)];
         let now = |a: &str| if a == A { 400 * EGOC } else { 0 };
-        let got = trace(ALICE, &[h(2)], &[h(3)], &events, &now, &|a| a.starts_with("egot1shielded")).unwrap();
+        let got = trace(ALICE, &[h(2)], &[h(3)], &events, &now, &|a| a.starts_with(sys_addr!("shielded"))).unwrap();
         assert_eq!(got, vec![(A.to_string(), 400 * EGOC)]);
     }
 

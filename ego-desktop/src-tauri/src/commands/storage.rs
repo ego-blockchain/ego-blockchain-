@@ -154,14 +154,14 @@ const STORAGE_PLANS: [(&str, u64, f64, f64, u64); 5] = [
     ("Ultra", 2048, 7.99, 79.90, BIG_PLANS_FROM_HEIGHT),
     ("Mega", 10240, 39.99, 399.90, BIG_PLANS_FROM_HEIGHT),
 ];
-pub const BIG_PLANS_FROM_HEIGHT: u64 = 109_635;
+pub const BIG_PLANS_FROM_HEIGHT: u64 = crate::net::at(109_635, 1_301);
 
 const PLAN_PRICE_CUTS: [(&str, f64, f64); 3] = [
     ("Basic", 0.59, 5.90),
     ("Pro", 1.49, 14.90),
     ("Max", 3.99, 39.90),
 ];
-pub const PLAN_PRICE_CUT_FROM_HEIGHT: u64 = 176_000;
+pub const PLAN_PRICE_CUT_FROM_HEIGHT: u64 = crate::net::at(176_000, 1_301);
 
 fn plan_at(name: &str, height: u64) -> Option<(u64, f64, f64)> {
     let (_, gb, monthly, annual, _) = STORAGE_PLANS.iter().find(|(n, .., from)| *n == name && height >= *from)?;

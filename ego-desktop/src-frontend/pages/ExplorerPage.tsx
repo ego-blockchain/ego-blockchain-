@@ -5,7 +5,7 @@ import Pagination from '../components/Pagination';
 import { txDisplayAmount } from '../constants';
 import { open as openUrl } from '@tauri-apps/api/shell';
 import { txUrl, blockUrl, addressUrl, searchUrl } from '../config';
-import { sysAddr } from '../lib/network';
+import { sysAddr, isMainnet } from '../lib/network';
 
 type DetailRow = { label: string; val: string; mono?: boolean; href?: string };
 
@@ -474,7 +474,7 @@ const ExplorerPage: React.FC = () => {
     { label: 'Transactions',   val: netStats ? netStats.total_transactions.toString() : '—' },
     { label: 'Files Stored',   val: netStats ? netStats.total_files_stored.toString() : '—' },
     { label: 'Active Nodes',   val: netStats ? netStats.node_count.toString() : '—', highlight: true },
-    { label: 'Network',        val: netStats?.network ?? 'Testnet' },
+    { label: 'Network',        val: netStats?.network ?? (isMainnet() ? 'Mainnet' : 'Testnet') },
   ];
 
   return (

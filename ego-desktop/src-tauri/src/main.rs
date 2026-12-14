@@ -506,6 +506,7 @@ const SERVER_FLAGS: [&str; 2] = ["--server", "--headless"];
 enum CliCommand {
     Address,
     RecoveryPhrase,
+    GenesisEntry,
     Help,
 }
 
@@ -517,6 +518,7 @@ fn cli_command(args: &[String]) -> Option<CliCommand> {
     args.iter().find_map(|a| match a.as_str() {
         "--address" => Some(CliCommand::Address),
         "--recovery-phrase" => Some(CliCommand::RecoveryPhrase),
+        "--genesis-entry" => Some(CliCommand::GenesisEntry),
         "--help" | "-h" => Some(CliCommand::Help),
         _ => None,
     })
@@ -564,6 +566,7 @@ fn run_cli(command: CliCommand) -> i32 {
             println!("  --server            run the full node with no window, for servers and computers without a screen");
             println!("  --address           print this computer's wallet address");
             println!("  --recovery-phrase   print the 24 words that restore this computer's wallet");
+            println!("  --genesis-entry     print this computer's line for the starting validator list");
             println!();
             println!("EGO_DATA_DIR sets the data folder. Press Ctrl+C to stop a node started with --server.");
             0
@@ -577,6 +580,16 @@ fn run_cli(command: CliCommand) -> i32 {
             println!("{address}");
             0
         }
+        CliCommand::GenesisEntry => match crate::genesis::local_entry() {
+            Some(entry) => {
+                println!("{}", serde_json::to_string(&entry).unwrap_or_default());
+                0
+            }
+            None => {
+                eprintln!("This computer has no Ego wallet yet. Start the node once with --server, or open Ego Desktop, to create one.");
+                1
+            }
+        },
         CliCommand::RecoveryPhrase => {
             let ledger = crate::ledger::Ledger::load();
             if ledger.address.is_empty() {

@@ -558,6 +558,7 @@ pub async fn get_earn_guide() -> Result<EarnGuide, EgoDesktopError> {
 
 #[cfg(test)]
 mod earn_guide_tests {
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn a_host_gets_its_part_of_each_plan() {
         let share = crate::storage_pay::SHARE_PERCENT as f64 / 100.0 / crate::storage_pay::PLAN_HOSTS as f64;

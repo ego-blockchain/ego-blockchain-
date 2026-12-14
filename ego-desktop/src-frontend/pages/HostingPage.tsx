@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { isMainnet } from '../lib/network';
 import { invoke } from '@tauri-apps/api/tauri';
 import { open as dialogOpen } from '@tauri-apps/api/dialog';
 import { readDir } from '@tauri-apps/api/fs';
@@ -1260,7 +1261,7 @@ const HostingPage: React.FC = () => {
         <div>
           <h2 className="text-xl font-bold flex items-center gap-2">
             Web Hosting
-            <span className="text-[11px] font-semibold text-yellow-300 bg-yellow-500/10 border border-yellow-500/30 rounded-full px-2 py-0.5">Testnet</span>
+            <span className="text-[11px] font-semibold text-yellow-300 bg-yellow-500/10 border border-yellow-500/30 rounded-full px-2 py-0.5">{isMainnet() ? 'Beta' : 'Testnet'}</span>
           </h2>
           <p className="text-sm text-gray-400 mt-1">
             Publish websites on the Ego network with a .eo name or your own domain.
@@ -1270,7 +1271,7 @@ const HostingPage: React.FC = () => {
       </div>
 
       <div className="bg-yellow-500/10 border border-yellow-500/30 rounded-xl px-4 py-3 text-xs text-yellow-200/90">
-        Hosting runs on the Ego testnet and is still being tested. Keep your own copy of every site you publish here.
+        {isMainnet() ? 'Hosting is new and still being tested.' : 'Hosting runs on the Ego testnet and is still being tested.'} Keep your own copy of every site you publish here.
       </div>
 
       <BrowserBar />

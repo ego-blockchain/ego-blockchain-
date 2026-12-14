@@ -48,7 +48,7 @@ pub fn miner_fee_share(tx_fees: u64)       -> u64 { tx_fees * MINER_FEE_PCT / 10
 pub fn contributor_fee_share(tx_fees: u64) -> u64 { tx_fees - miner_fee_share(tx_fees) }
 
 pub const SAFU_PCT: u64 = 3;
-pub const SAFU_FROM_HEIGHT: u64 = 228_401;
+pub const SAFU_FROM_HEIGHT: u64 = crate::net::at(228_401, 1_301);
 
 pub fn safu_share_from(from_height: u64, height: u64, amount: u64) -> u64 {
     if height < from_height {
@@ -264,7 +264,7 @@ pub fn staking_reward_uegoc(principal_uegoc: u64, lock_days: u32, secs: u64) -> 
         / (10_000u128 * SECONDS_PER_YEAR as u128)) as u64
 }
 
-pub const NODE_STAKE_FROM_HEIGHT: u64 = 93_728;
+pub const NODE_STAKE_FROM_HEIGHT: u64 = crate::net::at(93_728, 1_301);
 
 pub fn node_staking_bonus_uegoc(principal_uegoc: u64, lock_days: u32, online_secs: u64) -> u64 {
     staking_reward_uegoc(principal_uegoc, lock_days, online_secs)

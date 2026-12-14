@@ -100,6 +100,7 @@ mod tests {
         assert!(name_param(&json!({})).is_err());
     }
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn fixed_vectors_for_the_phone() {
         let kp = ego_core::KeyPair::from_bytes(&[5; 32]).unwrap();

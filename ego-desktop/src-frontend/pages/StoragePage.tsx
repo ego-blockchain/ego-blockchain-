@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { isMainnet } from '../lib/network';
 import { invoke } from '@tauri-apps/api/tauri';
 import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/api/dialog';
@@ -581,7 +582,7 @@ const StoragePage: React.FC = () => {
               <div className="bg-black/30 rounded-xl p-3 text-xs text-gray-400 mb-4">
                 Reward rate right now: <span className="text-green-400 font-semibold">{metrics ? `${fmtRate(ratePerGb)} EGOC / GB / day` : '…'}</span>
                 {usdPerGb > 0 && <> (a ${fmtRate(usdPerGb)} per GB per day target, paid in EGOC at the current price)</>}
-                {' '}— earned only for space other people's files actually use, on testnet right now.
+                {' '}— earned only for space other people's files actually use{isMainnet() ? '.' : ', on testnet right now.'}
                 &nbsp;Files stored by others are AES-256-GCM encrypted and you cannot read their contents.
               </div>
               <button
@@ -668,8 +669,9 @@ const StoragePage: React.FC = () => {
         <div className="p-5">
           <div className="mb-4 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
             <span className="font-semibold text-amber-300">🧪 Ego Storage is still in testing.</span>{' '}
-            Plans are paid with testnet EGUSD, and your plan works for real while it runs: upload, open, share and
-            delete your files any time. Keep your own copy of anything important until the main network launches.
+            {isMainnet()
+              ? 'Plans are paid with EGUSD: upload, open, share and delete your files any time. Keep your own copy of anything important.'
+              : 'Plans are paid with testnet EGUSD, and your plan works for real while it runs: upload, open, share and delete your files any time. Keep your own copy of anything important until the main network launches.'}
           </div>
           {step === 'idle' && (() => {
             const usedBytes  = files.filter(f => f.status === 'Active' || f.status === 'PendingSync').reduce((s, f) => s + f.original_size, 0);

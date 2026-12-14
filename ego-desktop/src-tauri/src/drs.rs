@@ -4,9 +4,9 @@ use rocksdb::{WriteBatch, DB};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const CHECKIN_FROM_HEIGHT: u64 = 32_000;
-pub const DRS_FROM_HEIGHT: u64 = 32_601;
-pub const FAST_START_HEIGHT: u64 = 32_350;
+pub const CHECKIN_FROM_HEIGHT: u64 = crate::net::at(32_000, 100);
+pub const DRS_FROM_HEIGHT: u64 = crate::net::at(32_601, 701);
+pub const FAST_START_HEIGHT: u64 = crate::net::at(32_350, 450);
 const FAST_START_RECOUNT_MAX: u64 = 100_000;
 
 pub fn min_streak(period: u64) -> u32 {
@@ -14,7 +14,7 @@ pub fn min_streak(period: u64) -> u32 {
 }
 pub const EPOCH: u64 = 100;
 pub const SHORT_EPOCH: u64 = 20;
-pub const SHORT_EPOCH_FROM_HEIGHT: u64 = 40_601;
+pub const SHORT_EPOCH_FROM_HEIGHT: u64 = crate::net::at(40_601, 1_301);
 const SHORT_EPOCH_FIRST: u64 = (SHORT_EPOCH_FROM_HEIGHT - 1) / EPOCH;
 const _: () = assert!(SHORT_EPOCH_FROM_HEIGHT % EPOCH == 1);
 pub const SHORT_READY_DEADLINE: u64 = 18;
@@ -26,28 +26,28 @@ pub const WIDE_COMMITTEE: usize = 8;
 pub const WIDE_POOL_MIN: usize = 16;
 pub const WIDE_COMMITTEE_FROM_HEIGHT: u64 = SHORT_EPOCH_FROM_HEIGHT;
 pub const WIDE_LAST_MAKERS_KEEP: usize = 32;
-pub const DRAW_V2_FROM_HEIGHT: u64 = 32_640;
-pub const READY_V2_EPOCH: u64 = 328;
-pub const READY_V3_EPOCH: u64 = 329;
-pub const DRAW_V3_FROM_HEIGHT: u64 = 32_851;
+pub const DRAW_V2_FROM_HEIGHT: u64 = crate::net::at(32_640, 740);
+pub const READY_V2_EPOCH: u64 = crate::net::at(328, 9);
+pub const READY_V3_EPOCH: u64 = crate::net::at(329, 10);
+pub const DRAW_V3_FROM_HEIGHT: u64 = crate::net::at(32_851, 951);
 pub const LAST_MAKERS_KEEP: usize = 16;
-pub const SPLIT_FROM_HEIGHT: u64 = 32_901;
-pub const TENDERMINT_FROM_HEIGHT: u64 = 33_101;
-pub const SKIP_FROM_HEIGHT: u64 = 39_523;
-pub const WIDEN_FROM_HEIGHT: u64 = 42_292;
+pub const SPLIT_FROM_HEIGHT: u64 = crate::net::at(32_901, 1_001);
+pub const TENDERMINT_FROM_HEIGHT: u64 = crate::net::at(33_101, 1_201);
+pub const SKIP_FROM_HEIGHT: u64 = crate::net::at(39_523, 1_201);
+pub const WIDEN_FROM_HEIGHT: u64 = crate::net::at(42_292, 1_301);
 pub const WIDEN_FROM_ATTEMPT: u32 = 2;
 pub const WIDEN_ANCHORED_ATTEMPTS: u32 = 32;
-pub const WIDEN_V2_FROM_HEIGHT: u64 = 42_311;
+pub const WIDEN_V2_FROM_HEIGHT: u64 = crate::net::at(42_311, 1_301);
 pub const WIDEN_V2_ANCHORED_ATTEMPTS: u32 = 8;
-pub const TM_CARRY_FROM_HEIGHT: u64 = 42_397;
+pub const TM_CARRY_FROM_HEIGHT: u64 = crate::net::at(42_397, 1_301);
 const TM_CARRY_EPOCHS: u64 = 16;
-pub const LIVE_SEATS_FROM_HEIGHT: u64 = 79_841;
+pub const LIVE_SEATS_FROM_HEIGHT: u64 = crate::net::at(79_841, 1_301);
 const LIVE_SEAT_EPOCHS: u64 = 3;
-pub const PROVEN_DRAW_FROM_HEIGHT: u64 = 300_401;
+pub const PROVEN_DRAW_FROM_HEIGHT: u64 = crate::net::at(300_401, 1_301);
 pub const PROVEN_WIDE_EVERY: u32 = 4;
 const WIDEN_READY_EPOCHS: u64 = 8;
 const WIDEN_MAX_OUTSIDERS: usize = 512;
-pub const RULE_CHANGES: &[u64] = &[32_801, 32_901, DRAW_V3_FROM_HEIGHT, SPLIT_FROM_HEIGHT, PAY_V2_READY_FROM_HEIGHT, MACHINE_READY_FROM_HEIGHT, MACHINE_RESERVE_READY_FROM_HEIGHT, SAFU_READY_FROM_HEIGHT, RANDAO_V2_READY_FROM_HEIGHT, PROVEN_DRAW_READY_FROM_HEIGHT];
+pub const RULE_CHANGES: &[u64] = &[crate::net::at(32_801, 901), crate::net::at(32_901, 1_001), DRAW_V3_FROM_HEIGHT, SPLIT_FROM_HEIGHT, PAY_V2_READY_FROM_HEIGHT, MACHINE_READY_FROM_HEIGHT, MACHINE_RESERVE_READY_FROM_HEIGHT, SAFU_READY_FROM_HEIGHT, RANDAO_V2_READY_FROM_HEIGHT, PROVEN_DRAW_READY_FROM_HEIGHT];
 
 pub const PROVEN_DRAW_READY_FROM_HEIGHT: u64 = PROVEN_DRAW_FROM_HEIGHT.saturating_add(SHORT_EPOCH);
 pub const RANDAO_V2_FROM_HEIGHT: u64 = u64::MAX;
@@ -63,7 +63,7 @@ pub fn ready_version(epoch: u64) -> u32 {
     1 + RULE_CHANGES.iter().filter(|h| **h <= first).count() as u32
 }
 
-pub const EARLY_SAFU_READY_FROM_HEIGHT: u64 = 224_061;
+pub const EARLY_SAFU_READY_FROM_HEIGHT: u64 = crate::net::at(224_061, SAFU_READY_FROM_HEIGHT);
 
 pub fn early_safu_ready_message(epoch: u64, seed: &str) -> Option<Vec<u8>> {
     let first = epoch_start(epoch);
@@ -71,9 +71,9 @@ pub fn early_safu_ready_message(epoch: u64, seed: &str) -> Option<Vec<u8>> {
         .contains(&first)
         .then(|| format!("ego/ready/v{}:{epoch}:{seed}", ready_version(epoch) + 1).into_bytes())
 }
-pub const MISS_RULE_FROM_HEIGHT: u64 = 32_750;
+pub const MISS_RULE_FROM_HEIGHT: u64 = crate::net::at(32_750, 0);
 pub const MISS_LIMIT: u32 = 2;
-pub const MISS_RULE_UNTIL_HEIGHT: u64 = 32_766;
+pub const MISS_RULE_UNTIL_HEIGHT: u64 = crate::net::at(32_766, 0);
 
 pub fn miss_rule_active(height: u64) -> bool {
     (MISS_RULE_FROM_HEIGHT..MISS_RULE_UNTIL_HEIGHT).contains(&height)
@@ -94,7 +94,7 @@ pub const MAX_WITNESSES: usize = 32;
 pub const MAX_COVERAGE_PROOFS_PER_BLOCK: usize = 512;
 pub const TX_COVERAGE_BATCH: &str = "coverage_batch";
 pub const NODE_REWARD_PER_DAY_UEGOC: u64 = 50_000 * 1_000_000;
-pub const CHECKIN_HALVING_START_TS: i64 = 1_792_382_606;
+pub const CHECKIN_HALVING_START_TS: i64 = if cfg!(feature = "mainnet") { crate::net::GENESIS_TS } else { 1_792_382_606 };
 pub const CHECKIN_HALVING_SECS: i64 = 1_461 * 86_400;
 
 pub fn node_reward_per_day_at(at: i64) -> u64 {
@@ -102,9 +102,9 @@ pub fn node_reward_per_day_at(at: i64) -> u64 {
     if era >= 64 { 0 } else { NODE_REWARD_PER_DAY_UEGOC >> era }
 }
 
-pub const NODE_PAY_V2_FROM_HEIGHT: u64 = 117_781;
+pub const NODE_PAY_V2_FROM_HEIGHT: u64 = crate::net::at(117_781, 1_301);
 pub const PAY_V2_READY_FROM_HEIGHT: u64 = NODE_PAY_V2_FROM_HEIGHT + SHORT_EPOCH;
-pub const PAY_V2_RESTART_HEIGHT: u64 = 117_786;
+pub const PAY_V2_RESTART_HEIGHT: u64 = crate::net::at(117_786, 1_301);
 const _: () = assert!((NODE_PAY_V2_FROM_HEIGHT - SHORT_EPOCH_FROM_HEIGHT) % SHORT_EPOCH == 0);
 const PAY_V2_CLEAR_MAX: usize = 1_000_000;
 pub const NODE_REWARD_V2_PER_DAY_UEGOC: u64 = 13_689_253_948;
@@ -114,7 +114,7 @@ pub const EARLY_RANKS: u64 = 100;
 pub const MIDDLE_RANKS: u64 = 1_000;
 pub const LATE_RANKS: u64 = 10_000;
 
-pub const MACHINE_RULE_FROM_HEIGHT: u64 = 192_341;
+pub const MACHINE_RULE_FROM_HEIGHT: u64 = crate::net::at(192_341, 1_301);
 pub const MACHINE_READY_FROM_HEIGHT: u64 = MACHINE_RULE_FROM_HEIGHT.saturating_add(SHORT_EPOCH);
 const _: () = assert!(MACHINE_RULE_FROM_HEIGHT == u64::MAX || (MACHINE_RULE_FROM_HEIGHT - SHORT_EPOCH_FROM_HEIGHT) % SHORT_EPOCH == 0);
 pub const TX_MACHINE_BIND: &str = "machine_bind";
@@ -122,7 +122,7 @@ pub const NODES_PAID_PER_MACHINE: usize = 2;
 pub const MACHINE_IDLE_SECS: i64 = 7 * 86_400;
 pub const MACHINE_REBIND_SECS: i64 = CHECKIN_INTERVAL_SECS;
 pub const MACHINE_BIND_RETRY_SECS: i64 = 600;
-pub const MACHINE_RESERVE_FROM_HEIGHT: u64 = 193_781;
+pub const MACHINE_RESERVE_FROM_HEIGHT: u64 = crate::net::at(193_781, 1_301);
 pub const MACHINE_RESERVE_READY_FROM_HEIGHT: u64 = MACHINE_RESERVE_FROM_HEIGHT.saturating_add(SHORT_EPOCH);
 const _: () = assert!(MACHINE_RESERVE_FROM_HEIGHT == u64::MAX || (MACHINE_RESERVE_FROM_HEIGHT - SHORT_EPOCH_FROM_HEIGHT) % SHORT_EPOCH == 0);
 pub const MACHINE_RESERVE_WEIGHT: u64 = 1;
@@ -2658,6 +2658,7 @@ mod tests {
         assert!(skipped_before(&g, 9, "z").is_empty(), "a maker outside the group skips nobody");
     }
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn the_missed_turn_rule_only_ever_applied_between_32750_and_32765() {
         let h = MISS_RULE_FROM_HEIGHT + 1;
@@ -2777,6 +2778,7 @@ mod tests {
         assert!(c.iter().all(|a| members.contains(a)));
     }
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn short_epochs_follow_the_last_long_one_without_a_gap() {
         let s = SHORT_EPOCH_FROM_HEIGHT;
@@ -2928,6 +2930,7 @@ mod tests {
         assert_eq!(seats, recent.iter().cloned().collect::<BTreeSet<_>>(), "the seats outside the pool rotate among the recent nodes");
     }
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn before_the_switch_any_registered_node_can_take_a_seat() {
         let h = LIVE_SEATS_FROM_HEIGHT - 1;
@@ -3086,6 +3089,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn a_stuck_three_node_pool_hands_the_block_to_nodes_outside_it() {
         let (ov, pool, others, h) = stuck_pool_network();
@@ -3139,6 +3143,7 @@ mod tests {
         assert!(finished_at.is_some(), "an outside node that answers finishes the block");
     }
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn two_of_three_pool_members_unable_still_end_in_a_committee_of_three_that_answer() {
         let (ov, pool, others, h) = stuck_pool_network_with(2);
@@ -3157,6 +3162,7 @@ mod tests {
         assert!(at >= WIDEN_FROM_ATTEMPT + WIDEN_ANCHORED_ATTEMPTS, "only whole new committees can leave both out (finished at {at})");
     }
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn from_the_second_rule_four_seat_committees_get_no_outside_seat_and_fresh_ones_come_sooner() {
         let v1 = WIDEN_V2_FROM_HEIGHT - 1;
@@ -3217,6 +3223,7 @@ mod tests {
         assert_eq!(tm_ready_members(&ov, epoch_start(e0 + 3)), vec!["egot1carry1", "egot1carry2", "egot1carry5"], "with three ready, only they are drawn");
     }
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn from_the_carry_rule_thin_epochs_reach_back_until_three_have_been_ready() {
         let mut ov = Ov::memory();
@@ -3290,6 +3297,7 @@ mod tests {
         assert!(total <= b && total + 16 >= b, "the whole budget is paid out: {total} vs {b}");
     }
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn readiness_is_signed_for_the_rules_the_node_runs() {
         assert_eq!(ready_message(READY_V2_EPOCH - 1, "s"), b"ego/ready/v1:327:s".to_vec());
@@ -3355,7 +3363,7 @@ mod tests {
 }
 
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "mainnet")))]
 mod node_pay_v2_tests {
     use super::*;
 
@@ -3888,6 +3896,7 @@ mod node_pay_v2_tests {
 mod early_safu_ready_tests {
     use super::*;
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn both_signing_ways_count_only_between_the_two_switches() {
         let first = epoch_of(EARLY_SAFU_READY_FROM_HEIGHT);

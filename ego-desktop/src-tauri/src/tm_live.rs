@@ -1804,6 +1804,7 @@ mod tests {
         assert!(!too_far_behind_to_vote(39_865, 0), "with no word of the network a node is not held back");
     }
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn a_peer_counts_as_able_wherever_its_version_draws_the_same_committees() {
         let me = "egot1me";

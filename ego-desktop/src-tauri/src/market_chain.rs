@@ -345,8 +345,6 @@ const PENDING_SCAN_LIMIT: usize = 64;
 #[cfg(not(feature = "mainnet"))]
 const ARBITER_SCHEDULE: &[(u64, &[&str])] =
     &[(0, &["egot1ypxxgvy0y5g8gynm3y2tkegzggs64rcts5dq7sl8"])];
-#[cfg(feature = "mainnet")]
-const ARBITER_SCHEDULE: &[(u64, &[&str])] = &[];
 
 const BODY_DOMAIN: &[u8] = b"ego/market/body/v1:";
 const SETTLE_DOMAIN: &[u8] = b"ego/market/settle/v1:";
@@ -403,8 +401,22 @@ pub fn current_arbiters<R: Reader + ?Sized>(reader: &R, height: u64) -> Vec<Stri
         .collect()
 }
 
-pub fn arbiters_at(height: u64) -> &'static [&'static str] {
+#[cfg(feature = "mainnet")]
+fn arbiter_schedule() -> &'static [(u64, &'static [&'static str])] {
+    static SCHEDULE: std::sync::OnceLock<Vec<(u64, &'static [&'static str])>> = std::sync::OnceLock::new();
+    SCHEDULE.get_or_init(|| {
+        let list: Vec<&'static str> = crate::pool_chain::genesis_keys().arbiters.iter().map(|a| a.as_str()).collect();
+        vec![(0, &*Box::leak(list.into_boxed_slice()))]
+    })
+}
+
+#[cfg(not(feature = "mainnet"))]
+fn arbiter_schedule() -> &'static [(u64, &'static [&'static str])] {
     ARBITER_SCHEDULE
+}
+
+pub fn arbiters_at(height: u64) -> &'static [&'static str] {
+    arbiter_schedule()
         .iter()
         .rev()
         .find(|(from, _)| height >= *from)
@@ -3042,7 +3054,7 @@ mod tests {
     #[test]
     fn the_escrow_address_is_reserved_and_shaped_like_the_pool() {
         assert_eq!(MARKET_ESCROW_ADDR.len(), crate::shielded_chain::SHIELDED_POOL_ADDR.len());
-        assert!(MARKET_ESCROW_ADDR.starts_with("egot1"));
+        assert!(MARKET_ESCROW_ADDR.starts_with(crate::net::ADDR_PREFIX));
         assert!(crate::ledger::is_reserved_system_source(MARKET_ESCROW_ADDR));
     }
 
@@ -3734,6 +3746,7 @@ mod tests {
         assert_eq!(median(&mut [i64::MAX, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]), 15);
     }
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn the_settle_message_names_the_chain_trade_outcome_and_role() {
         let id = format!("0x{}", "cd".repeat(32));
@@ -4404,6 +4417,7 @@ mod tests {
         assert_eq!(trade_limits("USDT-ERC20").0, 1);
     }
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn the_default_arbiter_list_is_not_empty() {
         assert!(!arbiters_at(0).is_empty());
@@ -4426,7 +4440,7 @@ mod tests {
             height: h,
             hash: format!("{:0>64x}", h),
             prev_hash: format!("{:0>64x}", h - 1),
-            miner: "egot1miner".into(),
+            miner: sys_addr!("miner").into(),
             timestamp: t0 + (h - base) as i64 * 60,
             tx_count: n,
             ..crate::ledger::LedgerBlock::default()

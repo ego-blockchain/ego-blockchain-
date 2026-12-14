@@ -38,11 +38,15 @@ mod id {
     pub const SEED_PEERS: &str = include_str!("../seed_peers_mainnet.txt");
     pub const VERSION_MANIFEST_URL: &str = "https://egoblockchain.com/version-mainnet.json";
     pub const ORACLE_RPCS: &[&str] = &["https://rpc-mainnet.egoblockchain.com"];
-    pub const GENESIS_HASH: &str = "722600082e558a8b61cd4ba6b511188fa3d57e980ab1c597adf2428c854fb6e2";
+    pub const GENESIS_HASH: &str = "89903d1f53e78f92f7f2e88e53f407a72efaf6e589407bd94c8bfc5f6529240a";
     pub const GENESIS_TS: i64 = 0;
 }
 
 pub use id::*;
+
+pub const fn at(testnet: u64, mainnet: u64) -> u64 {
+    if cfg!(feature = "mainnet") { mainnet } else { testnet }
+}
 
 #[cfg(not(feature = "mainnet"))]
 macro_rules! sys_addr {

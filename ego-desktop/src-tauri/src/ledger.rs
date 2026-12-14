@@ -1710,7 +1710,7 @@ pub(crate) fn check_contract_commitment(tx: &LedgerTx) -> Result<(), String> {
     }
 }
 
-pub const CALL_TARGET_SIGNED_FROM_HEIGHT: u64 = 296_241;
+pub const CALL_TARGET_SIGNED_FROM_HEIGHT: u64 = crate::net::at(296_241, 1);
 
 pub(crate) fn check_call_target(tx: &LedgerTx) -> Result<(), String> {
     if tx.tx_type == "call" && tx.to != tx.contract_addr {
@@ -2146,8 +2146,8 @@ fn verify_sender_binding(tx: &LedgerTx, ed_pk: &[u8; 32], msg: &[u8], dilithium_
     Ok(())
 }
 
-pub const TX_V3_FROM_HEIGHT: u64 = 30_000;
-pub const TX_V2_UNTIL_HEIGHT: u64 = 40_000;
+pub const TX_V3_FROM_HEIGHT: u64 = crate::net::at(30_000, 1);
+pub const TX_V2_UNTIL_HEIGHT: u64 = crate::net::at(40_000, 1);
 pub const MAX_MEMO_BYTES: usize = 256;
 
 pub fn tx_version_for_height(height: u64) -> u8 {
@@ -2462,6 +2462,7 @@ mod tx_v3_tests {
         assert!(verify_confirmed_tx_sig(&retyped).is_err());
     }
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn versions_switch_at_their_heights() {
         let v2 = LedgerTx { tx_version: 2, ..LedgerTx::default() };
