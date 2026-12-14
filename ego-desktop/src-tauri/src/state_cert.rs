@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub const STATE_CERT_FROM_HEIGHT: u64 = crate::net::at(32_650, 750);
-pub const CERT_DRAW_V2_FROM_HEIGHT: u64 = crate::net::at(32_815, 915);
+pub const CERT_DRAW_V2_FROM_HEIGHT: u64 = crate::net::at(32_815, STATE_CERT_FROM_HEIGHT);
 pub const CERT_RETRY_BLOCKS: u64 = 300;
 pub const CERT_FALLBACK_BLOCKS: u64 = 2_000;
 pub const CERT_COMMITTEE: usize = 128;
@@ -932,6 +932,7 @@ mod tests {
         ready.iter().map(|i| pops[*i].clone()).collect()
     }
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn an_unsigned_checkpoint_is_redrawn_from_the_nodes_that_answer() {
         let blk = |h: u64, ts: i64| LedgerBlock { height: h, timestamp: ts, hash: format!("{h:064x}"), ..LedgerBlock::default() };
@@ -957,6 +958,29 @@ mod tests {
         assert!(apply_block(&mut ov, &blk(CERT_DRAW_V2_FROM_HEIGHT + CERT_RETRY_BLOCKS, 50), &[], "s"), "still unsigned after the retry interval: draw again");
         ov.commit_memory();
         assert_eq!(load_open(&ov).unwrap().first_height, before);
+    }
+
+    #[cfg(feature = "mainnet")]
+    #[test]
+    fn the_first_mainnet_checkpoint_is_signed_by_both_keys_of_the_nodes_that_answer() {
+        let blk = |h: u64, ts: i64| LedgerBlock { height: h, timestamp: ts, hash: format!("{h:064x}"), ..LedgerBlock::default() };
+        let mut ov = Ov::memory();
+        let answering = answering_network(&mut ov, STATE_CERT_FROM_HEIGHT, &[0, 2, 3, 5]);
+        let mut pins = Vec::new();
+        for i in [0usize, 2, 3, 5] {
+            let pin = *blake3::hash(&[i as u8; 8]).as_bytes();
+            ov.put(format!("pq:egot1cert{i}").into_bytes(), pin.to_vec());
+            pins.push(pin);
+        }
+        ov.commit_memory();
+        assert!(!apply_block(&mut ov, &blk(STATE_CERT_FROM_HEIGHT - 1, 10), &[], "s"));
+        assert!(apply_block(&mut ov, &blk(STATE_CERT_FROM_HEIGHT, 10), &[], "s"));
+        ov.commit_memory();
+        let open = load_open(&ov).unwrap();
+        assert_eq!(open.index, 1);
+        let expected: Vec<String> = answering.iter().zip(&pins).map(|(k, p)| entry_for(k, Some(*p))).collect();
+        assert_eq!(open.next, expected, "every member of the first committee is named with its Dilithium pin");
+        assert_eq!(signers_of(&ov, 1, STATE_CERT_FROM_HEIGHT + 1), expected);
     }
 
     #[test]

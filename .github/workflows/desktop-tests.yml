@@ -14,7 +14,12 @@ env:
 
 jobs:
   test:
+    name: test (${{ matrix.net }})
     runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        net: [testnet, mainnet]
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/ego-desktop/src-tauri/target
     steps:
@@ -29,6 +34,7 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: ego-desktop/src-tauri -> target
+          key: ${{ matrix.net }}
 
       - name: Install Linux dependencies
         run: |
@@ -55,4 +61,4 @@ jobs:
 
       - name: Test
         working-directory: ego-desktop/src-tauri
-        run: cargo test --release --bin ego-desktop "${{ inputs.filter }}"
+        run: cargo test --release --bin ego-desktop ${{ matrix.net == 'mainnet' && '--features mainnet' || '' }} "${{ inputs.filter }}"
