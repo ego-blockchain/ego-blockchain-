@@ -2559,7 +2559,7 @@ fn write_block_batch(db: &DB, block: &LedgerBlock, txs: &[LedgerTx]) -> bool {
             .unwrap_or(0) as i128
             + balance_delta.get(NODE_POOL_ADDR).copied().unwrap_or(0);
         let seed = rota_seed_in(db, block);
-        let skipped = if crate::drs::miss_rule_active(block.height) {
+        let skipped = if crate::drs::miss_rule_active(block.height) || crate::drs::miss_rule_v2_active(block.height) {
             committee_for_height_in(db, block.height, block.timestamp)
                 .map(|c| {
                     let group: Vec<String> = c.into_iter().map(|(a, _)| a).collect();
@@ -14107,8 +14107,10 @@ mod randao_v2_tests {
     }
 
     #[test]
-    fn the_switch_is_off_until_a_release_sets_it() {
-        assert!(!randao_v2_active(u64::MAX - 1));
-        assert!(!crate::drs::RULE_CHANGES.iter().any(|h| *h == crate::drs::RANDAO_V2_READY_FROM_HEIGHT && *h != u64::MAX));
+    fn the_switch_is_off_on_testnet_and_on_from_1301_on_mainnet() {
+        assert_eq!(randao_v2_active(u64::MAX - 1), cfg!(feature = "mainnet"));
+        assert_eq!(randao_v2_active(1_301), cfg!(feature = "mainnet"));
+        assert!(!randao_v2_active(1_300));
+        assert_eq!(crate::drs::RULE_CHANGES.iter().any(|h| *h == crate::drs::RANDAO_V2_READY_FROM_HEIGHT && *h != u64::MAX), cfg!(feature = "mainnet"));
     }
 }

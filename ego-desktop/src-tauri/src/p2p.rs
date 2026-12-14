@@ -4797,6 +4797,13 @@ pub enum P2PMessage {
     StorageDealCreated { deal: crate::chain_db::StorageDeal },
     StorageDealProof { deal_id: String, provider: String, timestamp: i64 },
     StorageDealTerminated { deal_id: String, by: String },
+    ComputeSigned {
+        body:      String,
+        signer:    String,
+        ts:        i64,
+        pubkey:    String,
+        signature: String,
+    },
     EquivocationProof {
         accused:  String,
         height:   u64,
@@ -6445,7 +6452,12 @@ const JOIN_BROADCAST_EVERY_MS: i64 = 30_000;
 const BANNER_LAG: u64 = 100;
 
 pub(crate) fn below_checkpoint(height: u64, replay: bool) -> bool {
-    !replay && height < crate::state_cert::STATE_CERT_FROM_HEIGHT
+    !replay && !crate::net::is_mainnet() && height < crate::state_cert::STATE_CERT_FROM_HEIGHT
+}
+
+fn other_network_addr(addr: &Multiaddr) -> bool {
+    use libp2p::multiaddr::Protocol;
+    addr.iter().any(|p| matches!(p, Protocol::Tcp(port) | Protocol::Udp(port) if port == crate::net::OTHER_P2P_PORT))
 }
 
 pub(crate) fn must_start_over_before_install(local: u64, replay: bool) -> bool {
@@ -7022,9 +7034,63 @@ async fn on_master_promotion(
 }
 
 pub async fn broadcast_compute_msg(msg: P2PMessage) {
-    if let Ok(data) = serde_json::to_vec(&msg) {
+    if let Some(data) = seal_compute(&msg, chrono::Utc::now().timestamp()) {
         publish_gossip("ego-compute-v1", data).await;
     }
+}
+
+pub fn compute_signing_bytes(body: &str, signer: &str, ts: i64) -> Vec<u8> {
+    format!("ego/compute-gossip/v1\n{signer}\n{ts}\n{body}").into_bytes()
+}
+
+fn seal_compute(msg: &P2PMessage, ts: i64) -> Option<Vec<u8>> {
+    let kp = crate::commands::hosting::hosting_keypair()?;
+    seal_compute_with(&kp, msg, ts)
+}
+
+fn seal_compute_with(kp: &ego_core::KeyPair, msg: &P2PMessage, ts: i64) -> Option<Vec<u8>> {
+    let body = serde_json::to_string(msg).ok()?;
+    let pk: [u8; 32] = kp.ed25519_public_key().as_bytes()[..32].try_into().ok()?;
+    let signer = crate::market_chain::address_of(&pk);
+    let signature = hex::encode(kp.sign_ed25519(&compute_signing_bytes(&body, &signer, ts)).as_bytes());
+    serde_json::to_vec(&P2PMessage::ComputeSigned { body, signer, ts, pubkey: hex::encode(pk), signature }).ok()
+}
+
+fn compute_speakers(msg: &P2PMessage) -> Option<Vec<String>> {
+    use crate::p2p::P2PMessage as M;
+    Some(match msg {
+        M::ComputeAnnounce { node } => vec![node.address.clone()],
+        M::ComputeJobPost { job } => vec![job.poster_address.clone()],
+        M::ComputeJobAccept { worker_address, .. } => vec![worker_address.clone()],
+        M::ComputeJobComplete { worker, .. } => vec![worker.clone()],
+        M::ComputeJobCancel { poster_address, .. } => vec![poster_address.clone()],
+        M::ComputeHeartbeat { worker, .. } => vec![worker.clone()],
+        M::CapacityOfferBroadcast { offer } => vec![offer.provider_address.clone()],
+        M::ClusterBookingCreated { booking } => vec![booking.buyer_address.clone()],
+        M::ClusterNodeJoined { provider_address, .. } => vec![provider_address.clone()],
+        M::ClusterNodeHeartbeat { provider_address, .. } => vec![provider_address.clone()],
+        M::ReservationBooked { reservation, .. } => vec![reservation.buyer_address.clone(), reservation.provider_address.clone()],
+        M::ReservationHeartbeat { provider, .. } => vec![provider.clone()],
+        M::StorageDealCreated { deal } => vec![deal.client_address.clone()],
+        M::StorageDealProof { provider, .. } => vec![provider.clone()],
+        M::CapacityOfferCancelled { .. } | M::ClusterTerminated { .. } | M::ReservationTerminated { .. } | M::StorageDealTerminated { .. } => Vec::new(),
+        _ => return None,
+    })
+}
+
+pub fn open_compute(data: &[u8], now: i64) -> Option<(P2PMessage, String)> {
+    let P2PMessage::ComputeSigned { body, signer, ts, pubkey, signature } = serde_json::from_slice(data).ok()? else {
+        return None;
+    };
+    if !crate::sharding::fresh(ts, now) || !crate::sharding::signed_by(&signer, &pubkey, &signature, &compute_signing_bytes(&body, &signer, ts)) {
+        return None;
+    }
+    let inner: P2PMessage = serde_json::from_str(&body).ok()?;
+    let speakers = compute_speakers(&inner)?;
+    if !speakers.is_empty() && !speakers.contains(&signer) {
+        return None;
+    }
+    Some((inner, signer))
 }
 
 pub async fn broadcast_master_promotion(shard_id: u32, new_master: &str, new_endpoint: &str, former_master: &str) {
@@ -9392,9 +9458,11 @@ async fn handle_event(
         // NATs and dies under Windows port exhaustion). Direct LAN links are
         // stable, so BFT vote rounds actually complete.
         SwarmEvent::Behaviour(EgoBehaviourEvent::Mdns(mdns::Event::Discovered(list))) => {
+            let elsewhere: std::collections::HashSet<PeerId> = list.iter().filter(|(_, a)| other_network_addr(a)).map(|(p, _)| *p).collect();
             for (peer, addr) in list {
                 if peer == *swarm.local_peer_id() { continue; }
                 if swarm.is_connected(&peer) { continue; }
+                if is_foreign(&peer) || elsewhere.contains(&peer) { continue; }
                 eprintln!("[mDNS] Discovered LAN peer {} at {} — dialling directly", peer, addr);
                 let dial_addr = addr.clone().with_p2p(peer).unwrap_or(addr);
                 let _ = swarm.dial(dial_addr);
@@ -9866,7 +9934,11 @@ async fn handle_event(
                     }
                 }
             } else if topic == "ego-compute-v1" {
-                match serde_json::from_slice::<P2PMessage>(&message.data) {
+                let (opened, signer) = match open_compute(&message.data, chrono::Utc::now().timestamp()) {
+                    Some((m, s)) => (Ok(m), s),
+                    None => (Err(()), String::new()),
+                };
+                match opened {
                     Ok(P2PMessage::ComputeAnnounce { node }) => {
                         tokio::spawn(async move {
                             let n = node.clone();
@@ -9886,7 +9958,11 @@ async fn handle_event(
                     }
                     Ok(P2PMessage::ComputeJobPost { job }) => {
                         tokio::spawn(async move {
-                            tokio::task::spawn_blocking(move || crate::chain_db::upsert_compute_job(&job)).await.ok();
+                            tokio::task::spawn_blocking(move || {
+                                if crate::chain_db::get_compute_job(&job.job_id).map_or(true, |old| old.poster_address == job.poster_address) {
+                                    crate::chain_db::upsert_compute_job(&job);
+                                }
+                            }).await.ok();
                         });
                     }
                     Ok(P2PMessage::ComputeJobAccept { job_id, worker_address, .. }) => {
@@ -9936,11 +10012,11 @@ async fn handle_event(
                             }
                         });
                     }
-                    Ok(P2PMessage::ComputeJobCancel { job_id, .. }) => {
+                    Ok(P2PMessage::ComputeJobCancel { job_id, poster_address }) => {
                         tokio::spawn(async move {
                             tokio::task::spawn_blocking(move || {
                                 if let Some(mut job) = crate::chain_db::get_compute_job(&job_id) {
-                                    if job.status == "posted" {
+                                    if job.status == "posted" && job.poster_address == poster_address {
                                         job.status = "cancelled".to_string();
                                         crate::chain_db::upsert_compute_job(&job);
                                     }
@@ -9963,14 +10039,18 @@ async fn handle_event(
                     }
                     Ok(P2PMessage::CapacityOfferBroadcast { offer }) => {
                         tokio::spawn(async move {
-                            tokio::task::spawn_blocking(move || crate::chain_db::upsert_compute_offer(&offer)).await.ok();
+                            tokio::task::spawn_blocking(move || {
+                                if crate::chain_db::get_compute_offer(&offer.offer_id).map_or(true, |old| old.provider_address == offer.provider_address) {
+                                    crate::chain_db::upsert_compute_offer(&offer);
+                                }
+                            }).await.ok();
                         });
                     }
                     Ok(P2PMessage::CapacityOfferCancelled { offer_id }) => {
                         tokio::spawn(async move {
                             tokio::task::spawn_blocking(move || {
                                 if let Some(mut offer) = crate::chain_db::get_compute_offer(&offer_id) {
-                                    if offer.status == "open" {
+                                    if offer.status == "open" && offer.provider_address == signer {
                                         offer.status = "cancelled".to_string();
                                         crate::chain_db::upsert_compute_offer(&offer);
                                     }
@@ -10047,7 +10127,7 @@ async fn handle_event(
                     Ok(P2PMessage::ClusterTerminated { cluster_id }) => {
                         tokio::spawn(async move {
                             tokio::task::spawn_blocking(move || {
-                                if let Some(mut b) = crate::chain_db::get_cluster_booking(&cluster_id) {
+                                if let Some(mut b) = crate::chain_db::get_cluster_booking(&cluster_id).filter(|b| b.buyer_address == signer) {
                                     b.status = "terminated".to_string();
                                     crate::chain_db::upsert_cluster_booking(&b);
                                 }
@@ -10088,7 +10168,8 @@ async fn handle_event(
                             // then update local chain state.
                             let res_id_for_blocking = reservation_id.clone();
                             let res = tokio::task::spawn_blocking(move || {
-                                let r = crate::chain_db::get_compute_reservation(&res_id_for_blocking);
+                                let r = crate::chain_db::get_compute_reservation(&res_id_for_blocking)
+                                    .filter(|r| r.buyer_address == signer || r.provider_address == signer);
                                 if let Some(ref existing) = r {
                                     let mut updated = existing.clone();
                                     updated.status = "terminated".to_string();
@@ -10096,6 +10177,9 @@ async fn handle_event(
                                 }
                                 r
                             }).await.ok().flatten();
+                            if res.is_none() {
+                                return;
+                            }
 
                             // Tear down the isolated sandbox + its workspace volume.
                             // No-op if Docker is absent or no container exists.
@@ -10121,7 +10205,11 @@ async fn handle_event(
                     }
                     Ok(P2PMessage::StorageDealCreated { deal }) => {
                         tokio::spawn(async move {
-                            tokio::task::spawn_blocking(move || crate::chain_db::upsert_storage_deal(&deal)).await.ok();
+                            tokio::task::spawn_blocking(move || {
+                                if crate::chain_db::get_storage_deal(&deal.deal_id).is_none() {
+                                    crate::chain_db::upsert_storage_deal(&deal);
+                                }
+                            }).await.ok();
                         });
                     }
                     Ok(P2PMessage::StorageDealProof { deal_id, provider, timestamp }) => {
@@ -10143,7 +10231,7 @@ async fn handle_event(
                     Ok(P2PMessage::StorageDealTerminated { deal_id, .. }) => {
                         tokio::spawn(async move {
                             tokio::task::spawn_blocking(move || {
-                                if let Some(mut deal) = crate::chain_db::get_storage_deal(&deal_id) {
+                                if let Some(mut deal) = crate::chain_db::get_storage_deal(&deal_id).filter(|d| d.client_address == signer || d.provider_address == signer) {
                                     deal.status = "terminated".to_string();
                                     crate::chain_db::upsert_storage_deal(&deal);
                                 }
@@ -12221,6 +12309,7 @@ P2PMessage::FileData { cid, enc_data_b64, file_name, key_nonce_hex } => {
         P2PMessage::StorageDealCreated { .. } => {}
         P2PMessage::StorageDealProof { .. } => {}
         P2PMessage::StorageDealTerminated { .. } => {}
+        P2PMessage::ComputeSigned { .. } => {}
         P2PMessage::EquivocationProof { .. } => {}
 
         P2PMessage::PocEventBroadcast { .. } => {}
@@ -19344,6 +19433,24 @@ mod poison_tx_tests {
         assert_eq!(super::discovery_pause_for(40).as_secs(), 900);
     }
 
+    #[cfg(feature = "mainnet")]
+    #[test]
+    fn mainnet_syncs_blocks_from_the_first_one() {
+        assert!(!super::below_checkpoint(0, false));
+        assert!(!super::below_checkpoint(455, false), "a node one block behind before the first certificate fetches the block");
+        assert!(!super::must_start_over_before_install(455, false));
+    }
+
+    #[test]
+    fn lan_peers_of_the_other_network_are_not_dialled() {
+        let other: libp2p::Multiaddr = format!("/ip4/192.168.1.70/tcp/{}", crate::net::OTHER_P2P_PORT).parse().unwrap();
+        let quic: libp2p::Multiaddr = format!("/ip4/192.168.1.70/udp/{}/quic-v1", crate::net::OTHER_P2P_PORT).parse().unwrap();
+        let ours: libp2p::Multiaddr = format!("/ip4/192.168.1.70/tcp/{}", crate::net::P2P_PORT).parse().unwrap();
+        assert!(super::other_network_addr(&other));
+        assert!(super::other_network_addr(&quic));
+        assert!(!super::other_network_addr(&ours));
+    }
+
     #[cfg(not(feature = "mainnet"))]
     #[test]
     fn a_new_node_joins_from_the_checkpoint_and_never_replays_the_old_history() {
@@ -20587,5 +20694,46 @@ mod reply_to_sender_tests {
         assert_eq!(inside(own.clone()), Some(own.clone()));
         assert_eq!(inside(someone_else.clone()), None, "a request naming another computer is answered through the inbox only");
         assert_eq!(reply_endpoint(&own), None, "a request whose sender is unknown is answered through the inbox only");
+    }
+}
+
+#[cfg(test)]
+mod compute_gossip_tests {
+    use super::*;
+
+    fn key(n: u8) -> (ego_core::KeyPair, String) {
+        let kp = ego_core::KeyPair::from_bytes(&[n; 32]).unwrap();
+        let pk: [u8; 32] = kp.ed25519_public_key().as_bytes()[..32].try_into().unwrap();
+        let addr = crate::market_chain::address_of(&pk);
+        (kp, addr)
+    }
+
+    fn complete(worker: &str) -> P2PMessage {
+        P2PMessage::ComputeJobComplete { job_id: "job1".into(), output_cid: "cid".into(), worker: worker.into() }
+    }
+
+    #[test]
+    fn compute_messages_open_only_when_signed_by_the_party_they_speak_for() {
+        let now = 1_800_000_000;
+        let (worker_kp, worker) = key(7);
+        let (thief_kp, _) = key(9);
+        let sealed = seal_compute_with(&worker_kp, &complete(&worker), now).unwrap();
+        let (msg, signer) = open_compute(&sealed, now).expect("the worker's own message opens");
+        assert_eq!(signer, worker);
+        assert!(matches!(msg, P2PMessage::ComputeJobComplete { .. }));
+        let forged = seal_compute_with(&thief_kp, &complete(&worker), now).unwrap();
+        assert!(open_compute(&forged, now).is_none(), "nobody can finish a job in the worker's name");
+        let bare = serde_json::to_vec(&complete(&worker)).unwrap();
+        assert!(open_compute(&bare, now).is_none(), "unsigned messages are dropped");
+        assert!(open_compute(&sealed, now + 601).is_none(), "old messages are dropped");
+        let text = String::from_utf8(sealed.clone()).unwrap().replace("cid", "bad");
+        assert!(open_compute(text.as_bytes(), now).is_none(), "a changed body breaks the signature");
+        let proof = P2PMessage::StorageDealProof { deal_id: "d".into(), provider: worker.clone(), timestamp: now };
+        assert!(open_compute(&seal_compute_with(&thief_kp, &proof, now).unwrap(), now).is_none(), "storage proofs come from the provider only");
+        let end = P2PMessage::ReservationTerminated { reservation_id: "r".into(), by: "buyer".into(), reason: "x".into() };
+        let (_, who) = open_compute(&seal_compute_with(&thief_kp, &end, now).unwrap(), now).unwrap();
+        assert_ne!(who, worker, "an ending opens with its real signer, which the handler checks against the reservation");
+        let other = P2PMessage::ReadReceipt { from: worker.clone(), to: worker.clone(), message_ids: Vec::new() };
+        assert!(seal_compute_with(&worker_kp, &other, now).and_then(|s| open_compute(&s, now)).is_none(), "other messages are not accepted on this topic");
     }
 }

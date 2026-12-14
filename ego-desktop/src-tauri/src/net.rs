@@ -6,6 +6,7 @@ mod id {
     pub const ADDR_PREFIX: &str = "egot1";
     pub const DATA_DIR: &str = "EgoDesktop";
     pub const P2P_PORT: u16 = 47393;
+    pub const OTHER_P2P_PORT: u16 = 47593;
     pub const RPC_PORT: u16 = 47395;
     pub const HTTPS_PORT: u16 = 47396;
     pub const GATEWAY_PORT: u16 = 47398;
@@ -30,6 +31,7 @@ mod id {
     pub const ADDR_PREFIX: &str = "ego1";
     pub const DATA_DIR: &str = "EgoMainnet";
     pub const P2P_PORT: u16 = 47593;
+    pub const OTHER_P2P_PORT: u16 = 47393;
     pub const RPC_PORT: u16 = 47595;
     pub const HTTPS_PORT: u16 = 47596;
     pub const GATEWAY_PORT: u16 = 47598;

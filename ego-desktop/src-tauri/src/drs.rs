@@ -50,7 +50,7 @@ const WIDEN_MAX_OUTSIDERS: usize = 512;
 pub const RULE_CHANGES: &[u64] = &[crate::net::at(32_801, 901), crate::net::at(32_901, 1_001), DRAW_V3_FROM_HEIGHT, SPLIT_FROM_HEIGHT, PAY_V2_READY_FROM_HEIGHT, MACHINE_READY_FROM_HEIGHT, MACHINE_RESERVE_READY_FROM_HEIGHT, SAFU_READY_FROM_HEIGHT, RANDAO_V2_READY_FROM_HEIGHT, PROVEN_DRAW_READY_FROM_HEIGHT];
 
 pub const PROVEN_DRAW_READY_FROM_HEIGHT: u64 = PROVEN_DRAW_FROM_HEIGHT.saturating_add(SHORT_EPOCH);
-pub const RANDAO_V2_FROM_HEIGHT: u64 = u64::MAX;
+pub const RANDAO_V2_FROM_HEIGHT: u64 = crate::net::at(u64::MAX, 1_301);
 pub const RANDAO_V2_READY_FROM_HEIGHT: u64 = RANDAO_V2_FROM_HEIGHT.saturating_add(SHORT_EPOCH);
 const _: () = assert!(RANDAO_V2_FROM_HEIGHT == u64::MAX || (RANDAO_V2_FROM_HEIGHT - SHORT_EPOCH_FROM_HEIGHT) % SHORT_EPOCH == 0);
 pub const SAFU_READY_FROM_HEIGHT: u64 = crate::tokenomics::SAFU_FROM_HEIGHT.saturating_add(SHORT_EPOCH);
@@ -77,6 +77,17 @@ pub const MISS_RULE_UNTIL_HEIGHT: u64 = crate::net::at(32_766, 0);
 
 pub fn miss_rule_active(height: u64) -> bool {
     (MISS_RULE_FROM_HEIGHT..MISS_RULE_UNTIL_HEIGHT).contains(&height)
+}
+pub const MISS_RULE_V2_FROM_HEIGHT: u64 = crate::net::at(u64::MAX, 1_301);
+pub const MISS_LIMIT_V2: u32 = 3;
+pub const MISS_CAP_V2: u32 = 8;
+
+pub fn miss_rule_v2_active(height: u64) -> bool {
+    height >= MISS_RULE_V2_FROM_HEIGHT
+}
+
+pub fn miss_floor(pool: usize) -> usize {
+    (MIN_COMMITTEE + 2).max(pool - pool / 3)
 }
 pub const ROTA_LEN: usize = 128;
 pub const READY_DEADLINE: u64 = 90;
@@ -562,6 +573,34 @@ fn miss_key(addr: &str) -> Vec<u8> {
     format!("n2miss:{addr}").into_bytes()
 }
 
+pub fn misses_now(ov: &Ov, addr: &str, epoch: u64) -> u32 {
+    ov.get(&miss_key(addr))
+        .filter(|v| v.len() == 12)
+        .map(|v| {
+            let at = read_u64_le(&v[..8]);
+            let count = u32::from_le_bytes(v[8..12].try_into().unwrap_or([0; 4]));
+            let faded = epoch.saturating_sub(at).min(u64::from(u32::MAX)) as u32;
+            count.saturating_sub(faded)
+        })
+        .unwrap_or(0)
+}
+
+fn leave_out_missing(ov: &Ov, height: u64, pool: Vec<String>) -> Vec<String> {
+    let room = pool.len().saturating_sub(miss_floor(pool.len()));
+    if room == 0 {
+        return pool;
+    }
+    let epoch = epoch_of(height);
+    let mut missing: Vec<(u32, String)> = pool
+        .iter()
+        .map(|a| (misses_now(ov, a, epoch), a.clone()))
+        .filter(|(m, _)| *m >= MISS_LIMIT_V2)
+        .collect();
+    missing.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let out: BTreeSet<String> = missing.into_iter().take(room).map(|(_, a)| a).collect();
+    pool.into_iter().filter(|a| !out.contains(a)).collect()
+}
+
 pub fn missed_turns(ov: &Ov, addr: &str, epoch: u64) -> u32 {
     ov.get(&miss_key(addr))
         .filter(|v| v.len() == 12 && read_u64_le(&v[..8]) == epoch)
@@ -570,12 +609,20 @@ pub fn missed_turns(ov: &Ov, addr: &str, epoch: u64) -> u32 {
 }
 
 pub fn record_turns(ov: &mut Ov, height: u64, missed: &[String], miner: &str) {
-    if !miss_rule_active(height) {
+    let v2 = miss_rule_v2_active(height);
+    if !v2 && !miss_rule_active(height) {
         return;
     }
-    let epoch = epoch_of(height);
+    count_turns(ov, epoch_of(height), missed, miner, v2);
+}
+
+fn count_turns(ov: &mut Ov, epoch: u64, missed: &[String], miner: &str, v2: bool) {
     for addr in missed.iter().filter(|a| a.as_str() != miner) {
-        let count = missed_turns(ov, addr, epoch).saturating_add(1);
+        let count = if v2 {
+            misses_now(ov, addr, epoch).saturating_add(1).min(MISS_CAP_V2)
+        } else {
+            missed_turns(ov, addr, epoch).saturating_add(1)
+        };
         let mut v = epoch.to_le_bytes().to_vec();
         v.extend_from_slice(&count.to_le_bytes());
         ov.put(miss_key(addr), v);
@@ -1911,6 +1958,15 @@ pub fn tendermint_active(ov: &Ov, height: u64) -> bool {
 }
 
 pub fn draw_pool(ov: &Ov, height: u64) -> Vec<String> {
+    let pool = ready_pool(ov, height);
+    if miss_rule_v2_active(height) {
+        leave_out_missing(ov, height, pool)
+    } else {
+        pool
+    }
+}
+
+fn ready_pool(ov: &Ov, height: u64) -> Vec<String> {
     if tendermint_active(ov, height) {
         return tm_ready_members(ov, height);
     }
@@ -2695,6 +2751,48 @@ mod tests {
         record_turns(&mut old, MISS_RULE_FROM_HEIGHT - 1, &[silent.clone()], &members[1]);
         old.commit_memory();
         assert_eq!(missed_turns(&old, &silent, epoch_of(MISS_RULE_FROM_HEIGHT - 1)), 0, "nothing is counted before the rule starts");
+    }
+
+    #[test]
+    fn nodes_that_keep_missing_their_turn_are_left_out_but_never_below_the_floor() {
+        assert_eq!(miss_floor(4), 5);
+        assert_eq!(miss_floor(6), 5);
+        assert_eq!(miss_floor(9), 6);
+        assert_eq!(miss_floor(30), 20);
+        let e = 50;
+        let pool: Vec<String> = (0..9).map(|i| format!("n{i}")).collect();
+        let mut ov = Ov::memory();
+        let silent = [pool[0].clone(), pool[1].clone(), pool[2].clone(), pool[3].clone()];
+        for _ in 0..3 {
+            count_turns(&mut ov, e, &silent, &pool[8], true);
+            ov.commit_memory();
+        }
+        count_turns(&mut ov, e, &[pool[0].clone()], &pool[8], true);
+        ov.commit_memory();
+        assert_eq!(misses_now(&ov, &pool[0], e), 4);
+        let h = epoch_start(e);
+        let kept = leave_out_missing(&ov, h, pool.clone());
+        assert_eq!(kept.len(), 6, "at most a third of the pool is left out");
+        assert!(!kept.contains(&pool[0]), "the worst first");
+        assert!(!kept.contains(&pool[1]) && !kept.contains(&pool[2]), "then by address");
+        assert!(kept.contains(&pool[3]), "the floor keeps the fourth");
+        let small: Vec<String> = pool[..5].to_vec();
+        assert_eq!(leave_out_missing(&ov, h, small.clone()), small, "a pool of five is never cut");
+        assert_eq!(misses_now(&ov, &pool[0], e + 1), 3, "misses fade one per epoch");
+        assert_eq!(misses_now(&ov, &pool[1], e + 1), 2);
+        let back = leave_out_missing(&ov, epoch_start(e + 1), pool.clone());
+        assert_eq!(back.len(), 8, "the next epoch only the worst is still out");
+        for _ in 0..20 {
+            count_turns(&mut ov, e, &[pool[5].clone()], &pool[8], true);
+            ov.commit_memory();
+        }
+        assert_eq!(misses_now(&ov, &pool[5], e), MISS_CAP_V2, "a long silence is capped so the node can come back");
+        assert_eq!(misses_now(&ov, &pool[5], e + MISS_CAP_V2 as u64), 0);
+        count_turns(&mut ov, e, &[], &pool[0], true);
+        ov.commit_memory();
+        assert_eq!(misses_now(&ov, &pool[0], e), 0, "making a block clears the count");
+        assert!(!miss_rule_v2_active(crate::net::at(u64::MAX - 1, 1_300)));
+        assert_eq!(miss_rule_v2_active(1_301), cfg!(feature = "mainnet"), "mainnet only");
     }
 
     fn weighted_network(weights: &[u64]) -> (Ov<'static>, Vec<String>, u64) {

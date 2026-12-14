@@ -41,9 +41,17 @@ On mainnet every rule testnet switched on over time is on early:
 | 100 | DRS check-ins |
 | 450 | fast start (one check-in is enough) |
 | 701 | DRS committees |
-| 750 | founding nodes retire, state certificates |
+| 750 | founding nodes retire, state certificates (BLS and Dilithium from the first one) |
 | 1,001 | pool split |
 | 1,201 | two-step votes (Tendermint), skip and extended rounds |
-| 1,301 | short epochs, wide committees, live seats, proven draw, node pay v2, machine places, SAFU, staking bonus, storage and plan pay, .eo names, DAO, market |
+| 1,301 | short epochs, wide committees, live seats, proven draw, missed-turn rule, RANDAO v2 hash randomness, node pay v2, machine places, SAFU, staking bonus, storage and plan pay, .eo names, DAO, market |
 
 At 10-second blocks, block 1,301 comes about 3.6 hours after launch.
+
+## The first 1,200 blocks
+
+Until block 1,201 the chain runs on the older one-step BFT engine, which a local four-node run showed can finalize two different blocks at one height after nodes restart together (block 472 in the test).
+
+- Restart founding nodes one at a time, and only after the previous one is back at the tip.
+- A node whose log shows `reject #N — prev_hash ... != tip` finalized the losing block. Stop it, rename its `chain_rocksdb` folder, and start it again: mainnet history replays from block 1, so it catches up by itself.
+- Mainnet nodes fetch blocks from peers below block 750 (testnet nodes wait for the checkpoint instead).
