@@ -134,6 +134,7 @@ fn chain_dir_name() -> &'static str {
         return "chain_rocksdb_draft";
     }
     eprintln!("[Genesis] this mainnet build has no finished genesis, so it will not start (set {GENESIS_DRAFT_ENV}=1 to make a founder wallet)");
+    std::thread::sleep(std::time::Duration::from_millis(500));
     std::process::exit(1);
 }
 
@@ -8046,7 +8047,7 @@ pub fn validate_credits_escrow_tx(tx: &crate::ledger::LedgerTx, block_time: i64)
 /// price tolerance, which bounds how far a sender's attested EGOC price may sit
 /// from this validator's oracle view — the hardening path is an on-chain price
 /// feed; until then the band caps the damage of a lying sender to ±25%.
-pub const CREDITS_ONCHAIN_PRICE_FROM_HEIGHT: u64 = crate::drs::SPLIT_FROM_HEIGHT;
+pub const CREDITS_ONCHAIN_PRICE_FROM_HEIGHT: u64 = crate::net::at(crate::drs::SPLIT_FROM_HEIGHT, 1);
 
 fn credits_mint_basics(tx: &crate::ledger::LedgerTx) -> Result<u64, String> {
     if tx.to != CREDITS_BURN_ADDR {

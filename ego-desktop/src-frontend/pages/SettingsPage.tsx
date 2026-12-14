@@ -76,6 +76,7 @@ const SettingsPage: React.FC = () => {
   const [importingBackup, setImportingBackup] = useState(false);
   const [backupMsg, setBackupMsg]             = useState('');
   const [backupError, setBackupError]         = useState('');
+  const [backupPass, setBackupPass]           = useState('');
 
   const addressQR = useMemo(() => makeQR(wallet?.address ?? ''), [wallet?.address]);
 
@@ -221,8 +222,13 @@ const SettingsPage: React.FC = () => {
   async function handleExportBackup() {
     setExportingBackup(true); setBackupMsg(''); setBackupError('');
     try {
+      if (backupPass.trim().length < 8) {
+        setBackupError('Choose a backup passphrase of at least 8 characters first.');
+        setExportingBackup(false);
+        return;
+      }
       if (!(await requireTotp('export'))) { setExportingBackup(false); return; }
-      const b64 = await invoke<string>('export_wallet_backup');
+      const b64 = await invoke<string>('export_wallet_backup', { passphrase: backupPass });
       const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
       const path = await saveDialog({
         defaultPath: `ego-backup-${Date.now()}.egobackup`,
@@ -246,8 +252,10 @@ const SettingsPage: React.FC = () => {
       }) as string | null;
       if (!path) { setImportingBackup(false); return; }
       const bytes = await readBinaryFile(path);
-      const b64 = btoa(String.fromCharCode(...bytes));
-      const result = await invoke<string>('import_wallet_backup', { backupB64: b64 });
+      let bin = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      const b64 = btoa(bin);
+      const result = await invoke<string>('import_wallet_backup', { backupB64: b64, passphrase: backupPass || null });
       setBackupMsg(result);
       setTimeout(() => setBackupMsg(''), 6000);
     } catch (e: any) {
@@ -560,8 +568,17 @@ const SettingsPage: React.FC = () => {
           <p className="text-xs text-gray-400 mt-1">
             Export an encrypted backup of your contacts, messages, hosted sites, and EgoSafe files.
             When you restore your wallet from your 24-word seed on a new device, import this file to recover everything.
+            The file also holds your wallet key, protected by the passphrase below, so keep both safe.
           </p>
         </div>
+        <input
+          type="password"
+          value={backupPass}
+          onChange={e => setBackupPass(e.target.value)}
+          placeholder="Backup passphrase (at least 8 characters)"
+          autoComplete="new-password"
+          className="w-full bg-gray-900 border border-gray-700 rounded-xl px-3 py-2 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-blue-500"
+        />
         <div className="grid grid-cols-2 gap-3">
           <button
             onClick={handleExportBackup}

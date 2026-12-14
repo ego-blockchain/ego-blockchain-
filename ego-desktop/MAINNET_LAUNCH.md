@@ -37,7 +37,7 @@ On mainnet every rule testnet switched on over time is on early:
 
 | Block | Rules |
 |---|---|
-| 1 | tx v3 only, seat rules, legacy check-ins refused, signed call targets, Dilithium key pinning |
+| 1 | tx v3 only, seat rules, legacy check-ins refused, signed call targets, Dilithium key pinning, EGUSD minted only at the on-chain price, faucet closed |
 | 100 | DRS check-ins |
 | 450 | fast start (one check-in is enough) |
 | 701 | DRS committees |

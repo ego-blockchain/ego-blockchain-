@@ -2050,6 +2050,17 @@ fn derive_backup_key_from_passphrase(
     Ok(key)
 }
 
+fn open_backup_envelope(envelope: &BackupEnvelope, passphrase: &str) -> Result<Vec<u8>, EgoDesktopError> {
+    use base64::Engine as _;
+    let salt = base64::engine::general_purpose::STANDARD.decode(&envelope.kdf_salt_b64)
+        .map_err(|_| EgoDesktopError::InvalidInput("The backup file is damaged".into()))?;
+    let ciphertext = base64::engine::general_purpose::STANDARD.decode(&envelope.ciphertext_b64)
+        .map_err(|_| EgoDesktopError::InvalidInput("The backup file is damaged".into()))?;
+    let key = derive_backup_key_from_passphrase(passphrase, &salt)?;
+    aes_decrypt(&key, &ciphertext)
+        .map_err(|_| EgoDesktopError::InvalidInput("Wrong backup passphrase, or the file is damaged".into()))
+}
+
 fn decode_backup_seed(bundle: &BackupBundle) -> Result<[u8; 32], EgoDesktopError> {
     let seed_bytes = hex::decode(&bundle.seed_hex)
         .map_err(|_| EgoDesktopError::InvalidInput("Backup seed is not valid hex".into()))?;
@@ -2244,6 +2255,11 @@ pub async fn import_wallet_backup(
     let raw = base64::engine::general_purpose::STANDARD.decode(backup_b64.trim())
         .map_err(|_| EgoDesktopError::InvalidInput("Invalid base64 backup data".into()))?;
 
+    if let Ok(envelope) = serde_json::from_slice::<BackupEnvelope>(&raw) {
+        let json_bytes = open_backup_envelope(&envelope, passphrase.as_deref().unwrap_or(""))?;
+        return restore_backup_bundle_from_json(&json_bytes);
+    }
+
     let seed_bytes = crate::ledger::load_seed()
         .map_err(|e| EgoDesktopError::CryptoError(format!("Failed to load seed: {}", e)))?
         .ok_or_else(|| EgoDesktopError::CryptoError("Seed unavailable — wallet not loaded".into()))?;
@@ -2340,5 +2356,38 @@ mod password_rule_tests {
         assert!(strong_password("ABCDEFGHI1").is_err(), "no small letter");
         assert!(strong_password("Abcdefghij").is_err(), "no number");
         assert!(strong_password("\u{c4}bcdefghi1").is_ok(), "an accented capital counts");
+    }
+}
+
+#[cfg(test)]
+mod backup_envelope_tests {
+    use super::*;
+
+    fn sealed(pass: &str, body: &[u8]) -> BackupEnvelope {
+        use base64::Engine as _;
+        let salt = [7u8; 16];
+        let key = derive_backup_key_from_passphrase(pass, &salt).unwrap();
+        BackupEnvelope {
+            version: 2,
+            exported_at: 0,
+            kdf_salt_b64: base64::engine::general_purpose::STANDARD.encode(salt),
+            ciphertext_b64: base64::engine::general_purpose::STANDARD.encode(aes_encrypt(&key, body)),
+        }
+    }
+
+    #[test]
+    fn a_backup_opens_with_its_passphrase_and_not_without_it() {
+        let env = sealed("correct horse", b"{\"x\":1}");
+        assert_eq!(open_backup_envelope(&env, "correct horse").unwrap(), b"{\"x\":1}");
+        assert!(open_backup_envelope(&env, "wrong horse!").is_err());
+        assert!(open_backup_envelope(&env, "").is_err());
+    }
+
+    #[test]
+    fn an_exported_envelope_is_read_back_as_one() {
+        let env = sealed("correct horse", b"{}");
+        let bytes = serde_json::to_vec(&env).unwrap();
+        assert!(serde_json::from_slice::<BackupEnvelope>(&bytes).is_ok());
+        assert!(serde_json::from_slice::<BackupEnvelope>(b"\x01\x02not json").is_err());
     }
 }
