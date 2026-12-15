@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub static TX_MUTEX: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -269,16 +269,59 @@ fn move_seed_to_own_slot(path: &std::path::Path, seed: &[u8]) {
     }
 }
 
+type SeedCache = std::collections::HashMap<PathBuf, (Vec<u8>, Result<zeroize::Zeroizing<Vec<u8>>, (String, std::time::Instant)>)>;
+
+const SEED_ERROR_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn seed_cache() -> std::sync::MutexGuard<'static, SeedCache> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<SeedCache>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn cached_seed(path: &Path, read: impl FnOnce(&Path) -> Result<Option<Vec<u8>>, String>) -> Result<Option<Vec<u8>>, String> {
+    let Ok(raw) = fs::read(path) else {
+        seed_cache().remove(path);
+        return read(path);
+    };
+    if let Some((seen, known)) = seed_cache().get(path) {
+        if *seen == raw {
+            match known {
+                Ok(seed) => return Ok(Some(seed.to_vec())),
+                Err((e, at)) if at.elapsed() < SEED_ERROR_RETRY => return Err(e.clone()),
+                Err(_) => {}
+            }
+        }
+    }
+    let result = read(path);
+    let now = fs::read(path).ok();
+    let mut cache = seed_cache();
+    match (&result, now) {
+        (Ok(Some(seed)), Some(now)) => {
+            cache.insert(path.to_path_buf(), (now, Ok(zeroize::Zeroizing::new(seed.clone()))));
+        }
+        (Err(e), Some(now)) => {
+            cache.insert(path.to_path_buf(), (now, Err((e.clone(), std::time::Instant::now()))));
+        }
+        _ => {
+            cache.remove(path);
+        }
+    }
+    result
+}
+
 /// Load the wallet seed, decrypting it with OS DPAPI if it was previously protected.
 pub fn load_seed() -> Result<Option<Vec<u8>>, String> {
-    let path = seed_path();
+    cached_seed(&seed_path(), read_seed)
+}
+
+fn read_seed(path: &Path) -> Result<Option<Vec<u8>>, String> {
     if !path.exists() {
         return Ok(None);
     }
 
     #[cfg(not(windows))]
     {
-        let raw = fs::read(&path).map_err(|e| format!("Failed to read seed file: {}", e))?;
+        let raw = fs::read(path).map_err(|e| format!("Failed to read seed file: {}", e))?;
         if let Some(account) = keyring_account_in(&raw) {
             let entry = wallet_keyring_entry(&account).map_err(|e| format!("Keyring init error: {}", e))?;
             return read_seed_from_keyring(&entry).map(Some);
@@ -289,12 +332,12 @@ pub fn load_seed() -> Result<Option<Vec<u8>>, String> {
             if !seed_belongs_to(&bytes, &Ledger::load().address) {
                 return Err(SEED_REPLACED.to_string());
             }
-            move_seed_to_own_slot(&path, &bytes);
+            move_seed_to_own_slot(path, &bytes);
             return Ok(Some(bytes));
         }
         if raw.len() != 32 {
             // Physical seed file has invalid length. Reset local state.
-            let _ = fs::remove_file(&path);
+            let _ = fs::remove_file(path);
             return Ok(None);
         }
         return Ok(Some(raw));
@@ -302,12 +345,12 @@ pub fn load_seed() -> Result<Option<Vec<u8>>, String> {
 
     #[cfg(windows)]
     {
-    let raw = fs::read(&path).map_err(|e| format!("Failed to read seed file: {}", e))?;
+    let raw = fs::read(path).map_err(|e| format!("Failed to read seed file: {}", e))?;
     let bytes = match crate::utils::os_unprotect_checked(&raw) {
         Ok(b) => b,
         Err(reason) => {
             let kept = path.with_extension("seed.unreadable");
-            let _ = fs::rename(&path, &kept);
+            let _ = fs::rename(path, &kept);
             return Err(format!(
                 "Your wallet seed could not be decrypted because {reason}.
 
@@ -333,6 +376,18 @@ pub fn load_seed() -> Result<Option<Vec<u8>>, String> {
 
 /// Save the wallet seed, encrypting it with OS DPAPI before writing.
 pub fn save_seed(seed: &[u8]) -> std::io::Result<()> {
+    let path = seed_path();
+    seed_cache().remove(&path);
+    write_seed(seed)?;
+    if seed.len() == 32 {
+        if let Ok(raw) = fs::read(&path) {
+            seed_cache().insert(path, (raw, Ok(zeroize::Zeroizing::new(seed.to_vec()))));
+        }
+    }
+    Ok(())
+}
+
+fn write_seed(seed: &[u8]) -> std::io::Result<()> {
     #[cfg(not(windows))]
     {
         use base64::Engine as _;
@@ -1598,6 +1653,66 @@ pub fn contract_commit_memo(tx_type: &str, entrypoint: &str, args_hex: &str, cod
     match tx_type {
         "deploy" => format!("deploy:{}:{}", code_hash, &args_digest[..16]),
         _        => format!("call:{}:{}", entrypoint, &args_digest[..16]),
+    }
+}
+
+#[cfg(test)]
+mod seed_cache_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn temp_seed(name: &str, raw: &[u8]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ego-seed-cache-{name}-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("wallet.seed");
+        fs::write(&path, raw).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_keyring_is_asked_once_while_the_seed_file_stays_the_same() {
+        let path = temp_seed("once", b"ego-keyring-seed-v2:00000000000000000000000000000001");
+        let asked = Cell::new(0);
+        let read = |_: &Path| {
+            asked.set(asked.get() + 1);
+            Ok(Some(vec![7u8; 32]))
+        };
+        for _ in 0..50 {
+            assert_eq!(cached_seed(&path, read).unwrap(), Some(vec![7u8; 32]));
+        }
+        assert_eq!(asked.get(), 1);
+    }
+
+    #[test]
+    fn a_changed_or_removed_seed_file_is_read_again() {
+        let path = temp_seed("changed", b"ego-keyring-seed-v2:00000000000000000000000000000002");
+        let asked = Cell::new(0);
+        let read = |p: &Path| {
+            asked.set(asked.get() + 1);
+            Ok(p.exists().then(|| vec![asked.get() as u8; 32]))
+        };
+        assert_eq!(cached_seed(&path, read).unwrap(), Some(vec![1u8; 32]));
+        fs::write(&path, b"ego-keyring-seed-v2:00000000000000000000000000000003").unwrap();
+        assert_eq!(cached_seed(&path, read).unwrap(), Some(vec![2u8; 32]));
+        fs::remove_file(&path).unwrap();
+        assert_eq!(cached_seed(&path, read).unwrap(), None);
+        fs::write(&path, b"ego-keyring-seed-v2:00000000000000000000000000000003").unwrap();
+        assert_eq!(cached_seed(&path, read).unwrap(), Some(vec![4u8; 32]));
+        assert_eq!(asked.get(), 4);
+    }
+
+    #[test]
+    fn a_keyring_error_is_not_retried_on_every_call() {
+        let path = temp_seed("error", b"ego-keyring-seed-v2:00000000000000000000000000000004");
+        let asked = Cell::new(0);
+        let read = |_: &Path| {
+            asked.set(asked.get() + 1);
+            Err("keyring locked".to_string())
+        };
+        for _ in 0..20 {
+            assert_eq!(cached_seed(&path, read), Err("keyring locked".to_string()));
+        }
+        assert_eq!(asked.get(), 1);
     }
 }
 
