@@ -1058,7 +1058,18 @@ fn start_node_services() {
 const DEFAULT_LOG_FILTER: &str =
     "ego_desktop=info,warn,libp2p_gossipsub=error,libp2p_dcutr=error,libp2p_relay=error,rustls=error";
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn limit_malloc_arenas() {
+    if std::env::var_os("MALLOC_ARENA_MAX").is_some() {
+        return;
+    }
+    std::env::set_var("MALLOC_ARENA_MAX", "2");
+    unsafe { libc::mallopt(libc::M_ARENA_MAX, 2) };
+}
+
 fn main() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    limit_malloc_arenas();
     let _ = rustls::crypto::CryptoProvider::install_default(crate::https_pq::provider());
     let args: Vec<String> = std::env::args().skip(1).collect();
     let server = wants_server(&args);
