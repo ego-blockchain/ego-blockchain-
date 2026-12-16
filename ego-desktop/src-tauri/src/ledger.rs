@@ -2002,6 +2002,9 @@ pub fn verify_incoming_tx_with_miner(tx: &LedgerTx, block_miner: &str) -> Result
     crate::pool_chain::admit(tx)?;
     crate::pq_chain::admit(tx)?;
     crate::drs::admit_machine_bind(tx)?;
+    if let Some(e) = crate::chain_db::escrow_closed_refusal(tx) {
+        return Err(e);
+    }
 
     let dilithium_disabled = crate::chain_db::is_feature_disabled(
         crate::chain_db::FEATURE_DILITHIUM_DISABLED,

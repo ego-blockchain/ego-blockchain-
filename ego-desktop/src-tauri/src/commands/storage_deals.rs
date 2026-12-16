@@ -133,8 +133,10 @@ pub async fn create_storage_deal(
     // in a block's tx_merkle_root and every node materializes the identical StorageDeal
     // from it. The local upsert below is just an optimistic copy for instant UX — the
     // block is the canonical source of truth.
-    if let Err(e) = crate::mempool::get_mempool().push(crate::chain_db::storage_deal_tx(&deal)) {
-        eprintln!("[StorageDeal] on-chain anchor tx rejected: {e}");
+    if !crate::net::is_mainnet() {
+        if let Err(e) = crate::mempool::get_mempool().push(crate::chain_db::storage_deal_tx(&deal)) {
+            eprintln!("[StorageDeal] on-chain anchor tx rejected: {e}");
+        }
     }
     crate::chain_db::upsert_storage_deal(&deal);
 

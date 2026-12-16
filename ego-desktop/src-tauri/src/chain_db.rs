@@ -4664,6 +4664,10 @@ pub fn build_block_proposal(txs: &[LedgerTx], miner: &str, poc_ticket: &str, poc
             eprintln!("[TX] {:.12} Rejected: the testnet claim is not valid in this block", tx.hash);
             return false;
         }
+        if let Some(e) = escrow_closed_refusal(tx) {
+            eprintln!("[TX] {:.12} Rejected: {e}", tx.hash);
+            return false;
+        }
         if crate::drs::is_batch_tx(tx) {
             return height >= CHECKIN_FROM_HEIGHT && tx.block_height == Some(height);
         }
@@ -5594,6 +5598,9 @@ fn validate_peer_block_checked(
         if let Some(tx) = txs.iter().find(|t| t.tx_type == "faucet") {
             return Err(format!("faucet tx {} refused: the testnet faucet is closed", tx.hash));
         }
+    }
+    if let Some(e) = txs.iter().find_map(escrow_closed_refusal) {
+        return Err(e);
     }
     if !verify_block_hash(block, txs) {
         return Err("block hash/merkle verification failed".into());
@@ -8425,6 +8432,29 @@ pub fn is_escrow_source(addr: &str) -> bool {
         || addr == CLUSTER_ESCROW_ADDR
         || addr == STORAGE_ESCROW_ADDR
         || addr.starts_with(sys_addr!("storagefees"))
+}
+
+pub fn closed_escrow_addr(addr: &str) -> bool {
+    addr == RESERVATION_ESCROW_ADDR
+        || addr == COMPUTE_ESCROW_ADDR
+        || addr == CLUSTER_ESCROW_ADDR
+        || addr == STORAGE_ESCROW_ADDR
+}
+
+pub fn escrow_closed_refusal(tx: &crate::ledger::LedgerTx) -> Option<String> {
+    if !crate::net::is_mainnet() {
+        return None;
+    }
+    if matches!(tx.tx_type.as_str(), "compute_reservation" | "storage_deal") {
+        return Some(format!(
+            "{} {} refused: rentals here are paid by the renter's own signed payments, and unsigned rental records are not taken",
+            tx.tx_type, tx.hash
+        ));
+    }
+    [tx.from.as_str(), tx.to.as_str()]
+        .into_iter()
+        .find(|a| closed_escrow_addr(a))
+        .map(|a| format!("tx {} refused: the old escrow address {a} is closed on this network, so coins sent there could never come out", tx.hash))
 }
 
 fn escrow_released_key(deal_id: &str, recipient: &str) -> Vec<u8> {
@@ -13887,6 +13917,33 @@ mod faucet_closed_tests {
         let e = validate_peer_block(&before, &[faucet_tx()]).unwrap_err();
         assert!(!e.contains("faucet is closed"), "old blocks that paid from the faucet still sync: {e}");
         assert!(faucet_closed_for(1, true) && !faucet_closed_for(FAUCET_CLOSED_FROM_HEIGHT - 1, false));
+    }
+
+    #[test]
+    fn on_mainnet_the_old_escrow_addresses_and_unsigned_rental_records_are_closed() {
+        let mainnet = crate::net::is_mainnet();
+        let tx = |from: &str, to: &str, kind: &str| LedgerTx {
+            hash: format!("0x{kind}"),
+            from: from.into(),
+            to: to.into(),
+            amount: 5,
+            tx_type: kind.into(),
+            ..LedgerTx::default()
+        };
+        for addr in [RESERVATION_ESCROW_ADDR, COMPUTE_ESCROW_ADDR, CLUSTER_ESCROW_ADDR, STORAGE_ESCROW_ADDR] {
+            assert_eq!(escrow_closed_refusal(&tx("egot1someone", addr, "transfer")).is_some(), mainnet);
+            assert_eq!(escrow_closed_refusal(&tx(addr, "egot1someone", "reservation_escrow")).is_some(), mainnet);
+        }
+        assert_eq!(escrow_closed_refusal(&tx("egot1a", "egot1b", "compute_reservation")).is_some(), mainnet);
+        assert_eq!(escrow_closed_refusal(&tx("egot1a", "egot1b", "storage_deal")).is_some(), mainnet);
+        assert!(escrow_closed_refusal(&tx("egot1a", sys_addr!("storagefees000000000000000000000000000000"), "transfer")).is_none(), "storage plans still pay the storage fee pool");
+        assert!(escrow_closed_refusal(&tx("egot1a", crate::market_chain::MARKET_ESCROW_ADDR, "market_lock")).is_none(), "the P2P market escrow is checked by its own rules");
+        assert!(escrow_closed_refusal(&tx("egot1a", "egot1b", "transfer")).is_none());
+        if mainnet {
+            let block = LedgerBlock { height: 50, ..LedgerBlock::default() };
+            let e = validate_peer_block(&block, &[tx("egot1a", RESERVATION_ESCROW_ADDR, "transfer")]).unwrap_err();
+            assert!(e.contains("closed"), "{e}");
+        }
     }
 }
 
