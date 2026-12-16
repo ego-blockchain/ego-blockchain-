@@ -453,6 +453,8 @@ fn handle_method(req: RpcRequest) -> RpcResponse {
                     by,
                     p["pubkey"].as_str().unwrap_or_default(),
                     p["signature"].as_str().unwrap_or_default(),
+                    p["dil_pk"].as_str(),
+                    p["dil_sig"].as_str(),
                 ) {
                     Ok(v) => RpcResponse::ok(req.id, v),
                     Err(e) => RpcResponse::err(req.id, -32000, &e),

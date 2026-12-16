@@ -681,6 +681,28 @@ pub struct SettleBody {
     pub signature: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_sig: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dil_pk: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dil_sig: Option<String>,
+}
+
+pub fn settle_pq_sig(kp: &ego_core::KeyPair, message: &str) -> (Option<String>, Option<String>) {
+    if !crate::net::is_mainnet() {
+        return (None, None);
+    }
+    (
+        Some(hex::encode(&kp.dilithium_public_key().key_data)),
+        Some(hex::encode(&kp.sign_dilithium(message.as_bytes()).signature_data)),
+    )
+}
+
+pub fn settle_body_limit() -> usize {
+    if crate::net::is_mainnet() {
+        10_240
+    } else {
+        1_024
+    }
 }
 
 impl SettleBody {
@@ -1075,13 +1097,25 @@ fn verify_auth(body: &SettleBody) -> Result<String, String> {
         .and_then(|v| v.try_into().ok())
         .ok_or("the settlement signature is not 64 hex bytes")?;
     let vk = VerifyingKey::from_bytes(&pk).map_err(|_| "the settlement key is not a valid Ed25519 key")?;
-    vk.verify_strict(
-        settle_auth_message(&body.trade_id, body.outcome, body.by, body.native_sig.as_deref()).as_bytes(),
-        &Signature::from_bytes(&sig),
-    )
-    .map_err(|_| "the settlement signature does not verify".to_string())?;
-    crate::net::key_address(&pk, pq.or_else(|| crate::pq_chain::pq_of_key(&pk)).as_ref(), MARKET_CHAIN_ID as u32)
-        .ok_or_else(|| "the settlement key carries no Dilithium key hash, and addresses on this network are made from both keys".to_string())
+    let message = settle_auth_message(&body.trade_id, body.outcome, body.by, body.native_sig.as_deref());
+    vk.verify_strict(message.as_bytes(), &Signature::from_bytes(&sig))
+        .map_err(|_| "the settlement signature does not verify".to_string())?;
+    if !crate::net::is_mainnet() {
+        if body.dil_pk.is_some() || body.dil_sig.is_some() {
+            return Err("settlement Dilithium fields exist only on mainnet".into());
+        }
+        return crate::net::key_address(&pk, None, MARKET_CHAIN_ID as u32).ok_or_else(|| "the settlement key gives no address".to_string());
+    }
+    let dpk = body.dil_pk.as_deref().and_then(|h| hex::decode(h).ok()).ok_or("a settlement on this network needs its signer's Dilithium key")?;
+    let dsig = body.dil_sig.as_deref().and_then(|h| hex::decode(h).ok()).ok_or("a settlement on this network needs its signer's Dilithium signature")?;
+    if !ego_core::dilithium_verify(&dpk, message.as_bytes(), &dsig).unwrap_or(false) {
+        return Err("the settlement's Dilithium signature does not verify".into());
+    }
+    let h = ego_core::pq_key_hash(&dpk);
+    if pq.is_some_and(|p| p != h) {
+        return Err("the settlement key's Dilithium hash is not the hash of its Dilithium key".into());
+    }
+    crate::net::key_address(&pk, Some(&h), MARKET_CHAIN_ID as u32).ok_or_else(|| "the settlement keys give no address".to_string())
 }
 
 fn valid_id(id: &str) -> bool {
@@ -2260,8 +2294,8 @@ fn check_settle_shape(tx: &LedgerTx) -> Result<SettleBody, String> {
             tx.hash
         ));
     }
-    if tx.call_args.len() > 1_024 {
-        return Err("a settlement body is at most 1024 bytes".into());
+    if tx.call_args.len() > settle_body_limit() {
+        return Err(format!("a settlement body is at most {} bytes", settle_body_limit()));
     }
     let b: SettleBody = serde_json::from_str(&tx.call_args).map_err(|e| format!("settlement body: {e}"))?;
     if tx.call_args != b.canonical_json() {
@@ -2858,6 +2892,8 @@ pub fn build_settle_view(
     by: Role,
     pubkey: &str,
     signature: &str,
+    dil_pk: Option<&str>,
+    dil_sig: Option<&str>,
 ) -> Result<Value, String> {
     let trade = get_trade(trade_id).ok_or_else(|| format!("trade {trade_id} is not on this chain"))?;
     let body = SettleBody {
@@ -2867,6 +2903,8 @@ pub fn build_settle_view(
         pubkey: pubkey.to_string(),
         signature: signature.to_string(),
         native_sig: None,
+        dil_pk: dil_pk.map(str::to_string),
+        dil_sig: dil_sig.map(str::to_string),
     };
     let signer = verify_auth(&body)?;
     let tx = settle_tx(&body, &trade, chrono::Utc::now().timestamp());
@@ -2893,7 +2931,9 @@ mod tests {
         }
 
         fn auth(&self, trade_id: &str, outcome: Outcome, by: Role) -> SettleBody {
-            let sig = self.key.sign(settle_message(trade_id, outcome, by).as_bytes());
+            let message = settle_message(trade_id, outcome, by);
+            let sig = self.key.sign(message.as_bytes());
+            let (dil_pk, dil_sig) = self.pq(&message);
             SettleBody {
                 trade_id: trade_id.to_string(),
                 outcome,
@@ -2901,7 +2941,13 @@ mod tests {
                 pubkey: crate::net::key_hex_for_seed(&self.key.to_bytes()),
                 signature: hex::encode(sig.to_bytes()),
                 native_sig: None,
+                dil_pk,
+                dil_sig,
             }
+        }
+
+        fn pq(&self, message: &str) -> (Option<String>, Option<String>) {
+            settle_pq_sig(&ego_core::KeyPair::from_bytes(&self.key.to_bytes()).unwrap(), message)
         }
     }
 
@@ -3053,6 +3099,29 @@ mod tests {
         match r {
             Ok(_) => panic!("expected a refusal containing {needle:?}"),
             Err(e) => assert!(e.reason().contains(needle), "{needle:?} not in {:?}", e.reason()),
+        }
+    }
+
+    #[test]
+    fn settlements_need_a_dilithium_signature_on_mainnet_and_carry_none_on_testnet() {
+        let who = Who::new(31);
+        let id = format!("0x{}", "ab".repeat(32));
+        let mut b = who.auth(&id, Outcome::Release, Role::Seller);
+        assert_eq!(verify_auth(&b), Ok(who.addr.clone()));
+        if crate::net::is_mainnet() {
+            let mut bare = b.clone();
+            bare.dil_sig = None;
+            assert!(verify_auth(&bare).unwrap_err().contains("Dilithium signature"));
+            let mut swapped = b.clone();
+            swapped.dil_pk = Who::new(32).pq("x").0;
+            assert!(verify_auth(&swapped).is_err());
+            let mut forged = b.clone();
+            forged.dil_sig = Who::new(31).pq("another message").1;
+            assert!(verify_auth(&forged).unwrap_err().contains("does not verify"));
+        } else {
+            assert!(b.dil_pk.is_none() && b.dil_sig.is_none());
+            b.dil_pk = Some("00".into());
+            assert!(verify_auth(&b).unwrap_err().contains("only on mainnet"));
         }
     }
 
@@ -4091,6 +4160,7 @@ mod tests {
         let with_sig = |who: &Who, trade_id: &str, outcome: Outcome, by: Role, sig: &str| {
             let message = settle_auth_message(trade_id, outcome, by, Some(sig));
             let signature = who.key.sign(message.as_bytes());
+            let (dil_pk, dil_sig) = who.pq(&message);
             SettleBody {
                 trade_id: trade_id.to_string(),
                 outcome,
@@ -4098,6 +4168,8 @@ mod tests {
                 pubkey: crate::net::key_hex_for_seed(&who.key.to_bytes()),
                 signature: hex::encode(signature.to_bytes()),
                 native_sig: Some(sig.to_string()),
+                dil_pk,
+                dil_sig,
             }
         };
 
@@ -4212,6 +4284,7 @@ mod tests {
 
     fn refund_with(w: &World, buyer: &Who, trade_id: &str, native: &str) -> LedgerTx {
         let message = settle_auth_message(trade_id, Outcome::Refund, Role::Buyer, Some(native));
+        let (dil_pk, dil_sig) = buyer.pq(&message);
         let body = SettleBody {
             trade_id: trade_id.to_string(),
             outcome: Outcome::Refund,
@@ -4219,6 +4292,8 @@ mod tests {
             pubkey: crate::net::key_hex_for_seed(&buyer.key.to_bytes()),
             signature: hex::encode(buyer.key.sign(message.as_bytes()).to_bytes()),
             native_sig: Some(native.to_string()),
+            dil_pk,
+            dil_sig,
         };
         settle_tx(&body, &w.trade(trade_id), w.now)
     }
@@ -4328,6 +4403,7 @@ mod tests {
 
         let good = hex::encode(sol::buyer_signature(&sol_key(2), &SOL_PROGRAM, &escrow_at, sol::ACTION_CANCEL));
         let message = settle_auth_message(&trade, Outcome::Release, Role::Seller, Some(&good));
+        let (dil_pk, dil_sig) = seller.pq(&message);
         let on_release = SettleBody {
             trade_id: trade.clone(),
             outcome: Outcome::Release,
@@ -4335,6 +4411,8 @@ mod tests {
             pubkey: crate::net::key_hex_for_seed(&seller.key.to_bytes()),
             signature: hex::encode(seller.key.sign(message.as_bytes()).to_bytes()),
             native_sig: Some(good.clone()),
+            dil_pk,
+            dil_sig,
         };
         let tx = settle_tx(&on_release, &w.trade(&trade), w.now);
         refused(w.one(&tx), "only the buyer's refund carries");

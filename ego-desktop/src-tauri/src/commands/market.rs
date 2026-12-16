@@ -1031,6 +1031,7 @@ fn settle_on_ego(
     let kp = keypair(state)?;
     let message = market::settle_auth_message(&trade.id, outcome, by, native_sig.as_deref());
     let sig = kp.sign_ed25519(message.as_bytes());
+    let (dil_pk, dil_sig) = market::settle_pq_sig(&kp, &message);
     let body = SettleBody {
         trade_id: trade.id.clone(),
         outcome,
@@ -1038,6 +1039,8 @@ fn settle_on_ego(
         pubkey: crate::net::key_hex_for(&kp),
         signature: hex::encode(sig.as_bytes()),
         native_sig,
+        dil_pk,
+        dil_sig,
     };
     let tx = market::settle_tx(&body, trade, chrono::Utc::now().timestamp());
     crate::ledger::verify_incoming_tx(&tx).map_err(EgoDesktopError::InvalidInput)?;
@@ -1700,7 +1703,9 @@ mod tests {
         }
         let trade = market::get_trade(&open.hash).unwrap();
         let auth = |k: &KeyPair, outcome: Outcome, by: Role| {
-            let sig = k.sign_ed25519(market::settle_message(&trade.id, outcome, by).as_bytes());
+            let message = market::settle_message(&trade.id, outcome, by);
+            let sig = k.sign_ed25519(message.as_bytes());
+            let (dil_pk, dil_sig) = market::settle_pq_sig(k, &message);
             market::settle_tx(
                 &SettleBody {
                     trade_id: trade.id.clone(),
@@ -1709,6 +1714,8 @@ mod tests {
                     pubkey: crate::net::key_hex_for(k),
                     signature: hex::encode(sig.as_bytes()),
                     native_sig: None,
+                    dil_pk,
+                    dil_sig,
                 },
                 &trade,
                 now,
