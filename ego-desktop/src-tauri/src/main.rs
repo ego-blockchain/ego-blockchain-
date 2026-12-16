@@ -14,6 +14,7 @@ mod invariants;
 mod robustness;
 mod rule_switch;
 mod pool_chain;
+mod claim_chain;
 mod scale;
 mod shielded;
 mod shielded_chain;
@@ -507,6 +508,7 @@ enum CliCommand {
     Address,
     RecoveryPhrase,
     GenesisEntry,
+    TestnetSnapshot,
     Help,
 }
 
@@ -519,6 +521,7 @@ fn cli_command(args: &[String]) -> Option<CliCommand> {
         "--address" => Some(CliCommand::Address),
         "--recovery-phrase" => Some(CliCommand::RecoveryPhrase),
         "--genesis-entry" => Some(CliCommand::GenesisEntry),
+        "--testnet-snapshot" => Some(CliCommand::TestnetSnapshot),
         "--help" | "-h" => Some(CliCommand::Help),
         _ => None,
     })
@@ -567,6 +570,7 @@ fn run_cli(command: CliCommand) -> i32 {
             println!("  --address           print this computer's wallet address");
             println!("  --recovery-phrase   print the 24 words that restore this computer's wallet");
             println!("  --genesis-entry     print this computer's line for the starting validator list");
+            println!("  --testnet-snapshot  print every testnet balance, staked coins included, for the mainnet genesis");
             println!();
             println!("EGO_DATA_DIR sets the data folder. Press Ctrl+C to stop a node started with --server.");
             0
@@ -579,6 +583,39 @@ fn run_cli(command: CliCommand) -> i32 {
             }
             println!("{address}");
             0
+        }
+        CliCommand::TestnetSnapshot => {
+            if crate::net::is_mainnet() {
+                eprintln!("Run --testnet-snapshot with the testnet build: it reads the testnet chain on this computer.");
+                return 1;
+            }
+            let path = crate::ledger::base_data_dir().join("chain_rocksdb");
+            match crate::chain_db::testnet_snapshot_at(&path) {
+                Ok(r) => {
+                    let total = crate::claim_chain::total_of(&r.snapshot);
+                    for (addr, why, amount) in &r.left_out {
+                        eprintln!("left out {addr} ({why}): {} EGOC", amount / 1_000_000);
+                    }
+                    eprintln!(
+                        "Snapshot at block {} ({}): {} addresses, {} EGOC; staked principal {} EGOC, staking contract holds {} EGOC",
+                        r.snapshot.height,
+                        r.snapshot.block_hash,
+                        r.snapshot.balances.len(),
+                        total / 1_000_000,
+                        r.staked_principal / 1_000_000,
+                        r.staking_contract / 1_000_000,
+                    );
+                    for p in crate::claim_chain::snapshot_problems(&r.snapshot) {
+                        eprintln!("problem: {p}");
+                    }
+                    println!("{}", serde_json::to_string_pretty(&r.snapshot).unwrap_or_default());
+                    0
+                }
+                Err(e) => {
+                    eprintln!("The testnet snapshot could not be taken: {e}");
+                    1
+                }
+            }
         }
         CliCommand::GenesisEntry => match crate::genesis::local_entry() {
             Some(entry) => {
@@ -832,6 +869,7 @@ fn start_node_services() {
                 tokio::task::spawn_blocking(crate::p2p::maybe_send_uptime_checkin).await.ok();
                 tokio::task::spawn_blocking(crate::p2p::maybe_send_state_vote).await.ok();
                 tokio::task::spawn_blocking(crate::p2p::maybe_send_hold_votes).await.ok();
+                tokio::task::spawn_blocking(crate::p2p::maybe_send_testnet_claim).await.ok();
                 tokio::time::sleep(std::time::Duration::from_secs(300)).await;
             }
         });

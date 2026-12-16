@@ -193,7 +193,7 @@ pub fn foundation_released(genesis_ts: i64, at: i64) -> u64 {
 
 pub fn genesis_hash_for(chain_id: u8, timestamp: i64, keys: &Keys, validators: &[crate::genesis::GenesisValidator]) -> String {
     let seats: Vec<(&str, &str)> = validators.iter().map(|v| (v.address.as_str(), v.dilithium_pubkey.as_str())).collect();
-    let body = serde_json::to_string(&(chain_id, timestamp, keys, genesis_balances(), seats)).unwrap_or_default();
+    let body = serde_json::to_string(&(chain_id, timestamp, keys, genesis_balances(), seats, crate::claim_chain::digest())).unwrap_or_default();
     let mut m = GENESIS_DOMAIN.to_vec();
     m.extend_from_slice(body.as_bytes());
     blake3::hash(&m).to_hex().to_string()
@@ -232,6 +232,7 @@ pub fn launch_problems() -> Vec<String> {
     let seats = crate::genesis::baked_in();
     let mut out = genesis_problems(s);
     out.extend(crate::genesis::list_problems(&seats));
+    out.extend(crate::claim_chain::snapshot_problems(crate::claim_chain::snapshot()));
     if crate::p2p::seed_peers().is_empty() {
         out.push("this build ships no seed peers (seed_peers_mainnet.txt is empty)".to_string());
     }

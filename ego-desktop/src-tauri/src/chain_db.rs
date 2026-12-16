@@ -2014,7 +2014,11 @@ fn genesis_pools() -> Vec<(String, u64)> {
         allocs.push((ECOSYSTEM_ADDR.to_string(), ECOSYSTEM_EGOC * UEGOC_PER_EGOC));
         allocs.push((FOUNDATION_ADDR.to_string(), FOUNDATION_EGOC * UEGOC_PER_EGOC));
     }
-    allocs.push((NODE_POOL_ADDR.to_string(), NODE_POOL_UEGOC));
+    let claims = crate::claim_chain::total();
+    allocs.push((NODE_POOL_ADDR.to_string(), NODE_POOL_UEGOC.saturating_sub(claims)));
+    if claims > 0 {
+        allocs.push((crate::claim_chain::CLAIM_POOL_ADDR.to_string(), claims));
+    }
     allocs.push((STAKING_POOL_ADDR.to_string(), STAKING_POOL_UEGOC));
     if is_testnet() {
         allocs.push((get_faucet_address(), FAUCET_EGOC * UEGOC_PER_EGOC));
@@ -2610,6 +2614,23 @@ fn write_block_batch(db: &DB, block: &LedgerBlock, txs: &[LedgerTx]) -> bool {
             *balance_delta.entry(p.to.clone()).or_insert(0) += p.amount as i128;
             if mine.contains(&p.to) {
                 reward_events.push((p.to.clone(), REWARD_GRANT, p.amount, p.grant.clone()));
+            }
+        }
+    }
+
+    if crate::claim_chain::active() {
+        let paid = {
+            let held = |a: &str| -> u64 {
+                let cur = db.get_cf(cf_balances, a.as_bytes()).ok().flatten().map(|v| read_u64_le(&v)).unwrap_or(0) as i128;
+                (cur + balance_delta.get(a).copied().unwrap_or(0)).max(0) as u64
+            };
+            crate::claim_chain::settle(&mut drs_ov, block, &fresh_txs, &held)
+        };
+        for p in paid {
+            *balance_delta.entry(p.from.clone()).or_insert(0) -= p.amount as i128;
+            *balance_delta.entry(p.to.clone()).or_insert(0) += p.amount as i128;
+            if mine.contains(&p.to) {
+                reward_events.push((p.to.clone(), REWARD_CLAIM, p.amount, p.grant.clone()));
             }
         }
     }
@@ -3875,6 +3896,7 @@ pub const REWARD_NODE: &str = "node";
 pub const REWARD_STORAGE: &str = "storage";
 pub const REWARD_STAKING: &str = "staking";
 pub const REWARD_GRANT: &str = "grant";
+pub const REWARD_CLAIM: &str = "testnet_claim";
 const REWARD_PREFIX: &[u8] = b"rwd:";
 const LOCAL_ADDRESSES_TTL_SECS: i64 = 30;
 
@@ -4603,6 +4625,7 @@ pub fn build_block_proposal(txs: &[LedgerTx], miner: &str, poc_ticket: &str, poc
         sorted_txs.iter().filter(|t| is_unstake_tx(t)).map(|t| t.from.clone()).collect();
     let mut vault_plan = crate::vault_chain::Planner::new(height, timestamp);
     let mut hold_plan = crate::hold_chain::Planner::new(height, timestamp);
+    let mut claim_plan = crate::claim_chain::Planner::new();
     let pool_pauses = if crate::pool_chain::active() {
         crate::pool_chain::Pauses::read(&dao_ov)
     } else {
@@ -4635,6 +4658,10 @@ pub fn build_block_proposal(txs: &[LedgerTx], miner: &str, poc_ticket: &str, poc
         if let Some((f, until)) = pool_pauses.blocks(tx, timestamp) {
             eprintln!("[TX] {:.12} Held back: {f} is paused until {until}", tx.hash);
             held_back.push((*tx).clone());
+            return false;
+        }
+        if !claim_plan.take(&dao_ov, tx, timestamp) {
+            eprintln!("[TX] {:.12} Rejected: the testnet claim is not valid in this block", tx.hash);
             return false;
         }
         if crate::drs::is_batch_tx(tx) {
@@ -5630,6 +5657,7 @@ fn validate_peer_block_checked(
             crate::hold_chain::validate(&crate::drs::Ov::new(db), block, txs, &bal)?;
         }
         crate::pool_chain::validate(&crate::drs::Ov::new(db), block, txs)?;
+        crate::claim_chain::validate(&crate::drs::Ov::new(db), block, txs)?;
         crate::pq_chain::validate(&crate::drs::Ov::new(db), block, txs)?;
         crate::drs::validate_machine_binds(&crate::drs::Ov::new(db), block, txs)?;
         if block.height >= CHECKIN_FROM_HEIGHT {
@@ -6677,6 +6705,7 @@ pub fn holder_label(addr: &str) -> Option<&'static str> {
         a if a == crate::shielded_chain::SHIELDED_POOL_ADDR => Some("Shielded pool"),
         a if a == crate::market_chain::MARKET_ESCROW_ADDR => Some("P2P trade escrow"),
         a if crate::pool_chain::pool_label(a).is_some() => crate::pool_chain::pool_label(a),
+        a if a == crate::claim_chain::CLAIM_POOL_ADDR => Some("Testnet coins to claim"),
         _ => None,
     };
     if named.is_some() {
@@ -6686,6 +6715,85 @@ pub fn holder_label(addr: &str) -> Option<&'static str> {
         return Some("Testnet faucet");
     }
     (crate::ledger::is_reserved_system_source(addr) || addr.contains("0000000000")).then_some("System address")
+}
+
+pub struct TestnetSnapshotReport {
+    pub snapshot: crate::claim_chain::Snapshot,
+    pub staked_principal: u64,
+    pub staking_contract: u64,
+    pub left_out: Vec<(String, &'static str, u64)>,
+}
+
+pub fn testnet_snapshot_at(db_path: &std::path::Path) -> Result<TestnetSnapshotReport, String> {
+    let db = DB::open_cf_for_read_only(&Options::default(), db_path, ALL_CFS.to_vec(), false)
+        .map_err(|e| format!("could not open {} read-only: {e}", db_path.display()))?;
+    testnet_snapshot_in(&db)
+}
+
+pub fn testnet_snapshot_in(db: &DB) -> Result<TestnetSnapshotReport, String> {
+    let cf_meta = db.cf_handle(CF_META).ok_or("the meta column family is missing")?;
+    let cf_bal = db.cf_handle(CF_BALANCES).ok_or("the balances column family is missing")?;
+    let cf_blocks = db.cf_handle(CF_BLOCKS).ok_or("the blocks column family is missing")?;
+    let height = db.get_cf(cf_meta, META_LATEST_HEIGHT).ok().flatten().map(|v| read_u64_le(&v)).unwrap_or(0);
+    let block_hash = db
+        .get_cf(cf_blocks, height_key(height))
+        .ok()
+        .flatten()
+        .and_then(|v| decode::<LedgerBlock>(&v))
+        .map(|b| b.hash)
+        .ok_or_else(|| format!("block {height} is not in this database"))?;
+    let mut held: std::collections::BTreeMap<String, u64> = Default::default();
+    let mut left_out = Vec::new();
+    for item in db.iterator_cf(cf_bal, rocksdb::IteratorMode::Start) {
+        let (k, v) = item.map_err(|e| e.to_string())?;
+        let Ok(addr) = std::str::from_utf8(&k) else { continue };
+        let amount = read_u64_le(&v);
+        if amount == 0 {
+            continue;
+        }
+        if let Some(label) = holder_label(addr) {
+            left_out.push((addr.to_string(), label, amount));
+            continue;
+        }
+        if !crate::claim_chain::is_testnet_addr(addr) {
+            left_out.push((addr.to_string(), "not a testnet address", amount));
+            continue;
+        }
+        *held.entry(addr.to_string()).or_insert(0) += amount;
+    }
+    let ov = crate::drs::Ov::new(db);
+    let mut stakers: std::collections::BTreeSet<String> = Default::default();
+    for prefix in [&b"n2st:"[..], &b"stake:"[..]] {
+        for k in ov.committed_keys(prefix, usize::MAX, |_| false) {
+            if let Ok(addr) = std::str::from_utf8(&k[prefix.len()..]) {
+                stakers.insert(addr.to_string());
+            }
+        }
+    }
+    let mut staked_principal = 0u64;
+    for addr in stakers {
+        let principal = crate::drs::load_staker(&ov, &addr)
+            .map(|s| s.principal)
+            .unwrap_or_else(|| ov.get(format!("stake:{addr}").as_bytes()).map(|v| read_u64_le(&v)).unwrap_or(0));
+        let owed = crate::drs::stake_owed(&ov, &addr);
+        staked_principal = staked_principal.saturating_add(principal);
+        let amount = principal.saturating_add(owed);
+        if amount == 0 {
+            continue;
+        }
+        if holder_label(&addr).is_some() || !crate::claim_chain::is_testnet_addr(&addr) {
+            left_out.push((addr.clone(), "staked by a system address", amount));
+            continue;
+        }
+        *held.entry(addr).or_insert(0) += amount;
+    }
+    let staking_contract = db.get_cf(cf_bal, STAKING_ADDR.as_bytes()).ok().flatten().map(|v| read_u64_le(&v)).unwrap_or(0);
+    Ok(TestnetSnapshotReport {
+        snapshot: crate::claim_chain::Snapshot { height, block_hash, balances: held.into_iter().collect() },
+        staked_principal,
+        staking_contract,
+        left_out,
+    })
 }
 
 pub fn summarize_holders<I: IntoIterator<Item = (String, u64)>>(height: u64, balances: I) -> HoldersSummary {
@@ -6825,6 +6933,7 @@ fn circulating_supply_inner(db: &DB) -> u64 {
         .saturating_sub(staking_pool)
         .saturating_sub(faucet)
         .saturating_sub(read(crate::pool_chain::WARRANT_ADDR))
+        .saturating_sub(read(crate::claim_chain::CLAIM_POOL_ADDR))
 }
 
 pub fn get_total_circulating_supply() -> u64 {
@@ -11667,7 +11776,8 @@ pub fn is_free_housekeeping(tx: &LedgerTx) -> bool {
             || tx.tx_type == crate::storage_proof::POST_PROOF_TX
             || is_price_report(tx)
             || crate::drs::parse_machine_bind(tx).is_some()
-            || crate::storage_pay::is_storage_claim(tx))
+            || crate::storage_pay::is_storage_claim(tx)
+            || crate::claim_chain::is_claim(tx))
 }
 
 pub const STATE_CHECKPOINT_EVERY: u64 = 10_000;

@@ -1866,6 +1866,9 @@ pub fn is_protocol_system_tx(tx: &LedgerTx) -> bool {
 /// they can't flood blocks.
 pub fn fee_exempt(tx: &LedgerTx) -> bool {
     let registered = || crate::chain_db::is_registered_node(&tx.from);
+    if crate::claim_chain::active() && crate::claim_chain::is_claim(tx) {
+        return true;
+    }
     if tx.tx_type == "validator_register" && tx.from == tx.to && tx.amount == 0 {
         return true;
     }
@@ -1909,6 +1912,7 @@ pub fn is_reserved_system_source(addr: &str) -> bool {
         || addr.starts_with(sys_addr!("marketescrow"))
         || addr.starts_with(sys_addr!("safupool"))
         || (crate::pool_chain::active() && crate::pool_chain::is_pool_addr(addr))
+        || (crate::claim_chain::active() && addr == crate::claim_chain::CLAIM_POOL_ADDR)
 }
 
 pub fn pays_fee_from_amount(tx: &LedgerTx) -> bool {

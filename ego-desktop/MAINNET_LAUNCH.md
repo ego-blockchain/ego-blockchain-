@@ -27,11 +27,19 @@ Make these wallets offline. Only their `ego1…` addresses go into `src-tauri/ge
 - `src-tauri/seed_peers_mainnet.txt`: one multiaddr with `/p2p/<peer id>` per line.
 - `src-tauri/src/net.rs`, mainnet `GENESIS_TS`: the launch time in Unix seconds. Foundation release and node pay eras count from it.
 
-## 4. Genesis hash
+## 4. Testnet coins
 
-Run `cargo test --bin ego-desktop --features mainnet the_mainnet_genesis_hash` and copy the expected value it prints into the mainnet `GENESIS_HASH` in `net.rs`. The hash covers the chain id, launch time, keys, arbiters, pool balances and the starting validators, so any change to those files needs a new hash.
+Every testnet balance carries over 1 to 1, staked coins included. The coins come out of the node reward pool, so the total supply stays the same. Holders claim them on mainnet for one year with the same 24 words; Ego Desktop claims by itself. After the year, what is left goes to the Ecosystem pool.
 
-## 5. What turns on when
+1. Announce the snapshot block in advance, and tell holders to unshield: coins in the shielded pool cannot be matched to an address and do not carry over.
+2. At that block, on a synced testnet node, with the testnet build: `"Ego Desktop" --testnet-snapshot > testnet_snapshot.json`. It reads the chain without stopping the node, lists what it left out (system pools, faucet, escrow) and any problems.
+3. Copy the file to `src-tauri/testnet_snapshot.json` and publish it, so anyone can check their line against the testnet.
+
+## 5. Genesis hash
+
+Run `cargo test --bin ego-desktop --features mainnet the_mainnet_genesis_hash` and copy the expected value it prints into the mainnet `GENESIS_HASH` in `net.rs`. The hash covers the chain id, launch time, keys, arbiters, pool balances, the starting validators and the testnet snapshot, so any change to those files needs a new hash.
+
+## 6. What turns on when
 
 On mainnet every rule testnet switched on over time is on early:
 

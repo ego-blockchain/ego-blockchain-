@@ -13919,6 +13919,70 @@ pub fn maybe_send_machine_bind() {
     }
 }
 
+pub fn maybe_send_testnet_claim() {
+    static LAST_SENT: AtomicI64 = AtomicI64::new(0);
+    if !crate::claim_chain::active() { return; }
+    let now = Utc::now().timestamp();
+    if now >= crate::claim_chain::deadline(crate::net::GENESIS_TS) { return; }
+    if now - LAST_SENT.load(Ordering::Relaxed) < 600 { return; }
+    let seed = match get_ed25519_seed() { Some(s) => s, None => return };
+    let ledger = crate::ledger::Ledger::load();
+    let addr = ledger.address.clone();
+    if addr.is_empty() { return; }
+    use ed25519_dalek::{SigningKey, Signer};
+    let sk = SigningKey::from_bytes(&seed);
+    let ed_pk_hex = hex::encode(sk.verifying_key().as_bytes());
+    let kp = ego_core::KeyPair::from_bytes(&seed).ok();
+    let dil_pk_hex = kp.as_ref().map(|k| hex::encode(&k.dilithium_public_key().key_data)).unwrap_or_default();
+    let Some(twin) = crate::claim_chain::testnet_twin(&addr, &ed_pk_hex, &dil_pk_hex) else { return };
+    let owed = crate::claim_chain::owed_to(&twin);
+    if owed == 0 { return; }
+    if crate::claim_chain::claimed(&crate::drs::Ov::new(crate::chain_db::global_db()), &twin).is_some() { return; }
+
+    if let Some(pending) = crate::mempool::get_mempool().peek_all().into_iter().find(|t| {
+        t.from == addr && crate::claim_chain::is_claim(t)
+    }) {
+        LAST_SENT.store(now, Ordering::Relaxed);
+        tauri::async_runtime::spawn(async move { broadcast_pending_tx(pending).await; });
+        return;
+    }
+
+    let nonce = crate::ledger::next_nonce_for(&ledger.address, ledger.nonce);
+    let mut tx = crate::ledger::LedgerTx {
+        from: addr.clone(),
+        to: crate::claim_chain::CLAIM_POOL_ADDR.to_string(),
+        amount: 0,
+        fee_uegoc: 0,
+        timestamp: now,
+        status: "Pending".into(),
+        nonce,
+        public_key_ed25519: ed_pk_hex,
+        tx_type: crate::claim_chain::TX_CLAIM.into(),
+        tx_version: crate::ledger::signing_tx_version(),
+        chain_id: crate::net::CHAIN_ID,
+        ..crate::ledger::LedgerTx::default()
+    };
+    let sign_bytes = crate::ledger::tx_signing_bytes_for(&tx);
+    tx.signature = hex::encode(sk.sign(&sign_bytes).to_bytes());
+    if let Some(kp) = kp.as_ref() {
+        tx.dilithium_pubkey = dil_pk_hex.clone();
+        tx.dilithium_signature = hex::encode(&kp.sign_dilithium(&sign_bytes).signature_data);
+    }
+    tx.hash = format!("0x{}", ego_core::hash_data(&sign_bytes).to_hex());
+
+    LAST_SENT.store(now, Ordering::Relaxed);
+    match crate::mempool::get_mempool().push(tx.clone()) {
+        Ok(()) => {
+            let mut l = crate::ledger::Ledger::load();
+            l.nonce = nonce;
+            let _ = l.save();
+            tauri::async_runtime::spawn(async move { broadcast_pending_tx(tx).await; });
+            eprintln!("[Claims] Claiming {} uEGOC held by {} on testnet", owed, twin);
+        }
+        Err(e) => eprintln!("[Claims] Testnet claim NOT sent: {e}"),
+    }
+}
+
 /// Sends this node's uptime check-in once it is due. Only a staked node checks in, at most
 /// once per payout interval, and a pending check-in is re-sent rather than replaced.
 pub fn maybe_send_uptime_checkin() {
