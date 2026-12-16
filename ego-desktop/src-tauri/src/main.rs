@@ -15,6 +15,8 @@ mod robustness;
 mod rule_switch;
 mod pool_chain;
 mod claim_chain;
+mod beacon_chain;
+mod tbls;
 mod scale;
 mod shielded;
 mod shielded_chain;
@@ -871,6 +873,14 @@ fn start_node_services() {
                 tokio::task::spawn_blocking(crate::p2p::maybe_send_hold_votes).await.ok();
                 tokio::task::spawn_blocking(crate::p2p::maybe_send_testnet_claim).await.ok();
                 tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+            }
+        });
+
+        tokio::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+            loop {
+                tokio::task::spawn_blocking(crate::p2p::beacon_tick).await.ok();
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             }
         });
 

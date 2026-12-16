@@ -4211,6 +4211,20 @@ pub enum P2PMessage {
         signer: String,
         sig: String,
     },
+    BeaconPartial {
+        epoch: u64,
+        member: u32,
+        sig: String,
+    },
+    BeaconDeal {
+        deal: crate::beacon_chain::Deal,
+    },
+    BeaconComplaint {
+        complaint: crate::beacon_chain::Complaint,
+    },
+    BeaconAnswer {
+        answer: crate::beacon_chain::Justify,
+    },
     StateCertsRequest {
         from: u64,
         reply_to: String,
@@ -9635,7 +9649,7 @@ async fn handle_event(
                 let data = message.data.clone();
                 tokio::spawn(crate::gateway::receive_gossip(data));
             } else if topic == DRS_TOPIC {
-                if let Ok(msg @ (P2PMessage::DrsCheckin { .. } | P2PMessage::DrsReady { .. } | P2PMessage::DrsReadyTm { .. } | P2PMessage::DrsCoverage { .. } | P2PMessage::DrsStateVote { .. } | P2PMessage::HoldVote { .. })) =
+                if let Ok(msg @ (P2PMessage::DrsCheckin { .. } | P2PMessage::DrsReady { .. } | P2PMessage::DrsReadyTm { .. } | P2PMessage::DrsCoverage { .. } | P2PMessage::DrsStateVote { .. } | P2PMessage::HoldVote { .. } | P2PMessage::BeaconPartial { .. } | P2PMessage::BeaconDeal { .. } | P2PMessage::BeaconComplaint { .. } | P2PMessage::BeaconAnswer { .. })) =
                     serde_json::from_slice::<P2PMessage>(&message.data)
                 {
                     let app2 = app.cloned();
@@ -10509,6 +10523,9 @@ pub async fn handle_incoming(msg: P2PMessage, app: Option<&tauri::AppHandle<taur
         }
         P2PMessage::HoldVote { body, signer, sig } => {
             receive_hold_vote(body, signer, sig).await;
+        }
+        msg @ (P2PMessage::BeaconPartial { .. } | P2PMessage::BeaconDeal { .. } | P2PMessage::BeaconComplaint { .. } | P2PMessage::BeaconAnswer { .. }) => {
+            let _ = tokio::task::spawn_blocking(move || receive_beacon(msg)).await;
         }
         P2PMessage::StateCertsRequest { from, reply_to } => {
             serve_state_certs(from, reply_to).await;
@@ -14158,12 +14175,161 @@ pub fn drs_batches_for(height: u64, now: i64) -> Vec<LedgerTx> {
     let tm_readies = pooled_tm();
     let coverage: Vec<crate::drs::CoverageProof> = coverage_pool().values().cloned().collect();
     let mut out = crate::chain_db::drs_build_batches(height, now, checkins, readies, tm_readies, coverage);
+    out.extend(beacon_batch_for(height, now));
     if let Some(tx) = crate::chain_db::state_cert_tx_for(height, now, state_cert_votes_for_block()) {
         out.push(tx);
     }
     out.extend(crate::chain_db::hold_cert_txs_for(height, now, hold_votes_for_block()));
     out.extend(crate::chain_db::hold_settle_txs(height, now));
     out
+}
+
+#[derive(Default)]
+struct BeaconPool {
+    partials: std::collections::BTreeMap<(u64, u32), Vec<u8>>,
+    deals: std::collections::BTreeMap<(u64, u32), crate::beacon_chain::Deal>,
+    complaints: std::collections::BTreeMap<(u64, u32, u32), crate::beacon_chain::Complaint>,
+    answers: std::collections::BTreeMap<(u64, u32, u32), crate::beacon_chain::Justify>,
+}
+
+static BEACON_POOL: OnceLock<Mutex<BeaconPool>> = OnceLock::new();
+
+fn beacon_pool() -> std::sync::MutexGuard<'static, BeaconPool> {
+    BEACON_POOL.get_or_init(|| Mutex::new(BeaconPool::default())).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn beacon_batch_for(height: u64, now: i64) -> Option<LedgerTx> {
+    if !crate::beacon_chain::active(height) {
+        return None;
+    }
+    let epoch = crate::drs::epoch_of(height);
+    let (partials, deals, complaints, answers) = {
+        let p = beacon_pool();
+        (
+            p.partials.iter().filter(|((e, _), _)| *e == epoch).map(|((_, m), s)| (*m, s.clone())).collect::<Vec<_>>(),
+            p.deals.values().cloned().collect::<Vec<_>>(),
+            p.complaints.values().cloned().collect::<Vec<_>>(),
+            p.answers.values().cloned().collect::<Vec<_>>(),
+        )
+    };
+    let ov = crate::drs::Ov::new(crate::chain_db::global_db());
+    let batch = crate::beacon_chain::build_batch(&ov, height, &partials, deals, complaints, answers)?;
+    crate::beacon_chain::batch_tx(height, now, &batch)
+}
+
+fn receive_beacon(msg: P2PMessage) {
+    let next = crate::chain_db::local_chain_height().saturating_add(1);
+    if !crate::beacon_chain::active(next) {
+        return;
+    }
+    let ov = crate::drs::Ov::new(crate::chain_db::global_db());
+    match msg {
+        P2PMessage::BeaconPartial { epoch, member, sig } => {
+            let Ok(sig) = hex::decode(&sig) else { return };
+            if beacon_pool().partials.contains_key(&(epoch, member)) {
+                return;
+            }
+            if crate::beacon_chain::partial_acceptable(&ov, next, epoch) && crate::beacon_chain::verify_partial(&ov, epoch, member, &sig) {
+                beacon_pool().partials.insert((epoch, member), sig);
+            }
+        }
+        P2PMessage::BeaconDeal { deal } => {
+            if beacon_pool().deals.contains_key(&(deal.term, deal.dealer)) {
+                return;
+            }
+            if crate::beacon_chain::check_deal(&ov, next, &deal).is_ok() {
+                beacon_pool().deals.insert((deal.term, deal.dealer), deal);
+            }
+        }
+        P2PMessage::BeaconComplaint { complaint } => {
+            let key = (complaint.term, complaint.dealer, complaint.member);
+            if beacon_pool().complaints.contains_key(&key) {
+                return;
+            }
+            if crate::beacon_chain::check_complaint(&ov, next, &complaint).is_ok() {
+                beacon_pool().complaints.insert(key, complaint);
+            }
+        }
+        P2PMessage::BeaconAnswer { answer } => {
+            let key = (answer.term, answer.dealer, answer.member);
+            if beacon_pool().answers.contains_key(&key) {
+                return;
+            }
+            if crate::beacon_chain::check_justify(&ov, next, &answer).is_ok() {
+                beacon_pool().answers.insert(key, answer);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn beacon_tick() {
+    static LAST_PARTIAL: AtomicI64 = AtomicI64::new(0);
+    static LAST_PARTIAL_EPOCH: AtomicI64 = AtomicI64::new(-1);
+    static LAST_DKG: AtomicI64 = AtomicI64::new(0);
+    static SIGNING_TERM: AtomicI64 = AtomicI64::new(-1);
+    let next = crate::chain_db::local_chain_height().saturating_add(1);
+    if !crate::beacon_chain::active(next) || is_observer() {
+        return;
+    }
+    let Some(sk) = BLS_SECRET_KEY.get() else { return };
+    let now = Utc::now().timestamp();
+    let epoch = crate::drs::epoch_of(next);
+    let phase = crate::beacon_chain::phase_at(next);
+    {
+        let target = phase.map(|(t, _)| t).unwrap_or(0);
+        let mut p = beacon_pool();
+        p.partials.retain(|(e, _), _| *e >= epoch);
+        p.deals.retain(|(t, _), _| *t >= target);
+        p.complaints.retain(|(t, _, _), _| *t >= target);
+        p.answers.retain(|(t, _, _), _| *t >= target);
+    }
+    let ov = crate::drs::Ov::new(crate::chain_db::global_db());
+    let mut msgs: Vec<P2PMessage> = Vec::new();
+    let fresh_epoch = LAST_PARTIAL_EPOCH.load(Ordering::Relaxed) != epoch as i64;
+    if fresh_epoch || now - LAST_PARTIAL.load(Ordering::Relaxed) >= 30 {
+        if let Some((term, member, e, sig)) = crate::beacon_chain::my_partial(&ov, next, sk) {
+            LAST_PARTIAL.store(now, Ordering::Relaxed);
+            LAST_PARTIAL_EPOCH.store(e as i64, Ordering::Relaxed);
+            if SIGNING_TERM.swap(term as i64, Ordering::Relaxed) != term as i64 {
+                eprintln!("[Beacon] signing the randomness of term {term} as member {member}");
+            }
+            beacon_pool().partials.insert((e, member), sig.clone());
+            msgs.push(P2PMessage::BeaconPartial { epoch: e, member, sig: hex::encode(sig) });
+        }
+    }
+    if now - LAST_DKG.load(Ordering::Relaxed) >= 120 {
+        match phase {
+            Some((target, crate::beacon_chain::Phase::Deal)) => {
+                if let Some(deal) = crate::beacon_chain::deal_due(&ov, target, sk) {
+                    eprintln!("[Beacon] dealt my part of the term {target} key as member {}", deal.dealer);
+                    beacon_pool().deals.insert((deal.term, deal.dealer), deal.clone());
+                    msgs.push(P2PMessage::BeaconDeal { deal });
+                }
+            }
+            Some((target, crate::beacon_chain::Phase::Complain)) => {
+                for complaint in crate::beacon_chain::complaints_due(&ov, target, sk) {
+                    eprintln!("[Beacon] member {}'s share for term {target} does not match its deal; complaining", complaint.dealer);
+                    beacon_pool().complaints.insert((complaint.term, complaint.dealer, complaint.member), complaint.clone());
+                    msgs.push(P2PMessage::BeaconComplaint { complaint });
+                }
+            }
+            Some((target, crate::beacon_chain::Phase::Justify)) => {
+                for answer in crate::beacon_chain::answers_due(&ov, target, sk) {
+                    eprintln!("[Beacon] showing member {}'s share for term {target} to answer its complaint", answer.member);
+                    beacon_pool().answers.insert((answer.term, answer.dealer, answer.member), answer.clone());
+                    msgs.push(P2PMessage::BeaconAnswer { answer });
+                }
+            }
+            _ => {}
+        }
+        if msgs.iter().any(|m| !matches!(m, P2PMessage::BeaconPartial { .. })) {
+            LAST_DKG.store(now, Ordering::Relaxed);
+        }
+    }
+    for msg in msgs {
+        tauri::async_runtime::spawn(async move { send_drs_message(msg).await; });
+    }
 }
 
 static COVERAGE_POOL: std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeMap<u64, crate::drs::CoverageProof>>> =

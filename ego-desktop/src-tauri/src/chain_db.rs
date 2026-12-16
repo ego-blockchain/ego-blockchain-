@@ -2562,7 +2562,7 @@ fn write_block_batch(db: &DB, block: &LedgerBlock, txs: &[LedgerTx]) -> bool {
             .map(|v| read_u64_le(&v))
             .unwrap_or(0) as i128
             + balance_delta.get(NODE_POOL_ADDR).copied().unwrap_or(0);
-        let seed = rota_seed_in(db, block);
+        let seed = crate::beacon_chain::apply_block(&mut drs_ov, block, &confirmed_txs).unwrap_or_else(|| rota_seed_in(db, block));
         let skipped = if crate::drs::miss_rule_active(block.height) || crate::drs::miss_rule_v2_active(block.height) {
             committee_for_height_in(db, block.height, block.timestamp)
                 .map(|c| {
@@ -5658,6 +5658,7 @@ fn validate_peer_block_checked(
         }
         crate::pool_chain::validate(&crate::drs::Ov::new(db), block, txs)?;
         crate::claim_chain::validate(&crate::drs::Ov::new(db), block, txs)?;
+        crate::beacon_chain::validate(&crate::drs::Ov::new(db), block, txs)?;
         crate::pq_chain::validate(&crate::drs::Ov::new(db), block, txs)?;
         crate::drs::validate_machine_binds(&crate::drs::Ov::new(db), block, txs)?;
         if block.height >= CHECKIN_FROM_HEIGHT {
