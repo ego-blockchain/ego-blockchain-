@@ -4660,7 +4660,7 @@ pub fn build_block_proposal(txs: &[LedgerTx], miner: &str, poc_ticket: &str, poc
             held_back.push((*tx).clone());
             return false;
         }
-        if !claim_plan.take(&dao_ov, tx, timestamp) {
+        if !claim_plan.take(&dao_ov, tx, height, timestamp) {
             eprintln!("[TX] {:.12} Rejected: the testnet claim is not valid in this block", tx.hash);
             return false;
         }

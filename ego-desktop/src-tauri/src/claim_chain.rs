@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 pub const TX_CLAIM: &str = "testnet_claim";
 pub const CLAIM_POOL_ADDR: &str = sys_addr!("testnetclaim0000000000000000000000000000");
 pub const CLAIM_SECS: i64 = 365 * 86_400;
+pub const CLAIM_FROM_HEIGHT: u64 = crate::drs::CHECKIN_FROM_HEIGHT;
 pub const TESTNET_CHAIN_ID: u32 = 1;
 pub const TESTNET_HRP: &str = "egot";
 
@@ -84,6 +85,9 @@ pub fn digest() -> String {
 }
 
 pub fn deadline(genesis_ts: i64) -> i64 {
+    if genesis_ts <= 0 {
+        return i64::MAX;
+    }
     genesis_ts.saturating_add(CLAIM_SECS)
 }
 
@@ -183,8 +187,11 @@ pub fn well_formed(tx: &LedgerTx) -> Result<(), String> {
     Ok(())
 }
 
-pub fn check(ov: &Ov, genesis_ts: i64, owed: &dyn Fn(&str) -> u64, tx: &LedgerTx, at: i64) -> Result<(String, u64), String> {
+pub fn check(ov: &Ov, genesis_ts: i64, owed: &dyn Fn(&str) -> u64, tx: &LedgerTx, height: u64, at: i64) -> Result<(String, u64), String> {
     well_formed(tx)?;
+    if height < CLAIM_FROM_HEIGHT {
+        return Err(format!("testnet claims open at block {CLAIM_FROM_HEIGHT}"));
+    }
     if at >= deadline(genesis_ts) {
         return Err("the year for claiming testnet coins is over".into());
     }
@@ -206,13 +213,14 @@ pub fn admit(tx: &LedgerTx) -> Result<(), String> {
         return Ok(());
     }
     let ov = Ov::new(crate::chain_db::global_db());
-    check(&ov, crate::net::GENESIS_TS, &owed_to, tx, chrono::Utc::now().timestamp()).map(|_| ())
+    let next = crate::chain_db::local_chain_height().saturating_add(1);
+    check(&ov, crate::net::GENESIS_TS, &owed_to, tx, next, chrono::Utc::now().timestamp()).map(|_| ())
 }
 
 pub fn validate_with(ov: &Ov, genesis_ts: i64, owed: &dyn Fn(&str) -> u64, block: &LedgerBlock, txs: &[LedgerTx]) -> Result<(), String> {
     let mut twins = HashSet::new();
     for tx in txs.iter().filter(|t| is_claim(t)) {
-        let (twin, _) = check(ov, genesis_ts, owed, tx, block.timestamp).map_err(|e| format!("testnet claim {} refused: {e}", tx.hash))?;
+        let (twin, _) = check(ov, genesis_ts, owed, tx, block.height, block.timestamp).map_err(|e| format!("testnet claim {} refused: {e}", tx.hash))?;
         if !twins.insert(twin.clone()) {
             return Err(format!("block {} claims the coins of {twin} twice", block.height));
         }
@@ -239,15 +247,15 @@ impl Planner {
         Self { twins: HashSet::new() }
     }
 
-    pub fn take(&mut self, ov: &Ov, tx: &LedgerTx, at: i64) -> bool {
+    pub fn take(&mut self, ov: &Ov, tx: &LedgerTx, height: u64, at: i64) -> bool {
         if !is_claim(tx) {
             return true;
         }
-        active() && self.take_with(ov, crate::net::GENESIS_TS, &owed_to, tx, at)
+        active() && self.take_with(ov, crate::net::GENESIS_TS, &owed_to, tx, height, at)
     }
 
-    pub fn take_with(&mut self, ov: &Ov, genesis_ts: i64, owed: &dyn Fn(&str) -> u64, tx: &LedgerTx, at: i64) -> bool {
-        match check(ov, genesis_ts, owed, tx, at) {
+    pub fn take_with(&mut self, ov: &Ov, genesis_ts: i64, owed: &dyn Fn(&str) -> u64, tx: &LedgerTx, height: u64, at: i64) -> bool {
+        match check(ov, genesis_ts, owed, tx, height, at) {
             Ok((twin, _)) => self.twins.insert(twin),
             Err(_) => false,
         }
@@ -265,7 +273,7 @@ pub fn settle_with(
     let mut out = Vec::new();
     let mut left = balance(CLAIM_POOL_ADDR);
     for tx in txs.iter().filter(|t| is_claim(t)) {
-        let Ok((twin, amount)) = check(ov, genesis_ts, owed, tx, block.timestamp) else { continue };
+        let Ok((twin, amount)) = check(ov, genesis_ts, owed, tx, block.height, block.timestamp) else { continue };
         if claimed(ov, &twin).is_some() {
             continue;
         }
@@ -278,7 +286,7 @@ pub fn settle_with(
             out.push(Payout { from: CLAIM_POOL_ADDR.to_string(), to: tx.from.clone(), amount: pay, grant: tx.hash.clone() });
         }
     }
-    if block.timestamp >= deadline(genesis_ts) && !swept(ov) {
+    if block.height >= CLAIM_FROM_HEIGHT && block.timestamp >= deadline(genesis_ts) && !swept(ov) {
         ov.put(SWEPT_KEY.to_vec(), block.height.to_le_bytes().to_vec());
         tracing::info!("[Claims] the claim year is over; {left} uEGOC unclaimed go to the Ecosystem pool");
         if left > 0 {
@@ -306,6 +314,7 @@ mod tests {
 
     const T0: i64 = 1_800_000_000;
     const EGOC: u64 = 1_000_000;
+    const H: u64 = CLAIM_FROM_HEIGHT;
 
     struct Holder {
         kp: ego_core::KeyPair,
@@ -352,12 +361,12 @@ mod tests {
         let lookup = |a: &str| owed.get(a).copied().unwrap_or(0);
         let mut ov = Ov::memory();
         let tx = claim_tx(&h, 1);
-        let paid = settle_with(&mut ov, T0, &lookup, &block(10, T0 + 60), &[&tx], &|_| 2_000 * EGOC);
+        let paid = settle_with(&mut ov, T0, &lookup, &block(H + 10, T0 + 60), &[&tx], &|_| 2_000 * EGOC);
         assert_eq!(paid, vec![Payout { from: CLAIM_POOL_ADDR.into(), to: h.main.clone(), amount: 1_234 * EGOC, grant: tx.hash.clone() }]);
         let again = claim_tx(&h, 2);
-        assert!(check(&ov, T0, &lookup, &again, T0 + 120).unwrap_err().contains("already claimed"));
-        assert!(settle_with(&mut ov, T0, &lookup, &block(11, T0 + 120), &[&again], &|_| 766 * EGOC).is_empty());
-        assert!(check(&ov, T0, &lookup, &tx, T0 + 120).is_ok(), "the claim that paid still validates when its block is checked again");
+        assert!(check(&ov, T0, &lookup, &again, H + 11, T0 + 120).unwrap_err().contains("already claimed"));
+        assert!(settle_with(&mut ov, T0, &lookup, &block(H + 11, T0 + 120), &[&again], &|_| 766 * EGOC).is_empty());
+        assert!(check(&ov, T0, &lookup, &tx, H + 11, T0 + 120).is_ok(), "the claim that paid still validates when its block is checked again");
     }
 
     #[test]
@@ -369,9 +378,9 @@ mod tests {
         let ov = Ov::memory();
         let mut forged = claim_tx(&thief, 1);
         forged.from = victim.main.clone();
-        assert!(check(&ov, T0, &lookup, &forged, T0).is_err());
+        assert!(check(&ov, T0, &lookup, &forged, H, T0).is_err());
         let own = claim_tx(&thief, 1);
-        assert!(check(&ov, T0, &lookup, &own, T0).unwrap_err().contains("held no coins"));
+        assert!(check(&ov, T0, &lookup, &own, H, T0).unwrap_err().contains("held no coins"));
     }
 
     #[test]
@@ -389,7 +398,7 @@ mod tests {
         for change in changes {
             let mut tx = claim_tx(&h, 1);
             change(&mut tx);
-            assert!(check(&ov, T0, &lookup, &tx, T0).is_err());
+            assert!(check(&ov, T0, &lookup, &tx, H, T0).is_err());
         }
     }
 
@@ -400,8 +409,8 @@ mod tests {
         let lookup = |a: &str| owed.get(a).copied().unwrap_or(0);
         let ov = Ov::memory();
         let txs = vec![claim_tx(&h, 1), claim_tx(&h, 2)];
-        assert!(validate_with(&ov, T0, &lookup, &block(5, T0), &txs).unwrap_err().contains("twice"));
-        assert!(validate_with(&ov, T0, &lookup, &block(5, T0), &txs[..1]).is_ok());
+        assert!(validate_with(&ov, T0, &lookup, &block(H + 5, T0), &txs).unwrap_err().contains("twice"));
+        assert!(validate_with(&ov, T0, &lookup, &block(H + 5, T0), &txs[..1]).is_ok());
     }
 
     #[test]
@@ -411,19 +420,19 @@ mod tests {
         let owed = owed_map(&[(&a.test, 300 * EGOC), (&b.test, 700 * EGOC)]);
         let lookup = |x: &str| owed.get(x).copied().unwrap_or(0);
         let mut ov = Ov::memory();
-        let paid = settle_with(&mut ov, T0, &lookup, &block(2, T0 + 10), &[&claim_tx(&a, 1)], &|_| 1_000 * EGOC);
+        let paid = settle_with(&mut ov, T0, &lookup, &block(H + 2, T0 + 10), &[&claim_tx(&a, 1)], &|_| 1_000 * EGOC);
         assert_eq!(paid.len(), 1);
         let end = deadline(T0);
         let late = claim_tx(&b, 1);
-        assert!(check(&ov, T0, &lookup, &late, end).unwrap_err().contains("year"));
-        let swept_now = settle_with(&mut ov, T0, &lookup, &block(9, end), &[&late], &|_| 700 * EGOC);
+        assert!(check(&ov, T0, &lookup, &late, H + 9, end).unwrap_err().contains("year"));
+        let swept_now = settle_with(&mut ov, T0, &lookup, &block(H + 9, end), &[&late], &|_| 700 * EGOC);
         assert_eq!(swept_now, vec![Payout {
             from: CLAIM_POOL_ADDR.into(),
             to: crate::chain_db::ECOSYSTEM_ADDR.into(),
             amount: 700 * EGOC,
             grant: "testnet-claims-unclaimed".into(),
         }]);
-        assert!(settle_with(&mut ov, T0, &lookup, &block(10, end + 5), &[], &|_| 0).is_empty());
+        assert!(settle_with(&mut ov, T0, &lookup, &block(H + 10, end + 5), &[], &|_| 0).is_empty());
     }
 
     #[test]
@@ -435,10 +444,21 @@ mod tests {
         let mut plan = Planner::new();
         let ov = Ov::memory();
         let other = LedgerTx { tx_type: "transfer".into(), ..LedgerTx::default() };
-        assert!(plan.take(&ov, &other, T0));
-        assert!(plan.take_with(&ov, T0, &lookup, &claim_tx(&h, 1), T0));
-        assert!(!plan.take_with(&ov, T0, &lookup, &claim_tx(&h, 2), T0));
-        assert!(!plan.take_with(&ov, T0, &lookup, &claim_tx(&stranger, 1), T0));
+        assert!(plan.take(&ov, &other, H, T0));
+        assert!(plan.take_with(&ov, T0, &lookup, &claim_tx(&h, 1), H, T0));
+        assert!(!plan.take_with(&ov, T0, &lookup, &claim_tx(&h, 2), H, T0));
+        assert!(!plan.take_with(&ov, T0, &lookup, &claim_tx(&stranger, 1), H, T0));
+    }
+
+    #[test]
+    fn claims_wait_for_the_block_after_which_history_is_never_rebuilt() {
+        let h = holder();
+        let owed = owed_map(&[(&h.test, EGOC)]);
+        let lookup = |a: &str| owed.get(a).copied().unwrap_or(0);
+        let mut ov = Ov::memory();
+        assert!(check(&ov, T0, &lookup, &claim_tx(&h, 1), H - 1, T0).unwrap_err().contains("open at block"));
+        assert!(settle_with(&mut ov, T0, &lookup, &block(H - 1, T0), &[&claim_tx(&h, 1)], &|_| EGOC).is_empty());
+        assert!(settle_with(&mut ov, 0, &lookup, &block(H + 1, i64::MAX - 1), &[], &|_| EGOC).is_empty(), "no launch time set means the claim year has not started");
     }
 
     #[test]

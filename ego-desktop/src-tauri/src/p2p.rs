@@ -13925,6 +13925,7 @@ pub fn maybe_send_testnet_claim() {
     let now = Utc::now().timestamp();
     if now >= crate::claim_chain::deadline(crate::net::GENESIS_TS) { return; }
     if now - LAST_SENT.load(Ordering::Relaxed) < 600 { return; }
+    if crate::chain_db::local_chain_height().saturating_add(1) < crate::claim_chain::CLAIM_FROM_HEIGHT { return; }
     let seed = match get_ed25519_seed() { Some(s) => s, None => return };
     let ledger = crate::ledger::Ledger::load();
     let addr = ledger.address.clone();

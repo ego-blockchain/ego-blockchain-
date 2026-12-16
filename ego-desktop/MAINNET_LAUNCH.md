@@ -29,7 +29,7 @@ Make these wallets offline. Only their `ego1…` addresses go into `src-tauri/ge
 
 ## 4. Testnet coins
 
-Every testnet balance carries over 1 to 1, staked coins included. The coins come out of the node reward pool, so the total supply stays the same. Holders claim them on mainnet for one year with the same 24 words; Ego Desktop claims by itself. After the year, what is left goes to the Ecosystem pool.
+Every testnet balance carries over 1 to 1, staked coins included. The coins come out of the node reward pool, so the total supply stays the same. Holders claim them on mainnet for one year with the same 24 words, from block 100; Ego Desktop claims by itself. After the year, what is left goes to the Ecosystem pool.
 
 1. Announce the snapshot block in advance, and tell holders to unshield: coins in the shielded pool cannot be matched to an address and do not carry over.
 2. At that block, on a synced testnet node, with the testnet build: `"Ego Desktop" --testnet-snapshot > testnet_snapshot.json`. It reads the chain without stopping the node, lists what it left out (system pools, faucet, escrow) and any problems.
