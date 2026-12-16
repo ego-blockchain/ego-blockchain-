@@ -3152,7 +3152,7 @@ mod tests {
 
         let mut tx = w.op(&maker, TX_OFFER, &sell_offer(), 0);
         tx.public_key_ed25519 = hex::encode(Who::new(9).key.verifying_key().to_bytes());
-        refused(w.one(&tx), "comes from its Ed25519 key");
+        refused(w.one(&tx), "comes from its own keys");
 
         let mut tx = w.op(&maker, TX_OFFER, &sell_offer(), 0);
         tx.public_key_ed25519.clear();

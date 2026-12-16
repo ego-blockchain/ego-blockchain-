@@ -1616,7 +1616,7 @@ mod tests {
     #[test]
     fn the_desktop_signs_market_operations_the_chain_accepts() {
         let k = kp(5);
-        let from = addr(&k);
+        let from = k.derive_bech32_address(MARKET_CHAIN_ID as u32, ego_core::AddressType::EOA, crate::net::HRP).unwrap();
         let body = TradeRef { trade_id: format!("0x{}", "ee".repeat(32)) };
         let tx = build_op_tx(&k, &from, market::TX_PAID, serde_json::to_string(&body).unwrap(), 0, 7, 1_000, 1_800_000_000).unwrap();
         assert!(crate::ledger::verify_confirmed_tx_sig(&tx).is_ok());

@@ -58,7 +58,7 @@ impl DeleteNotice {
         DeleteNotice {
             cid: cid.to_string(),
             owner,
-            pubkey: hex::encode(kp.ed25519_public_key().as_bytes()),
+            pubkey: crate::net::key_hex_for(kp),
             sig: hex::encode(sig.as_bytes()),
             ts,
         }
@@ -68,10 +68,10 @@ impl DeleteNotice {
     /// delete that owner's copy of that one file.
     pub fn is_authentic(&self) -> bool {
         use ed25519_dalek::{Signature, VerifyingKey};
-        let Some(pk) = hex::decode(&self.pubkey).ok().and_then(|v| <[u8; 32]>::try_from(v).ok()) else { return false };
+        let Some((pk, pq)) = crate::net::split_key(&self.pubkey) else { return false };
         let Some(sig) = hex::decode(&self.sig).ok().and_then(|v| <[u8; 64]>::try_from(v).ok()) else { return false };
         !self.cid.is_empty()
-            && crate::market_chain::address_of(&pk) == self.owner
+            && crate::net::key_owns(&self.owner, &pk, pq.as_ref(), crate::net::CHAIN_ID as u32)
             && VerifyingKey::from_bytes(&pk)
                 .map(|vk| vk.verify_strict(&request_bytes(DELETE_DOMAIN, &self.owner, &self.cid, self.ts), &Signature::from_bytes(&sig)).is_ok())
                 .unwrap_or(false)
@@ -325,9 +325,11 @@ mod tests {
         use ed25519_dalek::{Signer, SigningKey};
         let key = SigningKey::from_bytes(&[13; 32]);
         let pk = key.verifying_key().to_bytes();
-        let owner = crate::market_chain::address_of(&pk);
+        let pq = crate::net::is_mainnet().then_some([7u8; 32]);
+        let owner = crate::net::key_address(&pk, pq.as_ref(), crate::net::CHAIN_ID as u32).unwrap();
         let sig = key.sign(&request_bytes(DELETE_DOMAIN, &owner, "egomfd1phone", 42));
-        let n = DeleteNotice { cid: "egomfd1phone".into(), owner, pubkey: hex::encode(pk), sig: hex::encode(sig.to_bytes()), ts: 42 };
+        let pubkey = format!("{}{}", hex::encode(pk), pq.map(hex::encode).unwrap_or_default());
+        let n = DeleteNotice { cid: "egomfd1phone".into(), owner, pubkey, sig: hex::encode(sig.to_bytes()), ts: 42 };
         assert!(n.is_authentic());
     }
 

@@ -259,8 +259,8 @@ pub fn is_address(s: &str) -> bool {
 
 fn signed_by(pubkey_hex: &str, claimed: &str, msg: &[u8], sig_hex: &str) -> bool {
     use ed25519_dalek::{Signature, VerifyingKey};
-    let Some(pk) = hex::decode(pubkey_hex).ok().and_then(|v| <[u8; 32]>::try_from(v).ok()) else { return false };
-    if crate::market_chain::address_of(&pk) != claimed {
+    let Some((pk, pq)) = crate::net::split_key(pubkey_hex) else { return false };
+    if !crate::net::key_owns(claimed, &pk, pq.as_ref(), crate::net::CHAIN_ID as u32) {
         return false;
     }
     let Some(sig) = hex::decode(sig_hex).ok().and_then(|v| <[u8; 64]>::try_from(v).ok()) else { return false };
@@ -270,12 +270,11 @@ fn signed_by(pubkey_hex: &str, claimed: &str, msg: &[u8], sig_hex: &str) -> bool
 }
 
 fn sign(kp: &ego_core::KeyPair, msg: &[u8]) -> (String, String) {
-    (hex::encode(kp.ed25519_public_key().as_bytes()), hex::encode(kp.sign_ed25519(msg).as_bytes()))
+    (crate::net::key_hex_for(kp), hex::encode(kp.sign_ed25519(msg).as_bytes()))
 }
 
 pub fn address_of_key(kp: &ego_core::KeyPair) -> String {
-    let pk: [u8; 32] = kp.ed25519_public_key().as_bytes()[..32].try_into().unwrap_or([0; 32]);
-    crate::market_chain::address_of(&pk)
+    kp.derive_bech32_address(crate::net::CHAIN_ID as u32, ego_core::AddressType::EOA, crate::net::HRP).unwrap_or_default()
 }
 
 pub fn sign_post(kp: &ego_core::KeyPair, name: &str, body: &str, ts: i64) -> Post {
