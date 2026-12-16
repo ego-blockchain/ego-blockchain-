@@ -12,6 +12,22 @@ pub const PIN_FROM: Option<u64> = Some(1);
 #[cfg(test)]
 pub const REQUIRE_PINNED_FROM: Option<u64> = Some(1_000);
 
+pub const DILITHIUM_REQUIRED_FROM: u64 = crate::net::at(u64::MAX, 1);
+
+#[cfg(not(test))]
+fn dilithium_required(height: u64) -> bool {
+    height >= DILITHIUM_REQUIRED_FROM
+}
+
+#[cfg(test)]
+fn dilithium_required(_height: u64) -> bool {
+    false
+}
+
+pub fn required_from() -> Option<u64> {
+    (DILITHIUM_REQUIRED_FROM != u64::MAX).then_some(DILITHIUM_REQUIRED_FROM).or(REQUIRE_PINNED_FROM)
+}
+
 fn active(from: Option<u64>, height: u64) -> bool {
     from.is_some_and(|h| height >= h)
 }
@@ -55,6 +71,10 @@ fn dilithium_valid(tx: &LedgerTx) -> bool {
 }
 
 pub fn check(pin: Option<[u8; 32]>, tx: &LedgerTx, height: u64) -> Result<Option<[u8; 32]>, String> {
+    check_with(pin, tx, height, dilithium_required(height))
+}
+
+fn check_with(pin: Option<[u8; 32]>, tx: &LedgerTx, height: u64, required: bool) -> Result<Option<[u8; 32]>, String> {
     if !subject(tx) {
         return Ok(None);
     }
@@ -68,6 +88,9 @@ pub fn check(pin: Option<[u8; 32]>, tx: &LedgerTx, height: u64) -> Result<Option
             Some(_) => Ok(None),
             None => Ok(Some(h)),
         };
+    }
+    if required {
+        return Err("transactions on this network need a Dilithium signature as well as the Ed25519 one".into());
     }
     if pin.is_some() && require_pinned_active(height) {
         return Err("this wallet's Dilithium key is pinned, so its transactions need a Dilithium signature".into());
@@ -185,6 +208,22 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn on_mainnet_every_wallet_transaction_needs_a_dilithium_signature() {
+        assert_eq!(DILITHIUM_REQUIRED_FROM, if cfg!(feature = "mainnet") { 1 } else { u64::MAX });
+        let owner = ego_core::KeyPair::from_bytes(&[12u8; 32]).unwrap();
+        let plain = signed(&owner, 1, false);
+        assert!(check_with(None, &plain, 5, true).unwrap_err().contains("Dilithium"));
+        assert!(check_with(None, &plain, 5, false).is_ok(), "testnet still takes Ed25519 alone");
+        let both = signed(&owner, 1, true);
+        assert_eq!(check_with(None, &both, 5, true), Ok(key_hash(&both.dilithium_pubkey)));
+        let mut cut = both.clone();
+        cut.dilithium_signature.clear();
+        assert!(check_with(None, &cut, 5, true).is_err(), "a Dilithium key without its signature");
+        let batch = crate::drs::batch_tx(crate::drs::TX_READY_BATCH, 5, 0, "{}".into());
+        assert!(check_with(None, &batch, 5, true).is_ok(), "the chain's own records carry no wallet signature");
     }
 
     #[test]

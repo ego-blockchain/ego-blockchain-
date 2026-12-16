@@ -1009,10 +1009,6 @@ pub async fn request_tx_code(
                     "Too many pending transactions. Please wait for some to confirm first.".into(),
                 ));
             }
-            let hrp = if CHAIN_ID_2FA == 1 { "egot" } else { "ego" };
-            let dil_expected = ego_core::EgoAddress::from_dilithium_pk(
-                &kp.dilithium_public_key().key_data, CHAIN_ID_2FA as u32, ego_core::AddressType::EOA,
-            ).to_bech32(hrp).unwrap_or_default();
 
             let summary = tx_human_summary(
                 &from, &to_address, amount, memo_str, CHAIN_ID_2FA, nonce, fee,
@@ -1032,7 +1028,7 @@ pub async fn request_tx_code(
                 signed_summary:      summary,
                 ..LedgerTx::default()
             };
-            crate::ledger::seal_tx(&mut tx, &kp, dil_expected == from);
+            crate::ledger::seal_tx(&mut tx, &kp, true);
             let tx_hash = tx.hash.clone();
 
             crate::email::check_send_limit(&email).map_err(EgoDesktopError::InvalidInput)?;

@@ -42,7 +42,7 @@ pub async fn pq_protection_status() -> Result<PqProtection, EgoDesktopError> {
             pinned: !from.is_empty() && pinned(&from),
             pending: !from.is_empty() && pending(&from),
             active: crate::pq_chain::pin_active(next),
-            required_from: crate::pq_chain::REQUIRE_PINNED_FROM,
+            required_from: crate::pq_chain::required_from(),
             fee_uegoc: fee,
             can_pay: crate::chain_db::balance_of(&from) >= fee,
         }
