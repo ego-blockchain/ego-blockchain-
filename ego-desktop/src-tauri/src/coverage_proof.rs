@@ -51,6 +51,7 @@ pub fn beacon_id_for(block_hash: &str, prover: &str) -> String {
     hex::encode(&h.finalize().as_bytes()[..16])
 }
 
+#[cfg(test)]
 fn address_of(ed25519_pubkey_hex: &str, chain_id: u32) -> Option<String> {
     let pk = hex::decode(ed25519_pubkey_hex).ok()?;
     if pk.len() != 32 {
@@ -73,13 +74,9 @@ fn signature_holds(w: &CoverageWitness, beacon_id: &str, prover: &str) -> bool {
         w.rssi_dbm,
         w.timestamp,
     );
-    let (Ok(pk), Ok(sig)) = (hex::decode(&w.ed25519_pubkey), hex::decode(&w.signature)) else {
-        return false;
-    };
-    let (Ok(pk), Ok(sig)) = (<[u8; 32]>::try_from(pk.as_slice()), <[u8; 64]>::try_from(sig.as_slice()))
-    else {
-        return false;
-    };
+    let Some((pk, _)) = crate::net::split_key(&w.ed25519_pubkey) else { return false };
+    let Ok(sig) = hex::decode(&w.signature) else { return false };
+    let Ok(sig) = <[u8; 64]>::try_from(sig.as_slice()) else { return false };
     use ed25519_dalek::{Signature, Verifier, VerifyingKey};
     let Ok(vk) = VerifyingKey::from_bytes(&pk) else { return false };
     vk.verify(&bytes, &Signature::from_bytes(&sig)).is_ok()
@@ -148,9 +145,10 @@ pub fn validate_against_chain(
         if w.address == tx.from {
             return Err("a node cannot witness its own beacon".into());
         }
-        match address_of(&w.ed25519_pubkey, tx.chain_id as u32) {
-            Some(derived) if derived == w.address => {}
-            _ => return Err(format!("witness {} does not own the key it signed with", w.address)),
+        let owns = crate::net::split_key(&w.ed25519_pubkey)
+            .is_some_and(|(ed, pq)| crate::net::key_owns(&w.address, &ed, pq.as_ref(), tx.chain_id as u32));
+        if !owns {
+            return Err(format!("witness {} does not own the key it signed with", w.address));
         }
         if !signature_holds(w, &beacon_id, &tx.from) {
             return Err(format!("witness {} did not sign this chain's beacon", w.address));

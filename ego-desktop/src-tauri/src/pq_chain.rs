@@ -40,6 +40,58 @@ pub fn require_pinned_active(height: u64) -> bool {
     pin_active(height) && active(REQUIRE_PINNED_FROM, height)
 }
 
+fn learned() -> &'static std::sync::Mutex<std::collections::HashMap<String, [u8; 32]>> {
+    static LEARNED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, [u8; 32]>>> = std::sync::OnceLock::new();
+    LEARNED.get_or_init(Default::default)
+}
+
+pub fn learn(addr: &str, pq: [u8; 32]) {
+    let mut m = learned().lock().unwrap_or_else(|e| e.into_inner());
+    if m.len() >= 200_000 {
+        m.clear();
+    }
+    m.insert(addr.to_string(), pq);
+}
+
+fn learned_keys() -> &'static std::sync::Mutex<std::collections::HashMap<[u8; 32], [u8; 32]>> {
+    static KEYS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<[u8; 32], [u8; 32]>>> = std::sync::OnceLock::new();
+    KEYS.get_or_init(Default::default)
+}
+
+pub fn learn_binding(addr: &str, ed: &[u8], pq: [u8; 32]) {
+    learn(addr, pq);
+    if let Ok(k) = <[u8; 32]>::try_from(ed) {
+        let mut m = learned_keys().lock().unwrap_or_else(|e| e.into_inner());
+        if m.len() >= 200_000 {
+            m.clear();
+        }
+        m.insert(k, pq);
+    }
+}
+
+pub fn pq_of_key(ed: &[u8; 32]) -> Option<[u8; 32]> {
+    if let Some(h) = learned_keys().lock().unwrap_or_else(|e| e.into_inner()).get(ed).copied() {
+        return Some(h);
+    }
+    let seed = crate::p2p::get_ed25519_seed()?;
+    if ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key().to_bytes() != *ed {
+        return None;
+    }
+    let h = crate::net::pq_hash_for_seed(&seed)?;
+    learned_keys().lock().unwrap_or_else(|e| e.into_inner()).insert(*ed, h);
+    Some(h)
+}
+
+pub fn hint_of(addr: &str) -> Option<[u8; 32]> {
+    if let Some(h) = learned().lock().unwrap_or_else(|e| e.into_inner()).get(addr).copied() {
+        return Some(h);
+    }
+    let db = crate::chain_db::global_db();
+    let h = pinned(&Ov::new(db), addr).or_else(|| crate::chain_db::dilithium_key_in(db, addr).map(|k| ego_core::pq_key_hash(&k)))?;
+    learn(addr, h);
+    Some(h)
+}
+
 fn pin_key(addr: &str) -> Vec<u8> {
     format!("pq:{addr}").into_bytes()
 }

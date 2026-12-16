@@ -2238,7 +2238,31 @@ pub fn verify_incoming_tx_with_miner(tx: &LedgerTx, block_miner: &str) -> Result
     Ok(())
 }
 
+pub fn tx_pq_hash(tx: &LedgerTx) -> Option<[u8; 32]> {
+    hex::decode(&tx.dilithium_pubkey).ok().filter(|k| !k.is_empty()).map(|k| ego_core::pq_key_hash(&k))
+}
+
 fn verify_sender_binding(tx: &LedgerTx, ed_pk: &[u8; 32], msg: &[u8], dilithium_disabled: bool) -> Result<(), String> {
+    if tx.chain_id as u32 == ego_core::MAINNET_CHAIN_ID {
+        let Some(pq) = tx_pq_hash(tx).filter(|_| !tx.dilithium_signature.is_empty()) else {
+            return Err(format!("TX from {} carries no Dilithium key, and an address on this network is made from both keys", tx.from));
+        };
+        if !crate::net::key_owns_with(&tx.from, ed_pk, Some(&pq), tx.chain_id as u32) {
+            return Err(format!("Spoofing detected: TX from {} is not signed by the keys that own it", tx.from));
+        }
+        let dil_pk = hex::decode(&tx.dilithium_pubkey).map_err(|_| "invalid dilithium pubkey hex".to_string())?;
+        let dil_sig = hex::decode(&tx.dilithium_signature).map_err(|_| "invalid dilithium signature hex".to_string())?;
+        let valid = ego_core::verify_signature(
+            &ego_core::PublicKey::dilithium2(dil_pk),
+            msg,
+            &ego_core::Signature::dilithium2(dil_sig),
+        ).map_err(|e| format!("ML-DSA-44 error for TX from {}: {}", tx.from, e))?;
+        if !valid {
+            return Err(format!("ML-DSA-44 signature invalid for TX from {}", tx.from));
+        }
+        crate::pq_chain::learn_binding(&tx.from, ed_pk, pq);
+        return Ok(());
+    }
     let hrp = if tx.chain_id == 1 { "egot" } else { "ego" };
     let ed_expected = ego_core::EgoAddress::from_public_key_bytes(ed_pk, tx.chain_id as u32, ego_core::AddressType::EOA)
         .to_bech32(hrp).unwrap_or_default();

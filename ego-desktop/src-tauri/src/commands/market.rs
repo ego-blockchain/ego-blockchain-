@@ -1035,7 +1035,7 @@ fn settle_on_ego(
         trade_id: trade.id.clone(),
         outcome,
         by,
-        pubkey: hex::encode(kp.ed25519_public_key().as_bytes()),
+        pubkey: crate::net::key_hex_for(&kp),
         signature: hex::encode(sig.as_bytes()),
         native_sig,
     };
@@ -1706,7 +1706,7 @@ mod tests {
                     trade_id: trade.id.clone(),
                     outcome,
                     by,
-                    pubkey: hex::encode(k.ed25519_public_key().as_bytes()),
+                    pubkey: crate::net::key_hex_for(k),
                     signature: hex::encode(sig.as_bytes()),
                     native_sig: None,
                 },

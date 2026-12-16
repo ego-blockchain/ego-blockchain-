@@ -760,10 +760,7 @@ pub fn parse_validator_registration(tx: &LedgerTx) -> Option<(String, String)> {
 
     let ed_pk = hex::decode(&tx.public_key_ed25519).ok()?;
     if ed_pk.len() != 32 { return None; }
-    let hrp = if tx.chain_id == 1 { "egot" } else { "ego" };
-    let derived = ego_core::EgoAddress::from_public_key_bytes(&ed_pk, tx.chain_id as u32, ego_core::AddressType::EOA)
-        .to_bech32(hrp).ok()?;
-    if derived != tx.from { return None; }
+    if !crate::net::key_owns_with(&tx.from, &ed_pk, crate::ledger::tx_pq_hash(tx).as_ref(), tx.chain_id as u32) { return None; }
 
     let bls_bytes = hex::decode(&bls_hex).ok()?;
     if bls_bytes.len() != 48 { return None; }
@@ -1712,16 +1709,11 @@ mod block_producer_tests {
 
     fn keyed_block(seed_byte: u8, height: u64, hash: &str) -> (SigningKey, LedgerBlock) {
         let sk = SigningKey::from_bytes(&[seed_byte; 32]);
-        let pk = sk.verifying_key();
-        let miner = ego_core::EgoAddress::from_public_key_bytes(
-            pk.as_bytes(),
-            crate::tokenomics::CHAIN_ID as u32,
-            ego_core::AddressType::EOA,
-        )
-        .to_bech32(hrp_for_chain())
-        .unwrap();
+        let key = crate::net::key_hex_for_seed(&[seed_byte; 32]);
+        let (ed, pq) = crate::net::split_key(&key).unwrap();
+        let miner = crate::net::key_address(&ed, pq.as_ref(), crate::tokenomics::CHAIN_ID as u32).unwrap();
         let mut b = LedgerBlock { height, hash: hash.into(), miner, ..LedgerBlock::default() };
-        b.producer_pubkey = hex::encode(pk.as_bytes());
+        b.producer_pubkey = key;
         b.producer_sig = hex::encode(sk.sign(&block_signing_message(hash)).to_bytes());
         (sk, b)
     }
@@ -4195,7 +4187,7 @@ impl StateSnapshot {
         use ed25519_dalek::{Signer, SigningKey};
         let key = SigningKey::from_bytes(seed);
         self.signer = signer.to_string();
-        self.signer_pubkey = hex::encode(key.verifying_key().as_bytes());
+        self.signer_pubkey = crate::net::key_hex_for_seed(seed);
         self.signature = hex::encode(key.sign(&self.digest()).to_bytes());
     }
 
@@ -4206,11 +4198,8 @@ impl StateSnapshot {
         if !crate::genesis::addresses().iter().any(|a| a == &self.signer) {
             return Err(format!("snapshot is signed by {}, not by the starting committee", self.signer));
         }
-        let pk: [u8; 32] = hex::decode(&self.signer_pubkey).ok().and_then(|b| b.try_into().ok()).ok_or("bad signer key")?;
-        let derived = ego_core::EgoAddress::from_public_key_bytes(&pk, crate::tokenomics::CHAIN_ID as u32, ego_core::AddressType::EOA)
-            .to_bech32(hrp_for_chain())
-            .map_err(|e| e.to_string())?;
-        if derived != self.signer {
+        let (pk, pq) = crate::net::split_key(&self.signer_pubkey).ok_or("bad signer key")?;
+        if !crate::net::key_owns(&self.signer, &pk, pq.as_ref(), crate::tokenomics::CHAIN_ID as u32) {
             return Err("snapshot signer key does not match its address".into());
         }
         let sig: [u8; 64] = hex::decode(&self.signature).ok().and_then(|b| b.try_into().ok()).ok_or("bad snapshot signature")?;
@@ -5017,17 +5006,13 @@ fn block_signing_message(block_hash: &str) -> Vec<u8> {
     m
 }
 
-fn hrp_for_chain() -> &'static str {
-    if crate::tokenomics::CHAIN_ID == 1 { "egot" } else { "ego" }
-}
-
 /// Every path that produces a block goes through `build_block_proposal`, so this is the one
 /// place authorship has to be stamped.
 pub fn sign_block_as_producer(mut block: LedgerBlock) -> LedgerBlock {
     use ed25519_dalek::{Signer, SigningKey};
     let Some(seed) = crate::p2p::get_ed25519_seed() else { return block };
     let sk = SigningKey::from_bytes(&seed);
-    block.producer_pubkey = hex::encode(sk.verifying_key().as_bytes());
+    block.producer_pubkey = crate::net::key_hex_for_seed(&seed);
     block.producer_sig = hex::encode(sk.sign(&block_signing_message(&block.hash)).to_bytes());
     block
 }
@@ -5065,26 +5050,22 @@ pub fn verify_block_producer(block: &LedgerBlock) -> Result<(), String> {
     if block.producer_pubkey.is_empty() || block.producer_sig.is_empty() {
         return Err("block carries no producer signature".into());
     }
-    let pk = hex::decode(block.producer_pubkey.trim())
-        .ok()
-        .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
-        .ok_or("producer public key is not 32 bytes of hex")?;
+    let (pk, pq) = crate::net::split_key(&block.producer_pubkey).ok_or("producer public key is not 32 or 64 bytes of hex")?;
     let sig = hex::decode(block.producer_sig.trim())
         .ok()
         .and_then(|b| <[u8; 64]>::try_from(b.as_slice()).ok())
         .ok_or("producer signature is not 64 bytes of hex")?;
-    let derived = ego_core::EgoAddress::from_public_key_bytes(
-        &pk,
-        crate::tokenomics::CHAIN_ID as u32,
-        ego_core::AddressType::EOA,
-    )
-    .to_bech32(hrp_for_chain())
-    .map_err(|e| format!("producer key does not form an address: {e}"))?;
-    if derived != block.miner {
+    let chain = crate::tokenomics::CHAIN_ID as u32;
+    if !crate::net::key_owns_with(&block.miner, &pk, pq.as_ref(), chain) {
+        let derived = crate::net::key_address(&pk, pq.as_ref(), chain)
+            .unwrap_or_else(|| "no address, because the block does not carry its producer's Dilithium key hash".to_string());
         return Err(format!(
             "block names {} as its producer but its key belongs to {}",
             block.miner, derived
         ));
+    }
+    if let (Some(h), true) = (pq, chain == ego_core::MAINNET_CHAIN_ID) {
+        crate::pq_chain::learn_binding(&block.miner, &pk, h);
     }
     let vk = VerifyingKey::from_bytes(&pk).map_err(|e| format!("producer key is not valid: {e}"))?;
     vk.verify(&block_signing_message(&block.hash), &Signature::from_bytes(&sig))
@@ -12992,7 +12973,7 @@ mod history_tests {
                         let (tk, sg) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
                         let sig = hex::decode(sg).unwrap_or_default();
                         let ticket_ok = hex::encode(blake3::hash(&sig).as_bytes()) == tk;
-                        let pk: Option<[u8; 32]> = hex::decode(&b.producer_pubkey).ok().and_then(|v| v.try_into().ok());
+                        let pk: Option<[u8; 32]> = crate::net::split_key(&b.producer_pubkey).map(|(k, _)| k);
                         let sig_ok = match (pk.and_then(|k| VerifyingKey::from_bytes(&k).ok()), <[u8; 64]>::try_from(sig.as_slice())) {
                             (Some(vk), Ok(s)) => vk.verify(&crate::poc::slot_seed(&b.prev_hash, b.poc_slot), &Signature::from_bytes(&s)).is_ok(),
                             _ => false,

@@ -35,14 +35,9 @@ fn hrp() -> &'static str {
 }
 
 pub fn address_at(master: &[u8; 32], index: u32) -> Result<String, String> {
-    let kp = keypair_at(master, index)?;
-    ego_core::EgoAddress::from_public_key_bytes(
-        kp.ed25519_public_key().as_bytes(),
-        crate::tokenomics::CHAIN_ID as u32,
-        ego_core::AddressType::EOA,
-    )
-    .to_bech32(hrp())
-    .map_err(|e| e.to_string())
+    keypair_at(master, index)?
+        .derive_bech32_address(crate::tokenomics::CHAIN_ID as u32, ego_core::AddressType::EOA, hrp())
+        .map_err(|e| e.to_string())
 }
 
 /// A batch of fresh addresses to hand to one payer.
@@ -107,13 +102,7 @@ mod tests {
         // Domain separation: reusing the master seed directly would defeat the
         // entire feature by paying to the address everyone already knows.
         let kp = KeyPair::from_bytes(&MASTER).unwrap();
-        let main = ego_core::EgoAddress::from_public_key_bytes(
-            kp.ed25519_public_key().as_bytes(),
-            crate::tokenomics::CHAIN_ID as u32,
-            ego_core::AddressType::EOA,
-        )
-        .to_bech32(hrp())
-        .unwrap();
+        let main = kp.derive_bech32_address(crate::tokenomics::CHAIN_ID as u32, ego_core::AddressType::EOA, hrp()).unwrap();
         for i in 0..16 {
             assert_ne!(address_at(&MASTER, i).unwrap(), main);
         }
@@ -124,13 +113,8 @@ mod tests {
     #[test]
     fn the_address_matches_how_the_chain_derives_it() {
         let kp = keypair_at(&MASTER, 3).unwrap();
-        let expected = ego_core::EgoAddress::from_public_key_bytes(
-            kp.ed25519_public_key().as_bytes(),
-            crate::tokenomics::CHAIN_ID as u32,
-            ego_core::AddressType::EOA,
-        )
-        .to_bech32(hrp())
-        .unwrap();
+        let ed = kp.ed25519_public_key();
+        let expected = crate::net::key_address(ed.as_bytes(), Some(&kp.pq_key_hash()), crate::tokenomics::CHAIN_ID as u32).unwrap();
         assert_eq!(address_at(&MASTER, 3).unwrap(), expected);
     }
 

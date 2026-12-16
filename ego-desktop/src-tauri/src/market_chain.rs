@@ -1057,17 +1057,19 @@ pub fn fiat_for(amount_micro: u64, price_micro: u64) -> Option<u64> {
 }
 
 pub(crate) fn address_of(pubkey: &[u8; 32]) -> String {
-    ego_core::EgoAddress::from_public_key_bytes(pubkey, MARKET_CHAIN_ID as u32, ego_core::AddressType::EOA)
-        .to_bech32(crate::net::HRP)
-        .unwrap_or_default()
+    let chain = MARKET_CHAIN_ID as u32;
+    if chain != ego_core::MAINNET_CHAIN_ID {
+        return crate::net::key_address(pubkey, None, chain).unwrap_or_default();
+    }
+    match crate::pq_chain::pq_of_key(pubkey) {
+        Some(h) => crate::net::key_address(pubkey, Some(&h), chain).unwrap_or_default(),
+        None => format!("egoq1{}", hex::encode(pubkey)),
+    }
 }
 
 fn verify_auth(body: &SettleBody) -> Result<String, String> {
     use ed25519_dalek::{Signature, VerifyingKey};
-    let pk: [u8; 32] = hex::decode(&body.pubkey)
-        .ok()
-        .and_then(|v| v.try_into().ok())
-        .ok_or("the settlement key is not 32 hex bytes")?;
+    let (pk, pq) = crate::net::split_key(&body.pubkey).ok_or("the settlement key is not 32 or 64 hex bytes")?;
     let sig: [u8; 64] = hex::decode(&body.signature)
         .ok()
         .and_then(|v| v.try_into().ok())
@@ -1078,7 +1080,8 @@ fn verify_auth(body: &SettleBody) -> Result<String, String> {
         &Signature::from_bytes(&sig),
     )
     .map_err(|_| "the settlement signature does not verify".to_string())?;
-    Ok(address_of(&pk))
+    crate::net::key_address(&pk, pq.or_else(|| crate::pq_chain::pq_of_key(&pk)).as_ref(), MARKET_CHAIN_ID as u32)
+        .ok_or_else(|| "the settlement key carries no Dilithium key hash, and addresses on this network are made from both keys".to_string())
 }
 
 fn valid_id(id: &str) -> bool {
@@ -2221,8 +2224,8 @@ fn check_signed_shape(tx: &LedgerTx) -> Result<(), String> {
         .ok()
         .and_then(|v| v.try_into().ok())
         .ok_or("market operations carry the sender's Ed25519 key")?;
-    if address_of(&key) != tx.from {
-        return Err("market trading needs an account whose address comes from its Ed25519 key".into());
+    if !crate::net::key_owns(&tx.from, &key, crate::ledger::tx_pq_hash(tx).as_ref(), MARKET_CHAIN_ID as u32) {
+        return Err("market trading needs an account whose address comes from its own keys".into());
     }
     if tx.tx_version < 2 || tx.chain_id != MARKET_CHAIN_ID {
         return Err("market operations must be signed as testnet v2 transactions".into());
@@ -2883,7 +2886,9 @@ mod tests {
     impl Who {
         fn new(tag: u8) -> Who {
             let key = SigningKey::from_bytes(&[tag; 32]);
-            let addr = address_of(&key.verifying_key().to_bytes());
+            let kp = ego_core::KeyPair::from_bytes(&[tag; 32]).unwrap();
+            let addr = kp.derive_bech32_address(MARKET_CHAIN_ID as u32, ego_core::AddressType::EOA, crate::net::HRP).unwrap();
+            crate::pq_chain::learn(&addr, kp.pq_key_hash());
             Who { key, addr }
         }
 
@@ -2893,7 +2898,7 @@ mod tests {
                 trade_id: trade_id.to_string(),
                 outcome,
                 by,
-                pubkey: hex::encode(self.key.verifying_key().to_bytes()),
+                pubkey: crate::net::key_hex_for_seed(&self.key.to_bytes()),
                 signature: hex::encode(sig.to_bytes()),
                 native_sig: None,
             }
@@ -4090,7 +4095,7 @@ mod tests {
                 trade_id: trade_id.to_string(),
                 outcome,
                 by,
-                pubkey: hex::encode(who.key.verifying_key().to_bytes()),
+                pubkey: crate::net::key_hex_for_seed(&who.key.to_bytes()),
                 signature: hex::encode(signature.to_bytes()),
                 native_sig: Some(sig.to_string()),
             }
@@ -4211,7 +4216,7 @@ mod tests {
             trade_id: trade_id.to_string(),
             outcome: Outcome::Refund,
             by: Role::Buyer,
-            pubkey: hex::encode(buyer.key.verifying_key().to_bytes()),
+            pubkey: crate::net::key_hex_for_seed(&buyer.key.to_bytes()),
             signature: hex::encode(buyer.key.sign(message.as_bytes()).to_bytes()),
             native_sig: Some(native.to_string()),
         };
@@ -4327,7 +4332,7 @@ mod tests {
             trade_id: trade.clone(),
             outcome: Outcome::Release,
             by: Role::Seller,
-            pubkey: hex::encode(seller.key.verifying_key().to_bytes()),
+            pubkey: crate::net::key_hex_for_seed(&seller.key.to_bytes()),
             signature: hex::encode(seller.key.sign(message.as_bytes()).to_bytes()),
             native_sig: Some(good.clone()),
         };

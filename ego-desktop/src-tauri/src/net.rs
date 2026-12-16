@@ -92,6 +92,87 @@ pub fn accepts_address(s: &str) -> bool {
     }
 }
 
+pub fn hrp_of(chain_id: u32) -> &'static str {
+    if chain_id == 1 {
+        "egot"
+    } else {
+        "ego"
+    }
+}
+
+pub fn split_key(s: &str) -> Option<([u8; 32], Option<[u8; 32]>)> {
+    let b = hex::decode(s.trim()).ok()?;
+    let ed: [u8; 32] = b.get(..32)?.try_into().ok()?;
+    match b.len() {
+        32 => Some((ed, None)),
+        64 => Some((ed, b[32..].try_into().ok())),
+        _ => None,
+    }
+}
+
+pub fn key_address(ed: &[u8], pq: Option<&[u8; 32]>, chain_id: u32) -> Option<String> {
+    ego_core::EgoAddress::from_keys(ed, pq, chain_id, ego_core::AddressType::EOA)?
+        .to_bech32(hrp_of(chain_id))
+        .ok()
+}
+
+pub fn key_owns_with(addr: &str, ed: &[u8], pq: Option<&[u8; 32]>, chain_id: u32) -> bool {
+    !addr.is_empty() && key_address(ed, pq, chain_id).as_deref() == Some(addr)
+}
+
+pub fn key_owns(addr: &str, ed: &[u8], pq: Option<&[u8; 32]>, chain_id: u32) -> bool {
+    let hybrid = chain_id == ego_core::MAINNET_CHAIN_ID;
+    if key_owns_with(addr, ed, pq, chain_id) {
+        if let (true, Some(h)) = (hybrid, pq) {
+            crate::pq_chain::learn_binding(addr, ed, *h);
+        }
+        return true;
+    }
+    if !hybrid {
+        return false;
+    }
+    let Some(h) = crate::pq_chain::hint_of(addr).filter(|h| Some(h) != pq) else { return false };
+    if !key_owns_with(addr, ed, Some(&h), chain_id) {
+        return false;
+    }
+    crate::pq_chain::learn_binding(addr, ed, h);
+    true
+}
+
+pub fn pq_hash_for_seed(seed: &[u8; 32]) -> Option<[u8; 32]> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<([u8; 32], [u8; 32])>>> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    let tag = *blake3::hash(seed).as_bytes();
+    if let Some((t, h)) = *cache.lock().unwrap_or_else(|e| e.into_inner()) {
+        if t == tag {
+            return Some(h);
+        }
+    }
+    let h = ego_core::pq_key_hash_for_seed(seed).ok()?;
+    *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((tag, h));
+    Some(h)
+}
+
+pub fn key_hex_for(kp: &ego_core::KeyPair) -> String {
+    let ed = hex::encode(kp.ed25519_public_key().as_bytes());
+    if CHAIN_ID as u32 == ego_core::MAINNET_CHAIN_ID {
+        format!("{ed}{}", hex::encode(kp.pq_key_hash()))
+    } else {
+        ed
+    }
+}
+
+pub fn key_hex_for_seed(seed: &[u8; 32]) -> String {
+    let ed = hex::encode(ed25519_dalek::SigningKey::from_bytes(seed).verifying_key().to_bytes());
+    if CHAIN_ID as u32 != ego_core::MAINNET_CHAIN_ID {
+        return ed;
+    }
+    match pq_hash_for_seed(seed) {
+        Some(h) => format!("{ed}{}", hex::encode(h)),
+        None => ed,
+    }
+}
+
 pub fn wire_topic(name: &str) -> String {
     format!("{TOPIC_PREFIX}{name}")
 }
@@ -153,6 +234,24 @@ mod tests {
         assert!(!accepts_address("egot1abc") && accepts_address("ego1abc"));
         assert_ne!(DATA_DIR, "EgoDesktop");
         assert_ne!(P2P_PORT, 47393);
+    }
+
+    #[test]
+    fn a_signer_key_carries_the_dilithium_hash_only_on_mainnet() {
+        let seed = [9u8; 32];
+        let kp = ego_core::KeyPair::from_bytes(&seed).unwrap();
+        let addr = kp.derive_bech32_address(CHAIN_ID as u32, ego_core::AddressType::EOA, HRP).unwrap();
+        let (ed, pq) = split_key(&key_hex_for_seed(&seed)).unwrap();
+        assert_eq!(ed.to_vec(), kp.ed25519_public_key().as_bytes().to_vec());
+        assert_eq!(pq.is_some(), is_mainnet());
+        assert!(key_owns_with(&addr, &ed, pq.as_ref(), CHAIN_ID as u32));
+        assert_eq!(key_owns_with(&addr, &ed, None, CHAIN_ID as u32), !is_mainnet(), "on mainnet the Ed25519 key alone proves nothing");
+        let other = ego_core::KeyPair::from_bytes(&[10u8; 32]).unwrap().pq_key_hash();
+        if is_mainnet() {
+            assert!(!key_owns_with(&addr, &ed, Some(&other), CHAIN_ID as u32), "a different Dilithium key does not own the address");
+        }
+        assert!(split_key("abcd").is_none());
+        assert!(split_key(&"ab".repeat(48)).is_none());
     }
 
     #[test]

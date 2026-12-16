@@ -1460,6 +1460,7 @@ fn build_exec_request(
         timestamp:            ts,
         dilithium_signature:  hex::encode(&kp.sign_dilithium(signed_msg.as_bytes()).signature_data),
         dilithium_public_key: hex::encode(&kp.dilithium_public_key().key_data),
+        ed25519_public_key:   hex::encode(kp.ed25519_public_key().as_bytes()),
         kind:                 kind.to_string(),
         reservation:          Some(reservation),
         payload:              None,

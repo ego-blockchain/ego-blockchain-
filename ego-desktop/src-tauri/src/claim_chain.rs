@@ -143,23 +143,25 @@ fn derive(key: &[u8], chain_id: u32, hrp: &str, legacy: bool) -> String {
     addr.to_bech32(hrp).unwrap_or_default()
 }
 
-pub fn testnet_twin(from: &str, ed25519_pubkey_hex: &str, dilithium_pubkey_hex: &str) -> Option<String> {
+pub fn testnet_twins(from: &str, ed25519_pubkey_hex: &str, dilithium_pubkey_hex: &str) -> Vec<String> {
     let chain = crate::net::CHAIN_ID as u32;
-    if let Ok(ed) = hex::decode(ed25519_pubkey_hex) {
-        if ed.len() == 32 && derive(&ed, chain, crate::net::HRP, false) == from {
-            return Some(derive(&ed, TESTNET_CHAIN_ID, TESTNET_HRP, false));
-        }
+    let Some(ed) = hex::decode(ed25519_pubkey_hex).ok().filter(|e| e.len() == 32) else { return Vec::new() };
+    let dil = hex::decode(dilithium_pubkey_hex).ok().filter(|d| !d.is_empty());
+    let pq = dil.as_deref().map(ego_core::pq_key_hash);
+    if !crate::net::key_owns_with(from, &ed, pq.as_ref(), chain) {
+        return Vec::new();
     }
-    if let Ok(dil) = hex::decode(dilithium_pubkey_hex) {
-        if !dil.is_empty() && derive(&dil, chain, crate::net::HRP, true) == from {
-            return Some(derive(&dil, TESTNET_CHAIN_ID, TESTNET_HRP, true));
-        }
+    let mut out = vec![derive(&ed, TESTNET_CHAIN_ID, TESTNET_HRP, false)];
+    if let Some(d) = dil {
+        out.push(derive(&d, TESTNET_CHAIN_ID, TESTNET_HRP, true));
     }
-    None
+    out
 }
 
-pub fn testnet_address_of(tx: &LedgerTx) -> Option<String> {
-    testnet_twin(&tx.from, &tx.public_key_ed25519, &tx.dilithium_pubkey)
+pub fn testnet_twin_owed(ov: &Ov, owed: &dyn Fn(&str) -> u64, from: &str, ed25519_pubkey_hex: &str, dilithium_pubkey_hex: &str, tx_hash: &str) -> Option<String> {
+    testnet_twins(from, ed25519_pubkey_hex, dilithium_pubkey_hex)
+        .into_iter()
+        .find(|t| owed(t) > 0 && claimed(ov, t).map_or(true, |c| c.tx == tx_hash))
 }
 
 fn claimed_key(testnet_addr: &str) -> Vec<u8> {
@@ -195,17 +197,18 @@ pub fn check(ov: &Ov, genesis_ts: i64, owed: &dyn Fn(&str) -> u64, tx: &LedgerTx
     if at >= deadline(genesis_ts) {
         return Err("the year for claiming testnet coins is over".into());
     }
-    let twin = testnet_address_of(tx).ok_or_else(|| "the claim is not signed by a key that owns its sender".to_string())?;
-    let amount = owed(&twin);
-    if amount == 0 {
-        return Err(format!("{twin} held no coins in the testnet snapshot"));
+    let twins = testnet_twins(&tx.from, &tx.public_key_ed25519, &tx.dilithium_pubkey);
+    if twins.is_empty() {
+        return Err("the claim is not signed by keys that own its sender".to_string());
     }
-    if let Some(c) = claimed(ov, &twin) {
-        if c.tx != tx.hash {
-            return Err(format!("the coins of {twin} were already claimed in {}", c.tx));
-        }
+    let held: Vec<String> = twins.into_iter().filter(|t| owed(t) > 0).collect();
+    let Some(first) = held.first() else {
+        return Err(format!("{} held no coins in the testnet snapshot", testnet_twins(&tx.from, &tx.public_key_ed25519, &tx.dilithium_pubkey).join(" and ")));
+    };
+    match held.iter().find(|t| claimed(ov, t).map_or(true, |c| c.tx == tx.hash)) {
+        Some(twin) => Ok((twin.clone(), owed(twin))),
+        None => Err(format!("the coins of {first} were already claimed in {}", claimed(ov, first).map(|c| c.tx).unwrap_or_default())),
     }
-    Ok((twin, amount))
 }
 
 pub fn admit(tx: &LedgerTx) -> Result<(), String> {
@@ -325,7 +328,7 @@ mod tests {
     fn holder() -> Holder {
         let kp = ego_core::KeyPair::generate();
         let ed = kp.ed25519_public_key();
-        let main = derive(ed.as_bytes(), crate::net::CHAIN_ID as u32, crate::net::HRP, false);
+        let main = kp.derive_bech32_address(crate::net::CHAIN_ID as u32, ego_core::AddressType::EOA, crate::net::HRP).unwrap();
         let test = derive(ed.as_bytes(), TESTNET_CHAIN_ID, TESTNET_HRP, false);
         Holder { kp, main, test }
     }
@@ -340,6 +343,7 @@ mod tests {
             tx_type: TX_CLAIM.to_string(),
             chain_id: crate::net::CHAIN_ID,
             public_key_ed25519: hex::encode(h.kp.ed25519_public_key().as_bytes()),
+            dilithium_pubkey: hex::encode(&h.kp.dilithium_public_key().key_data),
             ..LedgerTx::default()
         };
         tx.hash = format!("0xclaim{}{nonce}", &h.main[h.main.len() - 8..]);

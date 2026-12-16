@@ -41,6 +41,17 @@ const DOMAIN_TAG_POC_WITNESS: &[u8] = b"ego/poc/witness";
 const DOMAIN_TAG_POST_PROOF: &[u8] = b"ego/post/proof";
 const DOMAIN_TAG_OTS_KEYGEN: &[u8] = b"ego/ots/keygen/v1";
 const DOMAIN_TAG_ADDRESS: &[u8] = b"ego/addr/v1";
+const DOMAIN_TAG_ADDRESS_HYBRID: &[u8] = b"ego/addr/hybrid/v1";
+
+pub const MAINNET_CHAIN_ID: u32 = 0;
+
+pub fn pq_key_hash(dilithium_pk: &[u8]) -> [u8; 32] {
+    *blake3::hash(dilithium_pk).as_bytes()
+}
+
+pub fn pq_key_hash_for_seed(seed: &[u8; 32]) -> EgoResult<[u8; 32]> {
+    Ok(pq_key_hash(&derive_dilithium_keypair(seed)?.0))
+}
 
 const HRP_MAINNET: &str = "ego";
 const HRP_TESTNET: &str = "egot";
@@ -86,6 +97,39 @@ impl EgoAddress {
         address_type: AddressType,
     ) -> Self {
         Self::from_dilithium_pk(public_key, chain_id, address_type)
+    }
+
+    pub fn from_hybrid(
+        ed25519_pk: &[u8],
+        pq_key_hash: &[u8; 32],
+        chain_id: u32,
+        address_type: AddressType,
+    ) -> Self {
+        let mut hasher = Blake2s256::new();
+        hasher.update(DOMAIN_TAG_ADDRESS_HYBRID);
+        hasher.update(chain_id.to_le_bytes());
+        hasher.update(ed25519_pk);
+        hasher.update(pq_key_hash);
+        let digest = hasher.finalize();
+        let mut payload = [0u8; 20];
+        payload.copy_from_slice(&digest[..20]);
+        Self {
+            version_type: (ADDRESS_VERSION << 5) | (address_type.as_u8() & 0b1_1111),
+            payload,
+        }
+    }
+
+    pub fn from_keys(
+        ed25519_pk: &[u8],
+        pq_key_hash: Option<&[u8; 32]>,
+        chain_id: u32,
+        address_type: AddressType,
+    ) -> Option<Self> {
+        if chain_id == MAINNET_CHAIN_ID {
+            pq_key_hash.map(|h| Self::from_hybrid(ed25519_pk, h, chain_id, address_type))
+        } else {
+            Some(Self::from_public_key_bytes(ed25519_pk, chain_id, address_type))
+        }
     }
 
     pub fn from_dilithium_pk(
@@ -357,12 +401,17 @@ impl KeyPair {
         }
     }
 
+    pub fn pq_key_hash(&self) -> [u8; 32] {
+        pq_key_hash(&self.dilithium_pk)
+    }
+
     pub fn derive_address(&self, chain_id: u32, address_type: AddressType) -> EgoAddress {
-        EgoAddress::from_public_key_bytes(
-            &self.ed25519_verifying_key.to_bytes(),
-            chain_id,
-            address_type,
-        )
+        let ed = self.ed25519_verifying_key.to_bytes();
+        if chain_id == MAINNET_CHAIN_ID {
+            EgoAddress::from_hybrid(&ed, &self.pq_key_hash(), chain_id, address_type)
+        } else {
+            EgoAddress::from_public_key_bytes(&ed, chain_id, address_type)
+        }
     }
 
     pub fn derive_legacy_address(&self, chain_id: u32, address_type: AddressType) -> EgoAddress {
@@ -1551,6 +1600,22 @@ mod address_derivation_tests {
         let (ct, ss) = alice.encapsulate_kyber(&bob.kyber_public_key().key_data).unwrap();
         assert_eq!((ct.len(), ss.len()), (1088, 32));
         assert_eq!(bob.decapsulate_kyber(&ct).unwrap(), ss);
+    }
+
+    #[test]
+    fn a_mainnet_address_is_made_from_both_keys() {
+        let kp = KeyPair::from_bytes(&[1u8; 32]).unwrap();
+        let other = KeyPair::from_bytes(&[2u8; 32]).unwrap();
+        let ed = kp.ed25519_verifying_key.to_bytes();
+        let main = kp.derive_address(MAINNET_CHAIN_ID, AddressType::EOA);
+        assert_eq!(main, EgoAddress::from_hybrid(&ed, &kp.pq_key_hash(), MAINNET_CHAIN_ID, AddressType::EOA));
+        assert_ne!(main, EgoAddress::from_public_key_bytes(&ed, MAINNET_CHAIN_ID, AddressType::EOA));
+        assert_ne!(main, EgoAddress::from_hybrid(&ed, &other.pq_key_hash(), MAINNET_CHAIN_ID, AddressType::EOA));
+        assert_eq!(EgoAddress::from_keys(&ed, Some(&kp.pq_key_hash()), MAINNET_CHAIN_ID, AddressType::EOA), Some(main));
+        assert_eq!(EgoAddress::from_keys(&ed, None, MAINNET_CHAIN_ID, AddressType::EOA), None);
+        assert_eq!(EgoAddress::from_keys(&ed, None, 1, AddressType::EOA), Some(kp.derive_address(1, AddressType::EOA)));
+        assert_eq!(pq_key_hash_for_seed(&[1u8; 32]).unwrap(), kp.pq_key_hash());
+        assert_eq!(kp.pq_key_hash(), pq_key_hash(kp.dilithium_public_key().as_bytes()));
     }
 
     #[test]

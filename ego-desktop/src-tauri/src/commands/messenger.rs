@@ -425,11 +425,11 @@ pub(crate) fn check_contact(msg: &p2p::P2PMessage, me: &str, pin: Option<[u8; 32
     }
     let chain = crate::tokenomics::CHAIN_ID as u32;
     let hrp = if chain == 1 { "egot" } else { "ego" };
-    let ed_addr = ego_core::EgoAddress::from_public_key_bytes(&ed, chain, ego_core::AddressType::EOA).to_bech32(hrp).unwrap_or_default();
+    let pq = dil.as_deref().map(ego_core::pq_key_hash).or(pin);
     let dil_addr = dil
         .map(|pk| ego_core::EgoAddress::from_dilithium_pk(&pk, chain, ego_core::AddressType::EOA).to_bech32(hrp).unwrap_or_default())
         .unwrap_or_default();
-    if !ed_addr.is_empty() && ed_addr == *from_addr || !dil_addr.is_empty() && dil_addr == *from_addr {
+    if crate::net::key_owns(from_addr, &ed, pq.as_ref(), chain) || !dil_addr.is_empty() && dil_addr == *from_addr {
         ContactCheck::Signed
     } else {
         ContactCheck::Bad("the signing key does not own the address it claims")
@@ -2166,9 +2166,7 @@ mod contact_sig_tests {
     fn addr_of(kp: &ego_core::KeyPair) -> String {
         let chain = crate::tokenomics::CHAIN_ID as u32;
         let hrp = if chain == 1 { "egot" } else { "ego" };
-        ego_core::EgoAddress::from_public_key_bytes(kp.ed25519_public_key().as_bytes(), chain, ego_core::AddressType::EOA)
-            .to_bech32(hrp)
-            .unwrap()
+        kp.derive_bech32_address(chain, ego_core::AddressType::EOA, hrp).unwrap()
     }
 
     fn request(from: &str, ed: &str) -> p2p::P2PMessage {

@@ -166,6 +166,7 @@ pub fn cosign_message(tx: &LedgerTx) -> Vec<u8> {
     m
 }
 
+#[cfg(test)]
 pub fn address_of(pk: &[u8; 32], chain_id: u8) -> String {
     let hrp = if chain_id == 1 { "egot" } else { "ego" };
     ego_core::EgoAddress::from_public_key_bytes(pk, chain_id as u32, ego_core::AddressType::EOA)
@@ -183,11 +184,11 @@ pub fn cosign_with(tx: &LedgerTx, key: &ed25519_dalek::SigningKey) -> String {
 pub fn cosign_signer(tx: &LedgerTx) -> Option<String> {
     use ed25519_dalek::{Signature, Verifier, VerifyingKey};
     let (pk, sig) = tx.vault_cosig.split_once(':')?;
-    let pk: [u8; 32] = hex::decode(pk).ok()?.try_into().ok()?;
+    let (pk, pq) = crate::net::split_key(pk)?;
     let sig: [u8; 64] = hex::decode(sig).ok()?.try_into().ok()?;
     let vk = VerifyingKey::from_bytes(&pk).ok()?;
     vk.verify(&cosign_message(tx), &Signature::from_bytes(&sig)).ok()?;
-    Some(address_of(&pk, tx.chain_id))
+    crate::net::key_address(&pk, pq.as_ref(), tx.chain_id as u32)
 }
 
 #[cfg(test)]

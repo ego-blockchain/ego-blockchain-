@@ -337,10 +337,7 @@ pub(crate) fn verify_notes_export_request(
         .ok()
         .and_then(|v| v.try_into().ok())
         .ok_or("signature must be 64 hex bytes")?;
-    let owner = ego_core::EgoAddress::from_public_key_bytes(&pk, crate::net::CHAIN_ID as u32, ego_core::AddressType::EOA)
-        .to_bech32(crate::net::HRP)
-        .unwrap_or_default();
-    if owner != address {
+    if !crate::net::key_owns(address, &pk, None, crate::net::CHAIN_ID as u32) {
         return Err("that key does not own this address".into());
     }
     let message = format!("{NOTES_EXPORT_LABEL}{address}:{timestamp}");

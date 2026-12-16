@@ -249,7 +249,7 @@ async fn submit_coverage_proof(challenge_height: u64, cell: String, records: Vec
             let pk = crate::p2p::get_peer_ed25519_pubkey(&r.witness)?;
             Some(crate::coverage_proof::CoverageWitness {
                 address: r.witness,
-                ed25519_pubkey: hex::encode(pk),
+                ed25519_pubkey: format!("{}{}", hex::encode(pk), crate::pq_chain::hint_of(&r.witness).filter(|_| crate::net::is_mainnet()).map(hex::encode).unwrap_or_default()),
                 machine_id: r.machine_id,
                 cell: r.cell,
                 latency_ms: r.latency_ms,

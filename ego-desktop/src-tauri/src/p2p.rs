@@ -2595,22 +2595,16 @@ pub fn register_validator_pubkey(address: &str, dilithium_pubkey_hex: &str) {
 /// This node's own Ed25519 public key (hex), or "" if the seed isn't loaded.
 fn my_ed25519_pubkey_hex() -> String {
     match get_ed25519_seed() {
-        Some(seed) => {
-            use ed25519_dalek::SigningKey;
-            hex::encode(SigningKey::from_bytes(&seed).verifying_key().as_bytes())
-        }
+        Some(seed) => crate::net::key_hex_for_seed(&seed),
         None => String::new(),
     }
 }
 
 fn learn_voter_pubkey(address: &str, pubkey_hex: &str) -> bool {
-    if address.is_empty() || pubkey_hex.len() != 64 { return false; }
-    let Ok(bytes) = hex::decode(pubkey_hex) else { return false; };
-    if bytes.len() != 32 { return false; }
-    let derived = ego_core::EgoAddress::from_public_key_bytes(&bytes, crate::net::CHAIN_ID as u32, ego_core::AddressType::EOA)
-        .to_bech32(crate::net::HRP).unwrap_or_default();
-    if derived != address { return false; }
-    record_peer_ed25519(address, pubkey_hex);
+    if address.is_empty() { return false; }
+    let Some((ed, pq)) = crate::net::split_key(pubkey_hex) else { return false; };
+    if !crate::net::key_owns(address, &ed, pq.as_ref(), crate::net::CHAIN_ID as u32) { return false; }
+    record_peer_ed25519(address, &hex::encode(ed));
     true
 }
 
@@ -3930,9 +3924,11 @@ fn verify_peer_announce_identity(
     let dil_derived = dil_pk.as_ref().map(|b| ego_core::EgoAddress::from_dilithium_pk(
         b, crate::net::CHAIN_ID as u32, ego_core::AddressType::EOA,
     ).to_bech32(crate::net::HRP).unwrap_or_default());
-    let ed_derived = ed_pk.as_ref().map(|b| ego_core::EgoAddress::from_public_key_bytes(
-        b, crate::net::CHAIN_ID as u32, ego_core::AddressType::EOA,
-    ).to_bech32(crate::net::HRP).unwrap_or_default());
+    let pq = dil_pk.as_ref().map(|b| ego_core::pq_key_hash(b));
+    let ed_derived = ed_pk.as_ref().and_then(|b| crate::net::key_address(b, pq.as_ref(), crate::net::CHAIN_ID as u32));
+    if let (Some(h), Some(ed), true) = (pq, ed_pk.as_ref(), crate::net::is_mainnet() && ed_derived.as_deref() == Some(address)) {
+        crate::pq_chain::learn_binding(address, ed, h);
+    }
 
     if dil_derived.as_deref() != Some(address) && ed_derived.as_deref() != Some(address) {
         tracing::debug!("[P2P] Rejected peer {} - announced keys do not derive this address", address);
@@ -5033,6 +5029,8 @@ pub struct ComputeExecRequest {
     pub timestamp:            i64,
     pub dilithium_signature:  String,
     pub dilithium_public_key: String,
+    #[serde(default)]
+    pub ed25519_public_key:   String,
     /// "EXEC" runs the command as a shell process; "METRICS" returns sysinfo.
     pub kind:                 String,
     /// Self-attesting reservation, used when the provider doesn't yet have a
@@ -5435,6 +5433,8 @@ pub struct TunnelHandshake {
     pub dilithium_public_key: String,
     pub dilithium_signature:  String,
     #[serde(default)]
+    pub ed25519_public_key:   String,
+    #[serde(default)]
     pub reservation:          Option<crate::chain_db::ComputeReservation>,
 }
 
@@ -5517,6 +5517,7 @@ pub async fn ask_node_earnings(endpoint: &str, params: String) -> Result<String,
         timestamp: Utc::now().timestamp(),
         dilithium_signature: String::new(),
         dilithium_public_key: String::new(),
+        ed25519_public_key: String::new(),
         kind: NODE_EARNINGS_KIND.to_string(),
         reservation: None,
         payload: None,
@@ -5586,11 +5587,9 @@ async fn serve_compute_exec(req: ComputeExecRequest) -> ComputeExecResponse {
     let my_addr = crate::ledger::Ledger::load().address;
     let hrp = if my_addr.starts_with("egot") { "egot" } else { "ego" };
     let chain_id: u32 = if hrp == "egot" { 1 } else { 0 };
-    let derived_bech32 = match ego_core::EgoAddress::from_dilithium_pk(
-        &dil_pk_bytes, chain_id, ego_core::AddressType::EOA,
-    ).to_bech32(hrp) {
+    let derived_bech32 = match renter_address(&dil_pk_bytes, &req.ed25519_public_key, chain_id, hrp) {
         Ok(s)  => s,
-        Err(_) => return ComputeExecResponse { ok: false, status: 500, body: "Failed to derive bech32 address".into() },
+        Err(e) => return ComputeExecResponse { ok: false, status: 400, body: e },
     };
 
     let dil_sig_bytes = match hex::decode(&req.dilithium_signature) {
@@ -5823,6 +5822,16 @@ where
     futures::future::join(a_to_b, b_to_a).await;
 }
 
+fn renter_address(dil_pk: &[u8], ed25519_hex: &str, chain_id: u32, hrp: &str) -> Result<String, String> {
+    if chain_id == ego_core::MAINNET_CHAIN_ID {
+        let ed = hex::decode(ed25519_hex).ok().filter(|k| k.len() == 32).ok_or("Missing/invalid ed25519_public_key")?;
+        return crate::net::key_address(&ed, Some(&ego_core::pq_key_hash(dil_pk)), chain_id).ok_or_else(|| "Failed to derive bech32 address".to_string());
+    }
+    ego_core::EgoAddress::from_dilithium_pk(dil_pk, chain_id, ego_core::AddressType::EOA)
+        .to_bech32(hrp)
+        .map_err(|_| "Failed to derive bech32 address".to_string())
+}
+
 /// Authenticate a tunnel handshake the same way `serve_compute_exec` does:
 /// the Dilithium key must derive the reservation's buyer address, the signature
 /// must cover `TUNNEL:<res>:<port>:<ts>`, and the reservation must be ours+active.
@@ -5837,8 +5846,7 @@ fn validate_tunnel_handshake(hs: &TunnelHandshake) -> Result<crate::chain_db::Co
     let my_addr  = crate::ledger::Ledger::load().address;
     let hrp      = if my_addr.starts_with("egot") { "egot" } else { "ego" };
     let chain_id = if hrp == "egot" { 1 } else { 0 };
-    let derived  = ego_core::EgoAddress::from_dilithium_pk(&dil_pk_bytes, chain_id, ego_core::AddressType::EOA)
-        .to_bech32(hrp).map_err(|_| "failed to derive bech32 address")?;
+    let derived  = renter_address(&dil_pk_bytes, &hs.ed25519_public_key, chain_id, hrp)?;
 
     let dil_pk  = ego_core::PublicKey::new(ego_core::AlgorithmId::MlDsa2, dil_pk_bytes);
     let sig_raw = hex::decode(&hs.dilithium_signature).map_err(|_| "bad dilithium_signature")?;
@@ -5953,6 +5961,7 @@ pub async fn open_app_tunnel(
         timestamp:            ts,
         dilithium_public_key: hex::encode(&kp.dilithium_public_key().key_data),
         dilithium_signature:  hex::encode(&kp.sign_dilithium(signed.as_bytes()).signature_data),
+        ed25519_public_key:   hex::encode(kp.ed25519_public_key().as_bytes()),
         reservation:          Some(reservation.clone()),
     };
     let hs_bytes = serde_json::to_vec(&hs).map_err(|e| e.to_string())?;
@@ -7399,7 +7408,7 @@ fn seal_storage_msg(mut msg: P2PMessage, key: &ed25519_dalek::SigningKey) -> P2P
     let Some((_, _, bytes)) = storage_msg_claim(&msg) else { return msg };
     let signature = hex::encode(key.sign(&bytes).to_bytes());
     if let Some((pubkey, sig)) = storage_msg_seal(&mut msg) {
-        *pubkey = hex::encode(key.verifying_key().to_bytes());
+        *pubkey = crate::net::key_hex_for_seed(&key.to_bytes());
         *sig = signature;
     }
     msg
@@ -7407,12 +7416,9 @@ fn seal_storage_msg(mut msg: P2PMessage, key: &ed25519_dalek::SigningKey) -> P2P
 
 fn storage_msg_signed(signer: &str, pubkey: &str, sig: &str, bytes: &[u8]) -> bool {
     use ed25519_dalek::{Signature, VerifyingKey};
-    let Ok(pk) = <[u8; 32]>::try_from(hex::decode(pubkey).unwrap_or_default()) else { return false };
+    let Some((pk, pq)) = crate::net::split_key(pubkey) else { return false };
     let Ok(sig) = <[u8; 64]>::try_from(hex::decode(sig).unwrap_or_default()) else { return false };
-    let derived = ego_core::EgoAddress::from_public_key_bytes(&pk, crate::net::CHAIN_ID as u32, ego_core::AddressType::EOA)
-        .to_bech32(crate::net::HRP)
-        .unwrap_or_default();
-    if signer.is_empty() || derived != signer {
+    if !crate::net::key_owns(signer, &pk, pq.as_ref(), crate::net::CHAIN_ID as u32) {
         return false;
     }
     VerifyingKey::from_bytes(&pk)
@@ -13952,10 +13958,11 @@ pub fn maybe_send_testnet_claim() {
     let ed_pk_hex = hex::encode(sk.verifying_key().as_bytes());
     let kp = ego_core::KeyPair::from_bytes(&seed).ok();
     let dil_pk_hex = kp.as_ref().map(|k| hex::encode(&k.dilithium_public_key().key_data)).unwrap_or_default();
-    let Some(twin) = crate::claim_chain::testnet_twin(&addr, &ed_pk_hex, &dil_pk_hex) else { return };
+    let ov = crate::drs::Ov::new(crate::chain_db::global_db());
+    let Some(twin) = crate::claim_chain::testnet_twin_owed(&ov, &crate::claim_chain::owed_to, &addr, &ed_pk_hex, &dil_pk_hex, "") else { return };
     let owed = crate::claim_chain::owed_to(&twin);
     if owed == 0 { return; }
-    if crate::claim_chain::claimed(&crate::drs::Ov::new(crate::chain_db::global_db()), &twin).is_some() { return; }
+    if crate::claim_chain::claimed(&ov, &twin).is_some() { return; }
 
     if let Some(pending) = crate::mempool::get_mempool().peek_all().into_iter().find(|t| {
         t.from == addr && crate::claim_chain::is_claim(t)
@@ -20125,6 +20132,9 @@ mod compute_exec_tests {
     fn renter_address(kp: &ego_core::KeyPair, me: &str) -> String {
         let hrp = if me.starts_with("egot") { "egot" } else { "ego" };
         let chain_id = if hrp == "egot" { 1 } else { 0 };
+        if chain_id == ego_core::MAINNET_CHAIN_ID {
+            return kp.derive_bech32_address(chain_id, ego_core::AddressType::EOA, hrp).unwrap();
+        }
         ego_core::EgoAddress::from_dilithium_pk(&kp.dilithium_public_key().key_data, chain_id, ego_core::AddressType::EOA)
             .to_bech32(hrp)
             .unwrap()
@@ -20139,6 +20149,7 @@ mod compute_exec_tests {
             timestamp:            ts,
             dilithium_signature:  hex::encode(&kp.sign_dilithium(signed.as_bytes()).signature_data),
             dilithium_public_key: hex::encode(&kp.dilithium_public_key().key_data),
+            ed25519_public_key:   hex::encode(kp.ed25519_public_key().as_bytes()),
             kind:                 kind.to_string(),
             reservation:          Some(res.clone()),
             payload:              None,
@@ -20749,8 +20760,9 @@ mod storage_message_auth_tests {
 
     fn who(n: u8) -> (SigningKey, String) {
         let key = SigningKey::from_bytes(&[n; 32]);
-        let addr = ego_core::EgoAddress::from_public_key_bytes(&key.verifying_key().to_bytes(), crate::net::CHAIN_ID as u32, ego_core::AddressType::EOA)
-            .to_bech32(crate::net::HRP)
+        let addr = ego_core::KeyPair::from_bytes(&[n; 32])
+            .unwrap()
+            .derive_bech32_address(crate::net::CHAIN_ID as u32, ego_core::AddressType::EOA, crate::net::HRP)
             .unwrap();
         (key, addr)
     }
