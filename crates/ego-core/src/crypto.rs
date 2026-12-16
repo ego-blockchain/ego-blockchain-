@@ -380,7 +380,7 @@ impl KeyPair {
         let ed25519_verifying_key = ed25519_signing_key.verifying_key();
 
         let (dilithium_pk, dilithium_sk) = derive_dilithium_keypair(&seed).unwrap();
-        let (kyber_pk, kyber_sk) = derive_kyber_keypair().unwrap();
+        let (kyber_pk, kyber_sk) = derive_kyber_keypair(&seed).unwrap();
 
         let x25519_secret = seed;
         let x25519_public = X25519PublicKey::from(x25519_secret);
@@ -1516,9 +1516,34 @@ fn derive_dilithium_keypair(seed: &[u8; 32]) -> EgoResult<(Vec<u8>, Vec<u8>)> {
     dilithium_keypair_from_xi(&mldsa_xi(b"ego/ml-dsa-44/wallet/v1", seed))
 }
 
-fn derive_kyber_keypair() -> EgoResult<(Vec<u8>, Vec<u8>)> {
+#[cfg(not(feature = "seeded-kem"))]
+fn derive_kyber_keypair(_seed: &[u8; 32]) -> EgoResult<(Vec<u8>, Vec<u8>)> {
     let (pk, sk) = kyber768::keypair();
     Ok((pk.as_bytes().to_vec(), sk.as_bytes().to_vec()))
+}
+
+#[cfg(feature = "seeded-kem")]
+fn seeded_kem_secret(seed: &[u8; 32]) -> [u8; 64] {
+    let mut s = [0u8; 64];
+    s[..32].copy_from_slice(&blake3::derive_key("ego ml-kem-768 wallet d v1", seed));
+    s[32..].copy_from_slice(&blake3::derive_key("ego ml-kem-768 wallet z v1", seed));
+    s
+}
+
+#[cfg(feature = "seeded-kem")]
+fn seeded_kem_key(secret: &[u8]) -> EgoResult<ml_kem::ml_kem_768::DecapsulationKey> {
+    let s: [u8; 64] = secret
+        .try_into()
+        .map_err(|_| EgoError::CryptoError("Invalid ML-KEM-768 secret key".to_string()))?;
+    Ok(ml_kem::ml_kem_768::DecapsulationKey::from_seed(s.into()))
+}
+
+#[cfg(feature = "seeded-kem")]
+fn derive_kyber_keypair(seed: &[u8; 32]) -> EgoResult<(Vec<u8>, Vec<u8>)> {
+    use ml_kem::KeyExport;
+    let secret = seeded_kem_secret(seed);
+    let pk = seeded_kem_key(&secret)?.encapsulation_key().to_bytes().to_vec();
+    Ok((pk, secret.to_vec()))
 }
 
 fn derive_slh_dsa_keypair() -> EgoResult<(Vec<u8>, Vec<u8>)> {
@@ -1574,6 +1599,29 @@ fn slh_dsa_verify(public_key: &[u8], message: &[u8], signature: &[u8]) -> EgoRes
     }
 }
 
+#[cfg(feature = "seeded-kem")]
+fn kyber_encapsulate(public_key: &[u8]) -> EgoResult<(Vec<u8>, Vec<u8>)> {
+    use ml_kem::TryKeyInit;
+    use rand::RngCore;
+    let ek = ml_kem::ml_kem_768::EncapsulationKey::new_from_slice(public_key)
+        .map_err(|_| EgoError::CryptoError("Invalid ML-KEM-768 public key".to_string()))?;
+    let mut m = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut m);
+    let (ct, ss) = ek.encapsulate_deterministic(&m.into());
+    m.zeroize();
+    Ok((ct.to_vec(), ss.to_vec()))
+}
+
+#[cfg(feature = "seeded-kem")]
+fn kyber_decapsulate(secret_key: &[u8], ciphertext: &[u8]) -> EgoResult<Vec<u8>> {
+    use ml_kem::Decapsulate;
+    let dk = seeded_kem_key(secret_key)?;
+    let ct = ml_kem::ml_kem_768::Ciphertext::try_from(ciphertext)
+        .map_err(|_| EgoError::CryptoError("Invalid ML-KEM-768 ciphertext".to_string()))?;
+    Ok(dk.decapsulate(&ct).to_vec())
+}
+
+#[cfg(not(feature = "seeded-kem"))]
 fn kyber_encapsulate(public_key: &[u8]) -> EgoResult<(Vec<u8>, Vec<u8>)> {
     let pk = kyber768::PublicKey::from_bytes(public_key)
         .map_err(|_| EgoError::CryptoError("Invalid Kyber768 public key".to_string()))?;
@@ -1581,6 +1629,7 @@ fn kyber_encapsulate(public_key: &[u8]) -> EgoResult<(Vec<u8>, Vec<u8>)> {
     Ok((ct.as_bytes().to_vec(), ss.as_bytes().to_vec()))
 }
 
+#[cfg(not(feature = "seeded-kem"))]
 fn kyber_decapsulate(secret_key: &[u8], ciphertext: &[u8]) -> EgoResult<Vec<u8>> {
     let sk = kyber768::SecretKey::from_bytes(secret_key)
         .map_err(|_| EgoError::CryptoError("Invalid Kyber768 secret key".to_string()))?;

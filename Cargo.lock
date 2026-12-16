@@ -2378,6 +2378,7 @@ dependencies = [
  "hkdf",
  "lru 0.16.3",
  "ml-dsa",
+ "ml-kem",
  "pqcrypto-dilithium",
  "pqcrypto-kyber",
  "pqcrypto-sphincsplus",

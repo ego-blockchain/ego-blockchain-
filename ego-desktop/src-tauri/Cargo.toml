@@ -122,7 +122,7 @@ webkit2gtk = "0.18"
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
-mainnet = ["ego-wallet-core/mainnet"]
+mainnet = ["ego-wallet-core/mainnet", "ego-core/seeded-kem"]
 
 # Use FASTLINK PDB mode to avoid MSVC LNK1318 type-record limit on large binaries.
 [profile.dev]

@@ -237,6 +237,18 @@ mod tests {
     }
 
     #[test]
+    fn on_mainnet_the_kyber_key_comes_back_from_the_24_words() {
+        let a = ego_core::KeyPair::from_bytes(&[9u8; 32]).unwrap();
+        let b = ego_core::KeyPair::from_bytes(&[9u8; 32]).unwrap();
+        assert_eq!(a.kyber_public_key().key_data == b.kyber_public_key().key_data, is_mainnet());
+        let other = ego_core::KeyPair::from_bytes(&[10u8; 32]).unwrap();
+        assert_ne!(a.kyber_public_key().key_data, other.kyber_public_key().key_data);
+        let (ct, shared) = other.encapsulate_kyber(&b.kyber_public_key().key_data).unwrap();
+        assert_eq!(b.decapsulate_kyber(&ct).unwrap(), shared);
+        assert_ne!(other.decapsulate_kyber(&ct).ok(), Some(shared));
+    }
+
+    #[test]
     fn a_signer_key_carries_the_dilithium_hash_only_on_mainnet() {
         let seed = [9u8; 32];
         let kp = ego_core::KeyPair::from_bytes(&seed).unwrap();
