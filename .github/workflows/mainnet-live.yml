@@ -1,0 +1,164 @@
+name: Mainnet live run
+
+on:
+  push:
+    branches: [mainnet-live]
+  workflow_dispatch:
+    inputs:
+      goal:
+        description: 'Stop when every node has finalized this block'
+        required: false
+        default: '2000'
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  WORK: /tmp/livetest
+  NODES: '4'
+
+jobs:
+  first:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 355
+    outputs:
+      done: ${{ steps.watch.outputs.done }}
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/ego-desktop/src-tauri/target
+    steps:
+      - name: Note the start time
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ego-desktop/src-tauri -> target
+          key: livetest
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.0-dev libssl-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev clang lld llvm xvfb
+
+      - name: Install frontend dependencies
+        working-directory: ego-desktop
+        run: npm install
+
+      - name: Fetch Rust deps + patch wry for webkit2gtk 0.18.2
+        working-directory: ego-desktop/src-tauri
+        run: |
+          cargo fetch
+          WRY=$(find ~/.cargo/registry/src -path "*/wry-*/src/webview/webkitgtk/mod.rs" 2>/dev/null | head -1)
+          if [ -n "$WRY" ]; then
+            sed -i 's/use webkit2gtk::{/use webkit2gtk::{SettingsExt, /' "$WRY"
+          fi
+
+      - name: Build frontend
+        working-directory: ego-desktop
+        run: npm run build
+
+      - name: Build the draft node
+        working-directory: ego-desktop/src-tauri
+        run: |
+          cargo build --release --features livetest --bin ego-desktop
+          mkdir -p "$WORK/bin"
+          cp "$CARGO_TARGET_DIR/release/ego-desktop" "$WORK/bin/ego-desktop"
+
+      - name: Make the wallets and the genesis
+        run: |
+          Xvfb :99 -screen 0 1024x768x16 > /dev/null 2>&1 &
+          export DISPLAY=:99
+          bash .github/livetest/livetest.sh draft
+
+      - name: Build the node with the genesis
+        working-directory: ego-desktop/src-tauri
+        run: |
+          cargo build --release --features livetest --bin ego-desktop
+          cp "$CARGO_TARGET_DIR/release/ego-desktop" "$WORK/bin/ego-desktop"
+
+      - name: Run the nodes
+        id: watch
+        run: |
+          Xvfb :99 -screen 0 1024x768x16 > /dev/null 2>&1 &
+          export DISPLAY=:99
+          bash .github/livetest/livetest.sh start
+          set +e
+          bash .github/livetest/livetest.sh watch "${{ inputs.goal || '2000' }}" $((JOB_START + 325 * 60))
+          code=$?
+          set -e
+          if [ "$code" -eq 0 ]; then echo "done=true" >> "$GITHUB_OUTPUT"; fi
+          if [ "$code" -eq 2 ]; then echo "done=false" >> "$GITHUB_OUTPUT"; fi
+          [ "$code" -ne 1 ]
+
+      - name: Stop and report
+        if: always()
+        run: |
+          bash .github/livetest/livetest.sh report || true
+          bash .github/livetest/livetest.sh stop || true
+          tar czf /tmp/livetest-first.tgz -C "$WORK" .
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: livetest-first
+          path: /tmp/livetest-first.tgz
+          retention-days: 7
+
+  second:
+    needs: first
+    if: needs.first.outputs.done == 'false'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 340
+    steps:
+      - name: Note the start time
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.0-37 libgtk-3-0 libayatana-appindicator3-1 librsvg2-2 xvfb
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: livetest-first
+          path: /tmp
+
+      - name: Restore the nodes
+        run: |
+          mkdir -p "$WORK"
+          tar xzf /tmp/livetest-first.tgz -C "$WORK"
+          rm -f "$WORK"/pid_*
+          echo "$(date -u +%H:%M:%S) second job: all nodes restart from their saved data" >> "$WORK/events.txt"
+
+      - name: Run the nodes
+        run: |
+          Xvfb :99 -screen 0 1024x768x16 > /dev/null 2>&1 &
+          export DISPLAY=:99
+          bash .github/livetest/livetest.sh start
+          set +e
+          bash .github/livetest/livetest.sh watch "${{ inputs.goal || '2000' }}" $((JOB_START + 320 * 60))
+          code=$?
+          set -e
+          [ "$code" -ne 1 ]
+
+      - name: Stop and report
+        if: always()
+        run: |
+          bash .github/livetest/livetest.sh report || true
+          bash .github/livetest/livetest.sh stop || true
+          tar czf /tmp/livetest-second.tgz -C "$WORK" .
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: livetest-second
+          path: /tmp/livetest-second.tgz
+          retention-days: 7

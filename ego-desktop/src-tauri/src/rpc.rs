@@ -625,6 +625,24 @@ fn handle_method(req: RpcRequest) -> RpcResponse {
             RpcResponse::ok(req.id, json!({ "usd": crate::p2p::get_egoc_price_usd() }))
         }
 
+        "chain.getBeacon" => {
+            let ov = crate::drs::Ov::new(crate::chain_db::global_db());
+            let upto = p["terms"].as_u64().unwrap_or(8).min(64);
+            let terms: Vec<Value> = (0..=upto)
+                .map(|t| {
+                    let members = crate::beacon_chain::load_set(&ov, t).len() as u32;
+                    json!({
+                        "term": t,
+                        "members": members,
+                        "deals": (0..members).filter(|d| crate::beacon_chain::load_deal(&ov, t, *d).is_some()).count(),
+                        "complaints": crate::beacon_chain::load_complaints(&ov, t).len(),
+                        "key": crate::beacon_chain::load_group(&ov, t).is_some(),
+                    })
+                })
+                .collect();
+            RpcResponse::ok(req.id, json!({ "stats": crate::beacon_chain::stats(&ov), "terms": terms }))
+        }
+
         "chain.getFinalizedHeight" => {
             RpcResponse::ok(req.id, json!({ "height": crate::chain_db::finalized_height() }))
         }

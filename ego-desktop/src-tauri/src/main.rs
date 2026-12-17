@@ -510,6 +510,7 @@ enum CliCommand {
     Address,
     RecoveryPhrase,
     GenesisEntry,
+    GenesisHash,
     TestnetSnapshot,
     Help,
 }
@@ -523,6 +524,7 @@ fn cli_command(args: &[String]) -> Option<CliCommand> {
         "--address" => Some(CliCommand::Address),
         "--recovery-phrase" => Some(CliCommand::RecoveryPhrase),
         "--genesis-entry" => Some(CliCommand::GenesisEntry),
+        "--genesis-hash" => Some(CliCommand::GenesisHash),
         "--testnet-snapshot" => Some(CliCommand::TestnetSnapshot),
         "--help" | "-h" => Some(CliCommand::Help),
         _ => None,
@@ -572,6 +574,7 @@ fn run_cli(command: CliCommand) -> i32 {
             println!("  --address           print this computer's wallet address");
             println!("  --recovery-phrase   print the 24 words that restore this computer's wallet");
             println!("  --genesis-entry     print this computer's line for the starting validator list");
+            println!("  --genesis-hash TS KEYS VALIDATORS  print the genesis hash for a launch time and the two genesis files");
             println!("  --testnet-snapshot  print every testnet balance, staked coins included, for the mainnet genesis");
             println!();
             println!("EGO_DATA_DIR sets the data folder. Press Ctrl+C to stop a node started with --server.");
@@ -618,6 +621,26 @@ fn run_cli(command: CliCommand) -> i32 {
                     1
                 }
             }
+        }
+        CliCommand::GenesisHash => {
+            let args: Vec<String> = std::env::args().collect();
+            let at = args.iter().position(|a| a == "--genesis-hash").unwrap_or(0);
+            let ts = args.get(at + 1).and_then(|v| v.parse::<i64>().ok());
+            let (Some(ts), Some(keys_path), Some(seats_path)) = (ts, args.get(at + 2), args.get(at + 3)) else {
+                eprintln!("Usage: --genesis-hash <launch unix time> <genesis_mainnet.json> <genesis_validators_mainnet.json>");
+                return 1;
+            };
+            let Some(keys) = std::fs::read_to_string(keys_path).ok().and_then(|s| serde_json::from_str::<crate::pool_chain::Keys>(&s).ok()) else {
+                eprintln!("{keys_path} could not be read as the genesis keys file");
+                return 1;
+            };
+            let Ok(raw) = std::fs::read_to_string(seats_path) else {
+                eprintln!("{seats_path} could not be read");
+                return 1;
+            };
+            let seats = crate::genesis::parse(&raw);
+            println!("{}", crate::pool_chain::genesis_hash_for(crate::net::CHAIN_ID, ts, &keys, &seats));
+            0
         }
         CliCommand::GenesisEntry => match crate::genesis::local_entry() {
             Some(entry) => {

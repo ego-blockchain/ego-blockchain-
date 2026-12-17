@@ -11,14 +11,29 @@ const _: () = assert!(
     BEACON_FROM_HEIGHT == u64::MAX
         || (BEACON_FROM_HEIGHT >= drs::SHORT_EPOCH_FROM_HEIGHT && (BEACON_FROM_HEIGHT - drs::SHORT_EPOCH_FROM_HEIGHT) % drs::SHORT_EPOCH == 0)
 );
+#[cfg(not(feature = "livetest"))]
 pub const TERM_EPOCHS: u64 = 256;
+#[cfg(not(feature = "livetest"))]
 pub const DEAL_EPOCHS: u64 = 64;
+#[cfg(not(feature = "livetest"))]
 pub const COMPLAIN_EPOCHS: u64 = 32;
+#[cfg(not(feature = "livetest"))]
 pub const JUSTIFY_EPOCHS: u64 = 32;
+#[cfg(feature = "livetest")]
+pub const TERM_EPOCHS: u64 = 16;
+#[cfg(feature = "livetest")]
+pub const DEAL_EPOCHS: u64 = 4;
+#[cfg(feature = "livetest")]
+pub const COMPLAIN_EPOCHS: u64 = 2;
+#[cfg(feature = "livetest")]
+pub const JUSTIFY_EPOCHS: u64 = 2;
 pub const FINALIZE_OFFSET: u64 = DEAL_EPOCHS + COMPLAIN_EPOCHS + JUSTIFY_EPOCHS;
 const _: () = assert!(FINALIZE_OFFSET < TERM_EPOCHS);
 pub const MAX_SET: usize = 64;
+#[cfg(not(feature = "livetest"))]
 pub const MIN_SET: usize = 7;
+#[cfg(feature = "livetest")]
+pub const MIN_SET: usize = 4;
 pub const MAX_DEALS_PER_BLOCK: usize = 4;
 pub const MAX_COMPLAINTS_PER_BLOCK: usize = 64;
 pub const MAX_JUSTIFIES_PER_BLOCK: usize = 64;

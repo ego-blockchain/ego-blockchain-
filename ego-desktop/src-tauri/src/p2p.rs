@@ -492,9 +492,12 @@ pub fn offline_mode() -> bool {
     })
 }
 
+#[cfg(not(feature = "livetest"))]
 pub const RELAY_NODES: &[&str] = &[
     "/dns4/egorelay.egoblockchain.com/tcp/4001/p2p/12D3KooWFFjZdk4nhpsXKxa44eUsggQ9rAzELeVv34Eav8qA5t9y",
 ];
+#[cfg(feature = "livetest")]
+pub const RELAY_NODES: &[&str] = &[];
 
 const SEED_PEERS: &str = crate::net::SEED_PEERS;
 const SEED_DIALS_PER_TICK: usize = 12;
