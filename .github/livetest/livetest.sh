@@ -79,6 +79,8 @@ draft() {
     echo "/ip4/127.0.0.1/tcp/$(( $(port_base "$i") + 1 ))/p2p/$pid" >> "$WORK/peers.txt"
     addr=$(node_env "$i"; "$BIN" --address)
     echo "$addr" > "$WORK/addr_$i"
+    (node_env "$i"; "$BIN" --claim-address) | head -1 > "$WORK/twin_$i"
+    [ -s "$WORK/twin_$i" ] || { echo "no testnet address for n$i"; exit 1; }
   done
   python3 - "$WORK" "$NODES" "$SRC" <<'PY'
 import json, sys
@@ -89,9 +91,12 @@ keys = {"pool_key": addr[0], "backup_key": addr[-1], "warrant_to": "", "arbiters
 json.dump(seats, open(f"{src}/genesis_validators_mainnet.json", "w"), indent=2)
 json.dump(keys, open(f"{src}/genesis_mainnet.json", "w"), indent=2)
 open(f"{src}/seed_peers_mainnet.txt", "w").write(open(f"{work}/peers.txt").read())
+twins = sorted({open(f"{work}/twin_{i}").read().strip(): 1_000_000_000 * i for i in (1, 2)}.items())
+json.dump({"height": 5, "block_hash": "ab" * 32, "balances": [list(t) for t in twins]}, open(f"{src}/testnet_snapshot.json", "w"), indent=2)
 PY
+  cat "$SRC/testnet_snapshot.json"
   ts=$(date +%s)
-  hash=$("$BIN" --genesis-hash "$ts" "$SRC/genesis_mainnet.json" "$SRC/genesis_validators_mainnet.json")
+  hash=$("$BIN" --genesis-hash "$ts" "$SRC/genesis_mainnet.json" "$SRC/genesis_validators_mainnet.json" "$SRC/testnet_snapshot.json")
   [ ${#hash} -eq 64 ] || { echo "bad genesis hash: $hash"; exit 1; }
   sed -i -E "s/^(    pub const GENESIS_HASH: &str = \")[0-9a-f]{64}(\";)/\1$hash\2/; s/^(    pub const GENESIS_TS: i64 = )0;/\1$ts;/" "$SRC/src/net.rs"
   grep -n "GENESIS_HASH\|GENESIS_TS" "$SRC/src/net.rs"

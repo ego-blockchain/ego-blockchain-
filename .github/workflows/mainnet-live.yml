@@ -101,7 +101,7 @@ jobs:
         run: |
           bash .github/livetest/livetest.sh report || true
           bash .github/livetest/livetest.sh stop || true
-          tar czf /tmp/livetest-first.tgz -C "$WORK" .
+          tar czf /tmp/livetest-first.tgz --exclude=ego_reserved.bin -C "$WORK" .
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -154,7 +154,7 @@ jobs:
         run: |
           bash .github/livetest/livetest.sh report || true
           bash .github/livetest/livetest.sh stop || true
-          tar czf /tmp/livetest-second.tgz -C "$WORK" .
+          tar czf /tmp/livetest-second.tgz --exclude=ego_reserved.bin -C "$WORK" .
 
       - uses: actions/upload-artifact@v4
         if: always()

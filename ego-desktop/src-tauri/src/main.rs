@@ -511,6 +511,7 @@ enum CliCommand {
     RecoveryPhrase,
     GenesisEntry,
     GenesisHash,
+    ClaimAddress,
     TestnetSnapshot,
     Help,
 }
@@ -525,6 +526,7 @@ fn cli_command(args: &[String]) -> Option<CliCommand> {
         "--recovery-phrase" => Some(CliCommand::RecoveryPhrase),
         "--genesis-entry" => Some(CliCommand::GenesisEntry),
         "--genesis-hash" => Some(CliCommand::GenesisHash),
+        "--claim-address" => Some(CliCommand::ClaimAddress),
         "--testnet-snapshot" => Some(CliCommand::TestnetSnapshot),
         "--help" | "-h" => Some(CliCommand::Help),
         _ => None,
@@ -574,8 +576,9 @@ fn run_cli(command: CliCommand) -> i32 {
             println!("  --address           print this computer's wallet address");
             println!("  --recovery-phrase   print the 24 words that restore this computer's wallet");
             println!("  --genesis-entry     print this computer's line for the starting validator list");
-            println!("  --genesis-hash TS KEYS VALIDATORS  print the genesis hash for a launch time and the two genesis files");
+            println!("  --genesis-hash TS KEYS VALIDATORS [SNAPSHOT]  print the genesis hash for a launch time and the genesis files");
             println!("  --testnet-snapshot  print every testnet balance, staked coins included, for the mainnet genesis");
+            println!("  --claim-address     print the testnet addresses whose coins this mainnet wallet can claim");
             println!();
             println!("EGO_DATA_DIR sets the data folder. Press Ctrl+C to stop a node started with --server.");
             0
@@ -622,12 +625,33 @@ fn run_cli(command: CliCommand) -> i32 {
                 }
             }
         }
+        CliCommand::ClaimAddress => {
+            let address = crate::ledger::Ledger::load().address;
+            let seed: Option<[u8; 32]> = crate::ledger::load_seed().ok().flatten().and_then(|s| s.get(..32).and_then(|b| b.try_into().ok()));
+            let Some(kp) = seed.and_then(|s| ego_core::KeyPair::from_bytes(&s).ok()).filter(|_| !address.is_empty()) else {
+                eprintln!("This computer has no Ego wallet yet. Start the node once with --server, or open Ego Desktop, to create one.");
+                return 1;
+            };
+            let twins = crate::claim_chain::testnet_twins(
+                &address,
+                &hex::encode(kp.ed25519_public_key().as_bytes()),
+                &hex::encode(&kp.dilithium_public_key().key_data),
+            );
+            if twins.is_empty() {
+                eprintln!("This wallet's keys do not match its address, so it can claim no testnet coins.");
+                return 1;
+            }
+            for t in twins {
+                println!("{t}");
+            }
+            0
+        }
         CliCommand::GenesisHash => {
             let args: Vec<String> = std::env::args().collect();
             let at = args.iter().position(|a| a == "--genesis-hash").unwrap_or(0);
             let ts = args.get(at + 1).and_then(|v| v.parse::<i64>().ok());
             let (Some(ts), Some(keys_path), Some(seats_path)) = (ts, args.get(at + 2), args.get(at + 3)) else {
-                eprintln!("Usage: --genesis-hash <launch unix time> <genesis_mainnet.json> <genesis_validators_mainnet.json>");
+                eprintln!("Usage: --genesis-hash <launch unix time> <genesis_mainnet.json> <genesis_validators_mainnet.json> [testnet_snapshot.json]");
                 return 1;
             };
             let Some(keys) = std::fs::read_to_string(keys_path).ok().and_then(|s| serde_json::from_str::<crate::pool_chain::Keys>(&s).ok()) else {
@@ -639,7 +663,17 @@ fn run_cli(command: CliCommand) -> i32 {
                 return 1;
             };
             let seats = crate::genesis::parse(&raw);
-            println!("{}", crate::pool_chain::genesis_hash_for(crate::net::CHAIN_ID, ts, &keys, &seats));
+            let digest = match args.get(at + 4) {
+                Some(path) => match std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str::<crate::claim_chain::Snapshot>(&s).ok()) {
+                    Some(snap) => crate::claim_chain::digest_of(&snap),
+                    None => {
+                        eprintln!("{path} could not be read as a testnet snapshot");
+                        return 1;
+                    }
+                },
+                None => crate::claim_chain::digest(),
+            };
+            println!("{}", crate::pool_chain::genesis_hash_with(crate::net::CHAIN_ID, ts, &keys, &seats, &digest));
             0
         }
         CliCommand::GenesisEntry => match crate::genesis::local_entry() {

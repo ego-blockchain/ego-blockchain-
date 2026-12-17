@@ -192,8 +192,12 @@ pub fn foundation_released(genesis_ts: i64, at: i64) -> u64 {
 }
 
 pub fn genesis_hash_for(chain_id: u8, timestamp: i64, keys: &Keys, validators: &[crate::genesis::GenesisValidator]) -> String {
+    genesis_hash_with(chain_id, timestamp, keys, validators, &crate::claim_chain::digest())
+}
+
+pub fn genesis_hash_with(chain_id: u8, timestamp: i64, keys: &Keys, validators: &[crate::genesis::GenesisValidator], claim_digest: &str) -> String {
     let seats: Vec<(&str, &str)> = validators.iter().map(|v| (v.address.as_str(), v.dilithium_pubkey.as_str())).collect();
-    let body = serde_json::to_string(&(chain_id, timestamp, keys, genesis_balances(), seats, crate::claim_chain::digest())).unwrap_or_default();
+    let body = serde_json::to_string(&(chain_id, timestamp, keys, genesis_balances(), seats, claim_digest)).unwrap_or_default();
     let mut m = GENESIS_DOMAIN.to_vec();
     m.extend_from_slice(body.as_bytes());
     blake3::hash(&m).to_hex().to_string()
