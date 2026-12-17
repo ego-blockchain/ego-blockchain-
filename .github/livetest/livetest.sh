@@ -185,7 +185,7 @@ report() {
     for i in $(seq 1 "$NODES"); do
       echo "### n$i"
       echo '```'
-      echo "beacon: $(rpc "$i" chain.getBeacon '{"terms":6}')"
+      echo "beacon: $(rpc "$i" chain.getBeacon '{"terms":4}')"
       for p in "\[Beacon\]" "panicked" "fork" "ERROR" "refused" "rejected" "Dilithium" "hybrid" "certificate"; do
         echo "$p: $(cat "$WORK/out_$i.log" "$WORK/n$i/ego.log" 2>/dev/null | grep -c -- "$p")"
       done
@@ -193,7 +193,9 @@ report() {
       cat "$WORK/out_$i.log" "$WORK/n$i/ego.log" 2>/dev/null | grep -iE "state cert|checkpoint cert" | tail -5
       echo '```'
     done
-  } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
+  } > "$WORK/report.md"
+  cat "$WORK/report.md" >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
+  cat "$WORK/report.md"
 }
 
 cmd=$1; shift

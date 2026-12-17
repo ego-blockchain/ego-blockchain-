@@ -14015,8 +14015,6 @@ pub fn maybe_send_testnet_claim() {
 /// once per payout interval, and a pending check-in is re-sent rather than replaced.
 pub fn maybe_send_uptime_checkin() {
     static LAST_CHECKIN: AtomicI64 = AtomicI64::new(0);
-    static LAST_READY: AtomicI64 = AtomicI64::new(0);
-    static LAST_TM_READY: AtomicI64 = AtomicI64::new(0);
     if is_observer() { return; }
     if let Some(reason) = crate::commands::coverage::earning_block_reason() {
         static LAST_SAID: AtomicI64 = AtomicI64::new(0);
@@ -14051,23 +14049,47 @@ pub fn maybe_send_uptime_checkin() {
             eprintln!("[DRS] check-in signed at anchor {anchor}");
         }
     }
+}
+
+pub fn maybe_send_ready() {
+    static LAST_READY: AtomicI64 = AtomicI64::new(0);
+    static LAST_READY_EPOCH: AtomicI64 = AtomicI64::new(-1);
+    static LAST_TM_READY: AtomicI64 = AtomicI64::new(0);
+    static LAST_TM_READY_EPOCH: AtomicI64 = AtomicI64::new(-1);
+    static LOOKED: AtomicI64 = AtomicI64::new(0);
+    static LOOKED_EPOCH: AtomicI64 = AtomicI64::new(-1);
+    if is_observer() { return; }
+    let tip = crate::chain_db::local_chain_height();
     let next_height = tip.saturating_add(1);
+    if next_height < crate::chain_db::CHECKIN_FROM_HEIGHT { return; }
+    let Some(sk) = BLS_SECRET_KEY.get() else { return };
+    let now = crate::clock::now();
     let epoch = crate::drs::epoch_of(next_height);
-    if crate::drs::ready_open(next_height)
-        && now - LAST_READY.load(Ordering::Relaxed) >= 120
-    {
+    let target = (epoch + 1) as i64;
+    let due = |last_epoch: &AtomicI64, last: &AtomicI64| last_epoch.load(Ordering::Relaxed) != target || now - last.load(Ordering::Relaxed) >= 120;
+    let ready_due = crate::drs::ready_open(next_height) && due(&LAST_READY_EPOCH, &LAST_READY);
+    let tm_due = crate::drs::tm_ready_epoch_at(next_height) == Some(epoch + 1) && due(&LAST_TM_READY_EPOCH, &LAST_TM_READY);
+    if !ready_due && !tm_due { return; }
+    if LOOKED_EPOCH.load(Ordering::Relaxed) == target && now - LOOKED.load(Ordering::Relaxed) < 60 { return; }
+    LOOKED.store(now, Ordering::Relaxed);
+    LOOKED_EPOCH.store(target, Ordering::Relaxed);
+    if crate::commands::coverage::earning_block_reason().is_some() { return; }
+    let addr = crate::ledger::Ledger::load().address;
+    if addr.is_empty() { return; }
+    let my_key = hex::encode(crate::bls_agg::bls_pubkey(sk));
+    if crate::chain_db::drs_node(&addr).filter(|r| r.pop_key == my_key).is_none() { return; }
+    if ready_due {
         if let Some((pos, seed, false)) = crate::chain_db::drs_rota_position(epoch + 1, &addr) {
             let sig = crate::bls_agg::sign_shared(sk, &crate::drs::ready_message(epoch + 1, &seed));
             ready_pool().insert((epoch + 1, pos as u64), (sig.clone(), my_key.clone()));
             LAST_READY.store(now, Ordering::Relaxed);
+            LAST_READY_EPOCH.store(target, Ordering::Relaxed);
             let msg = P2PMessage::DrsReady { epoch: epoch + 1, pos: pos as u64, sig: hex::encode(sig) };
             tauri::async_runtime::spawn(async move { send_drs_message(msg).await; });
             eprintln!("[DRS] drawn for epoch {} (seat {pos}) — said ready", epoch + 1);
         }
     }
-    if crate::drs::tm_ready_epoch_at(next_height) == Some(epoch + 1)
-        && now - LAST_TM_READY.load(Ordering::Relaxed) >= 120
-    {
+    if tm_due {
         if let Some((pos, seed, false, switches)) = crate::chain_db::drs_tm_rota_position(epoch + 1, &addr) {
             let sig = crate::bls_agg::sign_shared(sk, &crate::drs::tm_ready_message(epoch + 1, &seed));
             let signals: Vec<(u32, Vec<u8>)> = switches
@@ -14077,6 +14099,7 @@ pub fn maybe_send_uptime_checkin() {
             ready_tm_pool().insert((epoch + 1, pos as u64), (sig.clone(), my_key.clone()));
             signal_pool().insert((epoch + 1, pos as u64), signals.clone());
             LAST_TM_READY.store(now, Ordering::Relaxed);
+            LAST_TM_READY_EPOCH.store(target, Ordering::Relaxed);
             let signals = signals.into_iter().map(|(id, s)| (id, hex::encode(s))).collect();
             let msg = P2PMessage::DrsReadyTm { epoch: epoch + 1, pos: pos as u64, sig: hex::encode(sig), signals };
             tauri::async_runtime::spawn(async move { send_drs_message(msg).await; });

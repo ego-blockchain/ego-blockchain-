@@ -934,6 +934,14 @@ fn start_node_services() {
         });
 
         tokio::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            loop {
+                tokio::task::spawn_blocking(crate::p2p::maybe_send_ready).await.ok();
+                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            }
+        });
+
+        tokio::spawn(async {
             tokio::time::sleep(std::time::Duration::from_secs(20)).await;
             loop {
                 tokio::task::spawn_blocking(crate::p2p::beacon_tick).await.ok();

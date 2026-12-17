@@ -30,6 +30,8 @@ pub const JUSTIFY_EPOCHS: u64 = 2;
 pub const FINALIZE_OFFSET: u64 = DEAL_EPOCHS + COMPLAIN_EPOCHS + JUSTIFY_EPOCHS;
 const _: () = assert!(FINALIZE_OFFSET < TERM_EPOCHS);
 pub const MAX_SET: usize = 64;
+pub const SET_LOOKBACK_EPOCHS: u64 = 4;
+pub const SET_RETRY_EPOCHS: u64 = DEAL_EPOCHS / 2;
 #[cfg(not(feature = "livetest"))]
 pub const MIN_SET: usize = 7;
 #[cfg(feature = "livetest")]
@@ -478,23 +480,29 @@ pub fn validate(ov: &Ov, block: &LedgerBlock, txs: &[LedgerTx]) -> Result<(), St
 }
 
 fn fix_set(ov: &mut Ov, target: u64, epoch: u64) {
-    let Some(rota) = drs::load_rota(ov, epoch) else { return };
-    let ready = drs::ready_set(ov, epoch);
-    let tm = drs::tm_ready_set(ov, epoch);
+    let mut addrs: BTreeSet<String> = BTreeSet::new();
     let mut keys: BTreeSet<String> = BTreeSet::new();
     let mut members: Vec<Member> = Vec::new();
-    for (i, addr) in rota.members.iter().enumerate() {
-        if members.len() >= MAX_SET {
-            break;
+    for e in (epoch.saturating_sub(SET_LOOKBACK_EPOCHS)..=epoch).rev() {
+        let Some(rota) = drs::load_rota(ov, e) else { continue };
+        let ready = drs::ready_set(ov, e);
+        let tm = drs::tm_ready_set(ov, e);
+        for (i, addr) in rota.members.iter().enumerate() {
+            if members.len() >= MAX_SET {
+                break;
+            }
+            if !drs::bit(&ready, i) && !drs::bit(&tm, i) {
+                continue;
+            }
+            if !addrs.insert(addr.clone()) {
+                continue;
+            }
+            let Some(rec) = drs::load_rec(ov, addr) else { continue };
+            if G1::from_hex(&rec.pop_key).is_none() || !keys.insert(rec.pop_key.clone()) {
+                continue;
+            }
+            members.push(Member { addr: addr.clone(), key: rec.pop_key });
         }
-        if !drs::bit(&ready, i) && !drs::bit(&tm, i) {
-            continue;
-        }
-        let Some(rec) = drs::load_rec(ov, addr) else { continue };
-        if G1::from_hex(&rec.pop_key).is_none() || !keys.insert(rec.pop_key.clone()) {
-            continue;
-        }
-        members.push(Member { addr: addr.clone(), key: rec.pop_key });
     }
     if members.len() >= MIN_SET {
         write(ov, set_key(target), &members);
@@ -560,6 +568,9 @@ pub fn apply_block(ov: &mut Ov, block: &LedgerBlock, txs: &[&LedgerTx]) -> Optio
                 if let Some(g) = qualified(ov, term + 1) {
                     write(ov, group_key(term + 1), &g);
                 }
+            }
+            off if off < SET_RETRY_EPOCHS && load_set(ov, term + 1).is_empty() => {
+                fix_set(ov, term + 1, epoch);
             }
             _ => {}
         }
@@ -1017,5 +1028,55 @@ mod tests {
         run(&mut ov, height_at(2, 0, 0), None);
         assert!(load_set(&ov, 1).is_empty());
         assert!(load_deal(&ov, 1, 1).is_none());
+    }
+
+    fn seat_ready(ov: &mut Ov, ns: &[Node], epoch: u64, ready: &[usize]) {
+        let addrs: Vec<String> = ns.iter().map(|n| n.addr.clone()).collect();
+        for n in ns {
+            drs::seed_pop_key_for_tests(ov, &n.addr, &hex::encode(crate::bls_agg::bls_pubkey(&n.sk)));
+        }
+        drs::seed_rota_for_tests(ov, epoch, &addrs, ready);
+    }
+
+    #[test]
+    fn a_member_that_missed_the_ready_signal_of_the_term_start_still_joins_the_next_key() {
+        let ns = nodes(MIN_SET + 1);
+        let mut ov = Ov::memory();
+        let e = term_start_epoch(1);
+        let all: Vec<usize> = (0..ns.len()).collect();
+        seat_ready(&mut ov, &ns, e - 2, &all);
+        seat_ready(&mut ov, &ns, e, &all[1..]);
+        run(&mut ov, drs::epoch_start(e), None);
+        let set = load_set(&ov, 2);
+        assert_eq!(set.len(), ns.len(), "the node ready two epochs earlier is kept");
+        assert_eq!(set[0].addr, ns[1].addr, "the nodes ready now come first");
+        assert_eq!(set.last().unwrap().addr, ns[0].addr);
+        let later = term_start_epoch(2);
+        seat_ready(&mut ov, &ns, later - SET_LOOKBACK_EPOCHS - 1, &all);
+        seat_ready(&mut ov, &ns, later, &all[1..]);
+        run(&mut ov, drs::epoch_start(later), None);
+        let set = load_set(&ov, 3);
+        assert_eq!(set.len(), ns.len() - 1);
+        assert!(set.iter().all(|m| m.addr != ns[0].addr), "a node not ready within the look-back is left out");
+    }
+
+    #[test]
+    fn a_term_start_with_too_few_ready_tries_again_in_the_next_epochs() {
+        let ns = nodes(MIN_SET);
+        let mut ov = Ov::memory();
+        let e = term_start_epoch(1);
+        let all: Vec<usize> = (0..ns.len()).collect();
+        seat_ready(&mut ov, &ns, e, &all[1..]);
+        run(&mut ov, drs::epoch_start(e), None);
+        assert!(load_set(&ov, 2).is_empty(), "one short of the minimum at the term start");
+        seat_ready(&mut ov, &ns, e + 1, &all);
+        run(&mut ov, drs::epoch_start(e + 1), None);
+        assert_eq!(load_set(&ov, 2).len(), ns.len(), "the next epoch fixes the set");
+        let d = build_deal(&ov, 2, &ns[0].sk).unwrap();
+        assert!(check_deal(&ov, drs::epoch_start(e + 1) + 1, &d).is_ok(), "deals are still open");
+        let members_before = load_set(&ov, 2);
+        seat_ready(&mut ov, &ns, e + 2, &all[2..]);
+        run(&mut ov, drs::epoch_start(e + 2), None);
+        assert_eq!(load_set(&ov, 2), members_before, "a fixed set is not redrawn");
     }
 }
