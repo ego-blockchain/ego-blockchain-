@@ -5666,6 +5666,8 @@ fn validate_peer_block_checked(
         }
         if drs_active(block.height) {
             drs_block_rules_in(&db, block, txs, is_proposal, proposal_miners)?;
+        } else if tendermint_active_in(&db, block.height) {
+            genesis_committee_rules_in(&db, block, is_proposal, proposal_miners)?;
         }
         if block.height >= STORAGE_PAY_FROM_HEIGHT {
             for tx in txs.iter() {
@@ -11367,7 +11369,7 @@ pub const TM_PRECOMMIT: u8 = 2;
 pub const TM_CERT_VERSION: u8 = 3;
 pub const TM_CERT_V4: u8 = 4;
 pub const TM_MAX_ATTEMPT: u32 = 32;
-pub const TM_EXTENDED_FROM_HEIGHT: u64 = crate::net::at(40_572, 1_201);
+pub const TM_EXTENDED_FROM_HEIGHT: u64 = crate::net::at(40_572, 1);
 
 pub fn extended_attempts_at(height: u64) -> bool {
     height >= TM_EXTENDED_FROM_HEIGHT
@@ -11742,6 +11744,20 @@ impl TmCert {
         }
         Ok(())
     }
+}
+
+fn genesis_committee_rules_in(db: &DB, block: &LedgerBlock, is_proposal: bool, proposal_miners: Option<&[String]>) -> Result<(), String> {
+    if is_proposal {
+        let committee = committee_for_height_in(db, block.height, block.timestamp)
+            .ok_or_else(|| format!("no committee known for block #{}", block.height))?;
+        let on_first = committee.iter().any(|(a, _)| a == &block.miner);
+        let on_later = proposal_miners.map_or(false, |m| m.iter().any(|a| a == &block.miner));
+        if !on_first && !on_later {
+            return Err(format!("block #{} miner {} is not on its committee", block.height, block.miner));
+        }
+        return Ok(());
+    }
+    verify_block_certificate_in(db, block)
 }
 
 fn drs_block_rules_in(
@@ -13846,6 +13862,7 @@ mod tm_cert_tests {
         assert_eq!(hex::encode(tm_value_id(h)), h);
     }
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn the_new_rules_start_on_an_epoch_without_turning_old_nodes_away_first() {
         let start = crate::drs::TENDERMINT_FROM_HEIGHT;

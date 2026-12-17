@@ -2112,6 +2112,19 @@ pub(crate) async fn send_to_members(members: Vec<String>, msgs: Vec<P2PMessage>)
 /// wrong proposer and both sides reject each other until they realign by chance. Nudge the
 /// committee toward the proposer's view through the ordinary quorum-gated view change
 /// rather than adopting an unsigned round on trust.
+async fn tm_running() -> bool {
+    static ON: AtomicBool = AtomicBool::new(false);
+    if ON.load(Ordering::Relaxed) {
+        return true;
+    }
+    let next = crate::chain_db::latest_block_info().0.saturating_add(1);
+    let on = tokio::task::spawn_blocking(move || crate::chain_db::tendermint_active(next)).await.unwrap_or(false);
+    if on {
+        ON.store(true, Ordering::Relaxed);
+    }
+    on
+}
+
 fn drs_running() -> bool {
     static ON: AtomicBool = AtomicBool::new(false);
     if ON.load(Ordering::Relaxed) {
@@ -17747,7 +17760,7 @@ pub async fn run_view_change_monitor() {
         }
 
         if known_validators().is_empty() { continue; }
-        if consensus_v2_live_enabled() && drs_running() { continue; }
+        if consensus_v2_live_enabled() && (drs_running() || tm_running().await) { continue; }
 
         // Fire immediately if the commit path requested pipelining; otherwise wait
         // for the proposal timeout.

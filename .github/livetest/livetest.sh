@@ -187,7 +187,7 @@ report() {
       echo '```'
       echo "beacon: $(rpc "$i" chain.getBeacon '{"terms":4}')"
       echo "balance: $(rpc "$i" wallet.getBalance "{\"address\":\"$(cat "$WORK/addr_$i" 2>/dev/null)\"}")"
-      for p in "\[Beacon\]" "\[Claims\]" "panicked" "fork" "ERROR" "refused" "rejected" "Dilithium" "hybrid" "certificate"; do
+      for p in "ConsensusV2/LIVE\] finalized" "\[Consensus\] finalized" "\[Beacon\]" "\[Claims\]" "panicked" "fork" "ERROR" "refused" "rejected" "Dilithium" "hybrid" "certificate"; do
         echo "$p: $(cat "$WORK/out_$i.log" "$WORK/n$i/ego.log" 2>/dev/null | grep -c -- "$p")"
       done
       cat "$WORK/out_$i.log" "$WORK/n$i/ego.log" 2>/dev/null | grep -E "\[Beacon\]" | tail -8

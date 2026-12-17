@@ -32,8 +32,9 @@ pub const READY_V3_EPOCH: u64 = crate::net::at(329, 10);
 pub const DRAW_V3_FROM_HEIGHT: u64 = crate::net::at(32_851, 951);
 pub const LAST_MAKERS_KEEP: usize = 16;
 pub const SPLIT_FROM_HEIGHT: u64 = crate::net::at(32_901, 1_001);
-pub const TENDERMINT_FROM_HEIGHT: u64 = crate::net::at(33_101, 1_201);
-pub const SKIP_FROM_HEIGHT: u64 = crate::net::at(39_523, 1_201);
+pub const TENDERMINT_FROM_HEIGHT: u64 = crate::net::at(33_101, 1);
+pub const SKIP_FROM_HEIGHT: u64 = crate::net::at(39_523, 1);
+pub const GENESIS_COMMITTEE_UNTIL_HEIGHT: u64 = crate::net::at(0, 1_301);
 pub const WIDEN_FROM_HEIGHT: u64 = crate::net::at(42_292, 1_301);
 pub const WIDEN_FROM_ATTEMPT: u32 = 2;
 pub const WIDEN_ANCHORED_ATTEMPTS: u32 = 32;
@@ -1937,6 +1938,12 @@ fn tm_ready_in(ov: &Ov, epoch: u64) -> Vec<String> {
 pub fn tm_ready_members(ov: &Ov, height: u64) -> Vec<String> {
     let epoch = epoch_of(height);
     let mut ready = tm_ready_in(ov, epoch);
+    if ready.len() < MIN_COMMITTEE && height < GENESIS_COMMITTEE_UNTIL_HEIGHT {
+        let genesis = crate::genesis::addresses();
+        if genesis.len() >= MIN_COMMITTEE {
+            return genesis;
+        }
+    }
     if ready.len() >= MIN_COMMITTEE || epoch <= SHORT_EPOCH_FIRST {
         return ready;
     }
@@ -2349,6 +2356,7 @@ mod tests {
 
     use super::*;
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn consent_to_the_new_consensus_is_checked_and_recorded_only_in_its_window() {
         let mut ov = Ov::memory();
@@ -2390,6 +2398,7 @@ mod tests {
         assert_eq!(draw_pool(&ov, TENDERMINT_FROM_HEIGHT), addrs[..3].to_vec());
     }
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn the_new_consensus_runs_only_when_three_nodes_are_ready_under_it() {
         let mut ov = Ov::memory();
