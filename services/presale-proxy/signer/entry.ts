@@ -1,6 +1,7 @@
 import nacl from '../../../extension/node_modules/tweetnacl/nacl-fast.js';
 import { ml_dsa44 } from '../../../extension/node_modules/@noble/post-quantum/ml-dsa.js';
 import { addressForSeed, dilithiumKeys, seedToMnemonic, mnemonicToSeed } from '../../../extension/src/shared/crypto';
+import { WORDLIST } from '../../../extension/src/shared/wordlist';
 
 const hex = (b: Uint8Array): string => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
 
@@ -11,6 +12,10 @@ function seedOf(seedHex: string): Uint8Array {
 
 export function saleAddress(seedHex: string): string {
   return addressForSeed(seedOf(seedHex), 'mainnet');
+}
+
+export function isWord(word: string): boolean {
+  return WORDLIST.includes(word);
 }
 
 export function testnetAddress(seedHex: string): string {
