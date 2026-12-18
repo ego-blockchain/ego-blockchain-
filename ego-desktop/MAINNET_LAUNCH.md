@@ -25,13 +25,14 @@ Make these wallets offline. Only their `ego1…` addresses go into `src-tauri/ge
 ## 3. Seed peers and launch time
 
 - `src-tauri/seed_peers_mainnet.txt`: one multiaddr with `/p2p/<peer id>` per line.
-- `src-tauri/src/net.rs`, mainnet `GENESIS_TS`: the launch time in Unix seconds. Foundation release and node pay eras count from it.
+- `src-tauri/src/net.rs`, mainnet `GENESIS_TS`: the launch time in Unix seconds. Foundation release and node pay eras count from it. Launch is 2027-01-01 00:00 UTC = `1798761600`. No node makes block 1 before that second, so founding nodes can be started early and wait.
+- Each founding node opens port 47593, TCP and UDP. A seed line is `/dns4/<name>/tcp/47593/p2p/<peer id>` or `/ip4/<public ip>/tcp/47593/p2p/<peer id>`. A node that cannot open the port is reached through the relay: `/dns4/egorelay.egoblockchain.com/tcp/4001/p2p/<relay id>/p2p-circuit/p2p/<peer id>`.
 
 ## 4. Testnet coins
 
 Every testnet balance carries over 1 to 1, staked coins included. The coins come out of the node reward pool, so the total supply stays the same. Holders claim them on mainnet for one year with the same 24 words, from block 100; Ego Desktop claims by itself. After the year, what is left goes to the Ecosystem pool.
 
-1. Announce the snapshot block in advance, and tell holders to unshield: coins in the shielded pool cannot be matched to an address and do not carry over.
+1. Announce the snapshot block in advance (planned: December 30), and tell holders to unshield: coins in the shielded pool cannot be matched to an address and do not carry over. Coins locked in open P2P trades are counted for the seller.
 2. At that block, on a synced testnet node, with the testnet build: `"Ego Desktop" --testnet-snapshot > testnet_snapshot.json`. It reads the chain without stopping the node, lists what it left out (system pools, faucet, escrow) and any problems.
 3. Copy the file to `src-tauri/testnet_snapshot.json` and publish it, so anyone can check their line against the testnet.
 
@@ -45,21 +46,69 @@ On mainnet every rule testnet switched on over time is on early:
 
 | Block | Rules |
 |---|---|
-| 1 | tx v3 only, seat rules, legacy check-ins refused, signed call targets, Dilithium key pinning, EGUSD minted only at the on-chain price, faucet closed |
+| 1 | two-step votes (Tendermint) with the founding nodes as the committee, skip and extended rounds, tx v3 only, seat rules, legacy check-ins refused, signed call targets, Dilithium on every transaction, EGUSD minted only at the on-chain price, faucet closed |
 | 100 | DRS check-ins |
 | 450 | fast start (one check-in is enough) |
 | 701 | DRS committees |
 | 750 | founding nodes retire, state certificates (BLS and Dilithium from the first one) |
 | 1,001 | pool split |
-| 1,201 | two-step votes (Tendermint), skip and extended rounds |
-| 1,301 | short epochs, wide committees, live seats, proven draw, missed-turn rule, RANDAO v2 hash randomness, node pay v2, machine places, SAFU, staking bonus, storage and plan pay, .eo names, DAO, market |
+| 1,301 | short epochs, wide committees, live seats, proven draw, missed-turn rule, RANDAO v2 hash randomness, threshold BLS beacon (needs 3 ready makers, 2 of 3 sign), node pay v2, machine places, SAFU, staking bonus, storage and plan pay, .eo names, DAO, market |
 
 At 10-second blocks, block 1,301 comes about 3.6 hours after launch.
 
-## The first 1,200 blocks
+## The first blocks
 
-Until block 1,201 the chain runs on the older one-step BFT engine, which a local four-node run showed can finalize two different blocks at one height after nodes restart together (block 472 in the test).
+The founding nodes are the committee from block 1 until DRS has three ready nodes (at the latest block 1,301). From block 701 any node that joins and signals ready is drawn into the committee two epochs later.
 
 - Restart founding nodes one at a time, and only after the previous one is back at the tip.
-- A node whose log shows `reject #N — prev_hash ... != tip` finalized the losing block. Stop it, rename its `chain_rocksdb` folder, and start it again: mainnet history replays from block 1, so it catches up by itself.
 - Mainnet nodes fetch blocks from peers below block 750 (testnet nodes wait for the checkpoint instead).
+
+## 7. Mainnet explorer server
+
+A second copy of the explorer service runs next to the testnet one on the same server. It is a display cache, not a node, so it needs little memory. Every file it writes sits next to its `ORACLE_DATA`, so a separate folder keeps it apart from testnet.
+
+1. DNS: an `A` record `rpc-mainnet.egoblockchain.com` to the server's IP (the same as `rpc.egoblockchain.com`).
+2. Folder: `sudo mkdir -p /home/ubuntu/ego-mainnet-oracle && sudo chown ubuntu /home/ubuntu/ego-mainnet-oracle`
+3. Service `/etc/systemd/system/ego-oracle-mainnet.service`:
+
+```
+[Unit]
+Description=Ego mainnet explorer
+After=network.target
+
+[Service]
+User=ubuntu
+ExecStart=/usr/local/bin/ego-oracle
+Environment=PORT=8548
+Environment=ORACLE_NETWORK=mainnet
+Environment=ORACLE_DATA=/home/ubuntu/ego-mainnet-oracle/chain.json
+Environment=ORACLE_SUBMIT_TOKEN=
+Environment=ORACLE_GENESIS_HASH=<mainnet GENESIS_HASH from net.rs>
+Environment=ORACLE_GENESIS_TS=1798761600
+Restart=always
+WorkingDirectory=/home/ubuntu/ego-mainnet-oracle
+
+[Install]
+WantedBy=multi-user.target
+```
+
+4. nginx, a new file `/etc/nginx/sites-available/rpc-mainnet` linked into `sites-enabled`:
+
+```
+server {
+    server_name rpc-mainnet.egoblockchain.com;
+    location / {
+        proxy_pass http://127.0.0.1:8548;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+    listen 80;
+}
+```
+
+5. `sudo nginx -t && sudo systemctl reload nginx`, then `sudo certbot --nginx -d rpc-mainnet.egoblockchain.com`.
+6. After the final genesis hash is known: fill `ORACLE_GENESIS_HASH`, then `sudo systemctl daemon-reload && sudo systemctl enable --now ego-oracle-mainnet`.
+7. Check: `curl -s https://rpc-mainnet.egoblockchain.com/health`.
+
+Port 8548 stays closed to the internet; only nginx talks to it. The explorer binary with mainnet mode reaches the server when the mainnet branch is merged to main, or with the workflow's manual run.
