@@ -12,7 +12,7 @@ fn tls_dir() -> PathBuf {
 pub static HTTPS_PORT: OnceLock<u16> = OnceLock::new();
 
 pub fn https_port() -> u16 {
-    *HTTPS_PORT.get().unwrap_or(&47396)
+    *HTTPS_PORT.get().unwrap_or(&crate::net::HTTPS_PORT)
 }
 
 pub fn eo_url(name: &str) -> String {

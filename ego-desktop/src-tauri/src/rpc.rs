@@ -1696,7 +1696,7 @@ pub async fn start_https_server() {
         std::env::var("EGO_HTTPS_PORT")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(47396)
+            .unwrap_or(crate::net::HTTPS_PORT)
     };
     let _ = crate::tls::HTTPS_PORT.set(port);
     let addr = SocketAddr::from((bind_ip, port));

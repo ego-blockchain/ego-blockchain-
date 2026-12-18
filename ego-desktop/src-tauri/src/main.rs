@@ -317,7 +317,7 @@ fn fit_small_window(_window: &tauri::Window, _size: tauri::PhysicalSize<u32>, _s
 fn acquire_single_instance_lock() -> bool {
     let port: u16 = std::env::var("EGO_LOCK_PORT")
         .ok().and_then(|v| v.parse().ok())
-        .unwrap_or(47391);
+        .unwrap_or(crate::net::LOCK_PORT);
     let mut retired = false;
     // Retry for a few seconds: during a maintenance self-restart the new process
     // starts while the old one is still releasing the port.
@@ -562,7 +562,7 @@ fn phrase_rows(words: &[String]) -> String {
 }
 
 fn node_running_here() -> bool {
-    let port: u16 = std::env::var("EGO_LOCK_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(47391);
+    let port: u16 = std::env::var("EGO_LOCK_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(crate::net::LOCK_PORT);
     std::net::TcpListener::bind(("127.0.0.1", port)).is_err()
 }
 

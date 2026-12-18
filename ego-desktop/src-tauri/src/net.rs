@@ -12,6 +12,10 @@ mod id {
     pub const GATEWAY_PORT: u16 = 47398;
     pub const EO_WEB_PORT: u16 = 47401;
     pub const LAN_SIDEBAND_PORT: u16 = 47421;
+    pub const LOCK_PORT: u16 = 47391;
+    pub const SITES_HTTP_PORT: u16 = 47480;
+    pub const SITES_HTTPS_PORT: u16 = 47443;
+    pub const PYTHON_PORT_BASE: u16 = 47700;
     pub const SEED_PEERS: &str = include_str!("../seed_peers.txt");
     pub const VERSION_MANIFEST_URL: &str = "https://egoblockchain.com/version.json";
     pub const ORACLE_RPCS: &[&str] = &[
@@ -37,6 +41,10 @@ mod id {
     pub const GATEWAY_PORT: u16 = 47598;
     pub const EO_WEB_PORT: u16 = 47601;
     pub const LAN_SIDEBAND_PORT: u16 = 47621;
+    pub const LOCK_PORT: u16 = 47591;
+    pub const SITES_HTTP_PORT: u16 = 47680;
+    pub const SITES_HTTPS_PORT: u16 = 47643;
+    pub const PYTHON_PORT_BASE: u16 = 48200;
     pub const SEED_PEERS: &str = include_str!("../seed_peers_mainnet.txt");
     pub const VERSION_MANIFEST_URL: &str = "https://egoblockchain.com/version-mainnet.json";
     pub const ORACLE_RPCS: &[&str] = &["https://rpc-mainnet.egoblockchain.com"];
@@ -264,6 +272,20 @@ mod tests {
         }
         assert!(split_key("abcd").is_none());
         assert!(split_key(&"ab".repeat(48)).is_none());
+    }
+
+    #[test]
+    fn each_network_keeps_its_own_ports_so_both_run_on_one_computer() {
+        let ours = [LOCK_PORT, P2P_PORT, RPC_PORT, HTTPS_PORT, GATEWAY_PORT, EO_WEB_PORT, LAN_SIDEBAND_PORT, SITES_HTTP_PORT, SITES_HTTPS_PORT];
+        let mut seen = std::collections::BTreeSet::new();
+        for p in ours {
+            assert!(seen.insert(p), "port {p} is used twice");
+            assert!((LOCK_PORT..LOCK_PORT + 100).contains(&p), "port {p} is outside this network's block");
+        }
+        let other_lock = OTHER_P2P_PORT - (P2P_PORT - LOCK_PORT);
+        assert!(LOCK_PORT.abs_diff(other_lock) >= 100, "the two networks' blocks overlap");
+        let python = PYTHON_PORT_BASE..PYTHON_PORT_BASE + 500;
+        assert!(python.start >= LOCK_PORT.max(other_lock) + 100, "python sites could take a node port");
     }
 
     #[test]

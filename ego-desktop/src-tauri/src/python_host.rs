@@ -65,7 +65,7 @@ pub fn site_port(name: &str) -> u16 {
     let h: u32 = name
         .bytes()
         .fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
-    47500 + (h % 500) as u16
+    crate::net::PYTHON_PORT_BASE + (h % 500) as u16
 }
 
 fn find_python() -> Option<String> {

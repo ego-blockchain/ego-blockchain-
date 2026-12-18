@@ -20,11 +20,11 @@ const EGO_NS_SUFFIX: &str = ".egoblockchain.com";
 const ROUTER_NAME: &str = "Ego Desktop websites";
 
 pub fn http_port() -> u16 {
-    std::env::var("EGO_SITES_HTTP_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(47480)
+    std::env::var("EGO_SITES_HTTP_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(crate::net::SITES_HTTP_PORT)
 }
 
 pub fn https_port() -> u16 {
-    std::env::var("EGO_SITES_HTTPS_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(47443)
+    std::env::var("EGO_SITES_HTTPS_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(crate::net::SITES_HTTPS_PORT)
 }
 
 fn bind_ip() -> std::net::IpAddr {
