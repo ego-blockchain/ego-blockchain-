@@ -1712,7 +1712,7 @@ pub async fn presale_info() -> Result<serde_json::Value, EgoDesktopError> {
 /// substitutes its value into the compiled artifact at build time, so anything
 /// passed to it ships to every user and can be recovered with `strings` — fine
 /// for a public URL, never for a key.
-fn payments_proxy_base() -> String {
+pub(crate) fn payments_proxy_base() -> String {
     if let Ok(u) = std::env::var("EGO_PAYMENTS_PROXY") {
         if !u.trim().is_empty() { return u.trim().trim_end_matches('/').to_string(); }
     }
@@ -1738,7 +1738,7 @@ fn url_escape(s: &str) -> String {
     out
 }
 
-fn proxy_client() -> reqwest::Client {
+pub(crate) fn proxy_client() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
         .build()
@@ -1747,7 +1747,7 @@ fn proxy_client() -> reqwest::Client {
 
 /// Surface the proxy's own `{"error": "..."}` shape as a real error instead of
 /// letting it fall through and be read as a successful empty response.
-fn proxy_error(json: &serde_json::Value) -> Option<EgoDesktopError> {
+pub(crate) fn proxy_error(json: &serde_json::Value) -> Option<EgoDesktopError> {
     json["error"].as_str().map(|e| EgoDesktopError::NetworkError(e.to_string()))
 }
 

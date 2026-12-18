@@ -962,6 +962,9 @@ pub struct Ledger {
     #[serde(default)]
     pub presale_records: Vec<PresaleIouRecord>,
 
+    #[serde(default)]
+    pub buy_records: Vec<BuyRecord>,
+
     /// Random hex token included in contact bundles. Requests using an old
     /// token are auto-dropped. Rotate with `revoke_contact_bundle`.
     #[serde(default)]
@@ -1054,6 +1057,29 @@ pub struct Ledger {
 
     #[serde(default)]
     pub storage_deal_earnings_uegoc: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
+pub struct BuyRecord {
+    pub payment_id: String,
+    pub method: String,
+    pub address: String,
+    pub usd: f64,
+    pub egoc_micro: u64,
+    pub created: i64,
+    pub status: String,
+    #[serde(default)]
+    pub voucher: Option<crate::sale_chain::Voucher>,
+    #[serde(default)]
+    pub claim_tx: String,
+    #[serde(default)]
+    pub deposit_address: String,
+    #[serde(default)]
+    pub deposit_extra_id: String,
+    #[serde(default)]
+    pub pay_coin: String,
+    #[serde(default)]
+    pub pay_amount: f64,
 }
 
 /// One pre-sale IOU record — stored locally and included in Genesis Block on mainnet launch.
@@ -1867,6 +1893,9 @@ pub fn is_protocol_system_tx(tx: &LedgerTx) -> bool {
 pub fn fee_exempt(tx: &LedgerTx) -> bool {
     let registered = || crate::chain_db::is_registered_node(&tx.from);
     if crate::claim_chain::active() && crate::claim_chain::is_claim(tx) {
+        return true;
+    }
+    if crate::sale_chain::active() && crate::sale_chain::is_sale_claim(tx) {
         return true;
     }
     if tx.tx_type == "validator_register" && tx.from == tx.to && tx.amount == 0 {

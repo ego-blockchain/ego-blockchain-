@@ -2627,6 +2627,23 @@ fn write_block_batch(db: &DB, block: &LedgerBlock, txs: &[LedgerTx]) -> bool {
         }
     }
 
+    if crate::sale_chain::active() {
+        let paid = {
+            let held = |a: &str| -> u64 {
+                let cur = db.get_cf(cf_balances, a.as_bytes()).ok().flatten().map(|v| read_u64_le(&v)).unwrap_or(0) as i128;
+                (cur + balance_delta.get(a).copied().unwrap_or(0)).max(0) as u64
+            };
+            crate::sale_chain::settle(&mut drs_ov, block, &fresh_txs, &held)
+        };
+        for p in paid {
+            *balance_delta.entry(p.from.clone()).or_insert(0) -= p.amount as i128;
+            *balance_delta.entry(p.to.clone()).or_insert(0) += p.amount as i128;
+            if mine.contains(&p.to) {
+                reward_events.push((p.to.clone(), REWARD_SALE, p.amount, p.grant.clone()));
+            }
+        }
+    }
+
     // Read current balances for affected addresses.
     let mut new_balances: std::collections::HashMap<String, u64> = Default::default();
     for addr in balance_delta.keys() {
@@ -3889,6 +3906,7 @@ pub const REWARD_STORAGE: &str = "storage";
 pub const REWARD_STAKING: &str = "staking";
 pub const REWARD_GRANT: &str = "grant";
 pub const REWARD_CLAIM: &str = "testnet_claim";
+pub const REWARD_SALE: &str = "buy";
 const REWARD_PREFIX: &[u8] = b"rwd:";
 const LOCAL_ADDRESSES_TTL_SECS: i64 = 30;
 
@@ -4615,6 +4633,7 @@ pub fn build_block_proposal(txs: &[LedgerTx], miner: &str, poc_ticket: &str, poc
     let mut vault_plan = crate::vault_chain::Planner::new(height, timestamp);
     let mut hold_plan = crate::hold_chain::Planner::new(height, timestamp);
     let mut claim_plan = crate::claim_chain::Planner::new();
+    let mut sale_plan = crate::sale_chain::Planner::new();
     let pool_pauses = if crate::pool_chain::active() {
         crate::pool_chain::Pauses::read(&dao_ov)
     } else {
@@ -4651,6 +4670,10 @@ pub fn build_block_proposal(txs: &[LedgerTx], miner: &str, poc_ticket: &str, poc
         }
         if !claim_plan.take(&dao_ov, tx, height, timestamp) {
             eprintln!("[TX] {:.12} Rejected: the testnet claim is not valid in this block", tx.hash);
+            return false;
+        }
+        if !sale_plan.take(&dao_ov, tx, &hold_bal) {
+            eprintln!("[TX] {:.12} Held back: the sale claim cannot be paid in this block", tx.hash);
             return false;
         }
         if let Some(e) = escrow_closed_refusal(tx) {
@@ -5647,6 +5670,7 @@ fn validate_peer_block_checked(
         }
         crate::pool_chain::validate(&crate::drs::Ov::new(db), block, txs)?;
         crate::claim_chain::validate(&crate::drs::Ov::new(db), block, txs)?;
+        crate::sale_chain::validate(&crate::drs::Ov::new(db), block, txs)?;
         crate::beacon_chain::validate(&crate::drs::Ov::new(db), block, txs)?;
         crate::pq_chain::validate(&crate::drs::Ov::new(db), block, txs)?;
         crate::drs::validate_machine_binds(&crate::drs::Ov::new(db), block, txs)?;
@@ -11813,7 +11837,8 @@ pub fn is_free_housekeeping(tx: &LedgerTx) -> bool {
             || is_price_report(tx)
             || crate::drs::parse_machine_bind(tx).is_some()
             || crate::storage_pay::is_storage_claim(tx)
-            || crate::claim_chain::is_claim(tx))
+            || crate::claim_chain::is_claim(tx)
+            || crate::sale_chain::is_sale_claim(tx))
 }
 
 pub const STATE_CHECKPOINT_EVERY: u64 = 10_000;

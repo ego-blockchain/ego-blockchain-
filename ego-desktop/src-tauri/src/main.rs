@@ -15,6 +15,7 @@ mod robustness;
 mod rule_switch;
 mod pool_chain;
 mod claim_chain;
+mod sale_chain;
 mod beacon_chain;
 mod tbls;
 mod scale;
@@ -934,6 +935,14 @@ fn start_node_services() {
         });
 
         tokio::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+            loop {
+                crate::commands::buy::tick().await;
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            }
+        });
+
+        tokio::spawn(async {
             tokio::time::sleep(std::time::Duration::from_secs(15)).await;
             loop {
                 tokio::task::spawn_blocking(crate::p2p::maybe_send_ready).await.ok();
@@ -1793,6 +1802,11 @@ fn main() {
             commands::wallet::presale_create_iou,
             commands::wallet::presale_verify_iou,
             commands::wallet::presale_list_iou,
+            commands::buy::buy_config,
+            commands::buy::buy_card,
+            commands::buy::buy_crypto,
+            commands::buy::buy_check,
+            commands::buy::buy_list,
             commands::wallet::presale_info,
             commands::wallet::presale_stripe_checkout,
             commands::wallet::presale_stripe_verify,

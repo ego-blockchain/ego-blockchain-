@@ -262,6 +262,15 @@ function cnNetwork(sym) {
   return CN_NETWORKS[String(sym).toLowerCase()] || String(sym).toLowerCase();
 }
 
+const buy = require('./buy.js')({
+  stripeRequest,
+  changenowRequest: CHANGENOW_KEY ? changenowRequest : null,
+  cnNetwork,
+  tiers: PRESALE_TIERS,
+  launchUsd: PRESALE_LAUNCH_USD,
+  maxUsd: MAX_USD,
+});
+
 // ── request router ──────────────────────────────────────────────────────────
 function parseBody(req) {
   return new Promise((resolve, reject) => {
@@ -494,6 +503,8 @@ const server = http.createServer(async (req, res) => {
         return;
       }
     }
+
+    if (await buy.handle(req, res, url, parseBody)) return;
 
     res.writeHead(404); res.end(JSON.stringify({ error: 'Not found' }));
   } catch (e) {

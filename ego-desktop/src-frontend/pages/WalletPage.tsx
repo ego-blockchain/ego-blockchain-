@@ -5,6 +5,7 @@ import { useWallet } from '../App';
 import qrcode from 'qrcode-generator';
 import Pagination from '../components/Pagination';
 import PhoneAccessBanner from '../components/PhoneAccessBanner';
+import BuyEgoc from '../components/BuyEgoc';
 import { txDisplayAmount, EGOC_PRICE_USD } from '../constants';
 
 import { rpcUrl, txUrl, blockUrl, addressUrl } from '../config';
@@ -376,7 +377,7 @@ function isRewardTx(tx: LedgerTx): boolean {
   );
 }
 
-type RewardKind = 'all' | 'block' | 'staking' | 'node' | 'storage' | 'compute' | 'grant';
+type RewardKind = 'all' | 'block' | 'staking' | 'node' | 'storage' | 'compute' | 'grant' | 'buy';
 
 interface RewardItem {
   kind: string;
@@ -400,6 +401,7 @@ const REWARD_KINDS: { key: RewardKind; label: string; row: string; icon: string 
   { key: 'storage', label: 'Storage',  row: 'Storage pay',   icon: '💾' },
   { key: 'compute', label: 'Compute',  row: 'Compute pay',   icon: '🖥' },
   { key: 'grant',   label: 'Grants',   row: 'Pool grant',    icon: '🎁' },
+  { key: 'buy',     label: 'Bought',   row: 'Bought EGOC',   icon: '🛒' },
 ];
 
 function rewardKindInfo(kind: string) {
@@ -486,6 +488,7 @@ const WalletPage: React.FC = () => {
   const [isLiveMode, setIsLiveMode]         = useState(false);
   const [mainnetAddress, setMainnetAddress] = useState('');
   const [showPresale, setShowPresale]           = useState(false);
+  const [showBuy, setShowBuy]                   = useState(false);
   const [presaleRecords, setPresaleRecords]     = useState<any[]>([]);
   const [showPresaleRecords, setShowPresaleRecords] = useState(false);
   const [presalePayAsset, setPresalePayAsset]   = useState(SWAP_ASSETS[2]); // BTC default
@@ -1460,7 +1463,7 @@ const WalletPage: React.FC = () => {
           })}
           {/* Pre-Sale — animated gradient button */}
           <button
-            onClick={openPresale}
+            onClick={isMainnet() ? () => setShowBuy(true) : openPresale}
             className="relative rounded-xl py-2.5 text-sm font-bold overflow-hidden"
             style={{ color: '#fff' }}
           >
@@ -1472,7 +1475,7 @@ const WalletPage: React.FC = () => {
                 animation: 'presaleBtnShift 3s ease infinite',
               }}
             />
-            <span className="relative z-10 drop-shadow-sm">Pre-Sale</span>
+            <span className="relative z-10 drop-shadow-sm">{isMainnet() ? 'Buy' : 'Pre-Sale'}</span>
           </button>
         </div>
         <style>{`
@@ -1988,6 +1991,7 @@ const WalletPage: React.FC = () => {
         </div>
       )}
 
+      {showBuy && <BuyEgoc onClose={() => setShowBuy(false)} />}
       {showPresale && (
         <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4 backdrop-blur-sm" onClick={e => { if (e.target === e.currentTarget) setShowPresale(false); }}>
           <div className="bg-gray-800 rounded-2xl w-full max-w-4xl border border-gray-700 shadow-2xl overflow-hidden">

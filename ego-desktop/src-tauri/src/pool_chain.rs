@@ -62,6 +62,8 @@ pub struct Keys {
     pub warrant_to: String,
     #[serde(default)]
     pub arbiters: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sale_key: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,8 +180,20 @@ pub fn pool_size(pool: &str) -> u64 {
     }
 }
 
+pub fn genesis_balances_for(keys: &Keys) -> Vec<(String, u64)> {
+    let float = crate::sale_chain::float_for(&keys.sale_key);
+    let mut out: Vec<(String, u64)> = POOLS
+        .iter()
+        .filter_map(|p| pool_addr(p).map(|a| (a.to_string(), if *p == ECOSYSTEM { pool_size(p).saturating_sub(float) } else { pool_size(p) })))
+        .collect();
+    if float > 0 {
+        out.push((keys.sale_key.clone(), float));
+    }
+    out
+}
+
 pub fn genesis_balances() -> Vec<(String, u64)> {
-    POOLS.iter().filter_map(|p| pool_addr(p).map(|a| (a.to_string(), pool_size(p)))).collect()
+    genesis_balances_for(genesis_keys())
 }
 
 pub fn monthly_cap() -> u64 {
@@ -197,7 +211,7 @@ pub fn genesis_hash_for(chain_id: u8, timestamp: i64, keys: &Keys, validators: &
 
 pub fn genesis_hash_with(chain_id: u8, timestamp: i64, keys: &Keys, validators: &[crate::genesis::GenesisValidator], claim_digest: &str) -> String {
     let seats: Vec<(&str, &str)> = validators.iter().map(|v| (v.address.as_str(), v.dilithium_pubkey.as_str())).collect();
-    let body = serde_json::to_string(&(chain_id, timestamp, keys, genesis_balances(), seats, claim_digest)).unwrap_or_default();
+    let body = serde_json::to_string(&(chain_id, timestamp, keys, genesis_balances_for(keys), seats, claim_digest)).unwrap_or_default();
     let mut m = GENESIS_DOMAIN.to_vec();
     m.extend_from_slice(body.as_bytes());
     blake3::hash(&m).to_hex().to_string()
@@ -219,6 +233,11 @@ pub fn genesis_problems(s: &Setup) -> Vec<String> {
     }
     if s.keys.arbiters.is_empty() {
         out.push("the genesis names no market arbiter".to_string());
+    }
+    if !key_ok(&s.keys.sale_key) {
+        out.push("the genesis names no valid sale wallet for Buy".to_string());
+    } else if s.keys.sale_key == s.keys.pool_key || s.keys.sale_key == s.keys.backup_key {
+        out.push("the sale wallet must differ from the pool key and the backup key".to_string());
     }
     for a in &s.keys.arbiters {
         if !key_ok(a) {
@@ -1017,13 +1036,32 @@ mod tests {
         let total: u64 = genesis_balances().iter().map(|(_, a)| *a).sum();
         let want = (crate::tokenomics::ECOSYSTEM_EGOC + crate::tokenomics::FOUNDATION_EGOC) * EGOC;
         assert_eq!(total, want);
-        assert!(genesis_balances().iter().all(|(a, _)| crate::ledger::is_reserved_system_source(a) || !active()));
+        assert!(genesis_balances().iter().all(|(a, _)| crate::ledger::is_reserved_system_source(a) || !active() || *a == genesis_keys().sale_key));
     }
 
     #[test]
     fn an_unfinished_genesis_is_reported() {
         let empty = Setup { keys: Keys::default(), genesis_ts: 0 };
-        assert_eq!(genesis_problems(&empty).len(), 4);
+        assert_eq!(genesis_problems(&empty).len(), 5);
+    }
+
+    #[test]
+    fn a_sale_wallet_takes_its_float_out_of_the_ecosystem_pool_and_into_the_genesis_hash() {
+        let mut keys = Keys::default();
+        let before = genesis_hash_with(0, T0, &keys, &[], "d");
+        assert_eq!(genesis_balances_for(&keys).len(), POOLS.len());
+        keys.sale_key = ego_core::KeyPair::from_bytes(&[41u8; 32]).unwrap().derive_bech32_address(crate::net::CHAIN_ID as u32, ego_core::AddressType::EOA, crate::net::HRP).unwrap();
+        let with = genesis_balances_for(&keys);
+        let float = crate::sale_chain::FLOAT_EGOC * EGOC;
+        assert!(with.contains(&(keys.sale_key.clone(), float)));
+        assert!(with.contains(&(crate::chain_db::ECOSYSTEM_ADDR.to_string(), pool_size(ECOSYSTEM) - float)));
+        assert_eq!(with.iter().map(|(_, a)| *a).sum::<u64>(), genesis_balances_for(&Keys::default()).iter().map(|(_, a)| *a).sum::<u64>());
+        assert_ne!(genesis_hash_with(0, T0, &keys, &[], "d"), before);
+        assert_eq!(serde_json::to_string(&Keys::default()).unwrap().contains("sale_key"), false, "an empty sale key leaves old genesis hashes unchanged");
+        let mut same = keys.clone();
+        same.pool_key = keys.sale_key.clone();
+        let s = Setup { keys: same, genesis_ts: T0 };
+        assert!(genesis_problems(&s).iter().any(|p| p.contains("must differ")));
     }
 
     #[cfg(feature = "mainnet")]
