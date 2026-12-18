@@ -343,7 +343,7 @@ fn handle_method(req: RpcRequest) -> RpcResponse {
                 "last_confirmed": confirmed,
                 "next": confirmed.max(pending_max) + 1,
                 "fee_uegoc": fee,
-                "chain_id": 1,
+                "chain_id": crate::net::CHAIN_ID,
                 "tx_version": crate::ledger::signing_tx_version(),
             }))
         }

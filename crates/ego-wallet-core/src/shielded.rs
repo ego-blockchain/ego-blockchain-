@@ -51,9 +51,14 @@ fn from_digest(d: &Digest) -> [u8; 32] {
     digest_to_bytes(d)
 }
 
+#[cfg(not(feature = "mainnet"))]
+const NOTE_LABEL: &str = "ego/shielded-note/v1/";
+#[cfg(feature = "mainnet")]
+const NOTE_LABEL: &str = "ego/shielded-note/mainnet/v1/";
+
 pub fn derive_note(seed: &[u8], domain: &str, index: u32, value_uegoc: u64) -> ego_stark::Note {
     let part = |role: &str| -> [u8; 32] {
-        let mut material = format!("ego/shielded-note/v1/{domain}/{role}:").into_bytes();
+        let mut material = format!("{NOTE_LABEL}{domain}/{role}:").into_bytes();
         material.extend_from_slice(seed);
         material.extend_from_slice(&index.to_le_bytes());
         blake2s(&material)

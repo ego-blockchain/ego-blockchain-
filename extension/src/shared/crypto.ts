@@ -111,22 +111,47 @@ export function seedToKeypair(seed: Uint8Array): { privateKey: Uint8Array; publi
   };
 }
 
-// Mirrors ego-core EgoAddress::from_public_key_bytes(pk, 1, EOA).to_bech32("egot"):
-// blake2s256("ego/addr/v1" || chain_id_le || pubkey)[..20], version byte, bech32m.
-export function publicKeyToAddress(pubkey: Uint8Array): string {
-  const domainTag = new TextEncoder().encode('ego/addr/v1');
-  const input = new Uint8Array(domainTag.length + 4 + pubkey.length);
-  input.set(domainTag, 0);
-  input.set(new Uint8Array([1, 0, 0, 0]), domainTag.length); // chain_id = 1u32 LE (testnet)
-  input.set(pubkey, domainTag.length + 4);
-  const digest = blake2s(input, undefined, 32);
-
+function addressFromDigest(digest: Uint8Array, hrp: string): string {
   const ADDRESS_VERSION = 0b001;
   const EOA = 0;
   const payload = new Uint8Array(21);
   payload[0] = (ADDRESS_VERSION << 5) | EOA;
   payload.set(digest.slice(0, 20), 1);
-  return bech32m.encode('egot', bech32m.toWords(payload));
+  return bech32m.encode(hrp, bech32m.toWords(payload));
+}
+
+function concatBytes(...parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
+export function publicKeyToAddress(pubkey: Uint8Array): string {
+  const input = concatBytes(new TextEncoder().encode('ego/addr/v1'), u32le(1), pubkey);
+  return addressFromDigest(blake2s(input, undefined, 32), 'egot');
+}
+
+export function hybridAddress(edPubkey: Uint8Array, dilithiumPubkey: Uint8Array): string {
+  const input = concatBytes(new TextEncoder().encode('ego/addr/hybrid/v1'), u32le(0), edPubkey, blake3(dilithiumPubkey));
+  return addressFromDigest(blake2s(input, undefined, 32), 'ego');
+}
+
+export function addressForSeed(seed: Uint8Array, network: 'testnet' | 'mainnet'): string {
+  const { publicKey } = seedToKeypair(seed);
+  if (network === 'testnet') return publicKeyToAddress(publicKey);
+  const dil = dilithiumKeys(seed);
+  dil.secretKey.fill(0);
+  return hybridAddress(publicKey, dil.publicKey);
+}
+
+function u32le(n: number): Uint8Array {
+  const b = new Uint8Array(4);
+  new DataView(b.buffer).setUint32(0, n, true);
+  return b;
 }
 
 function u64le(n: bigint): Uint8Array {
@@ -220,12 +245,6 @@ export function txSigningBytesV3(
 
 export const MAX_MEMO_BYTES = 256;
 
-function u32le(n: number): Uint8Array {
-  const b = new Uint8Array(4);
-  new DataView(b.buffer).setUint32(0, n, true);
-  return b;
-}
-
 function txSigningBytes(
   version: number,
   from: string,
@@ -295,8 +314,8 @@ export function buildSignedEgoTx(
   memo: string,
   txType = 'transfer',
   txVersion = 2,
+  chainId = 1,
 ): SignedEgoTx {
-  const chainId = 1;
   const timestamp = Math.floor(Date.now() / 1000);
   const signBytes = txSigningBytes(
     txVersion, from, to, amountUegoc, nonce, timestamp, chainId, feeUegoc, txType, memo,
@@ -346,8 +365,8 @@ export function buildSignedContractCallTx(
   nonce: number,
   feeUegoc: number,
   txVersion = 2,
+  chainId = 1,
 ): SignedEgoTx & { contract_addr: string; entrypoint: string; call_args: string } {
-  const chainId = 1;
   const timestamp = Math.floor(Date.now() / 1000);
   const memo = contractCommitMemo(entrypoint, argsHex);
   const signBytes = txSigningBytes(

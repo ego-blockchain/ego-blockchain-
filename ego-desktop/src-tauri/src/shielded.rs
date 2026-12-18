@@ -60,9 +60,14 @@ pub const NOTE_DOMAIN_IOS: &str = "ios";
 pub const NOTE_DOMAINS: [&str; 3] = [NOTE_DOMAIN_DESKTOP, NOTE_DOMAIN_EXTENSION, NOTE_DOMAIN_IOS];
 pub const NOTE_RECOVERY_GAP: u32 = 20;
 
+#[cfg(not(feature = "mainnet"))]
+const NOTE_LABEL: &str = "ego/shielded-note/v1/";
+#[cfg(feature = "mainnet")]
+const NOTE_LABEL: &str = "ego/shielded-note/mainnet/v1/";
+
 pub fn derive_note(seed: &[u8], domain: &str, index: u32, value_uegoc: u64) -> Note {
     let part = |role: &str| -> [u8; 32] {
-        let mut material = format!("ego/shielded-note/v1/{domain}/{role}:").into_bytes();
+        let mut material = format!("{NOTE_LABEL}{domain}/{role}:").into_bytes();
         material.extend_from_slice(seed);
         material.extend_from_slice(&index.to_le_bytes());
         *ego_core::hash_data(&material).as_bytes()
@@ -482,15 +487,24 @@ mod tests {
     #[test]
     fn derived_notes_match_what_the_extension_derives() {
         let seed = [7u8; 32];
-        let ext0 = derive_note(&seed, NOTE_DOMAIN_EXTENSION, 0, AMOUNT);
-        assert_eq!(hex::encode(ext0.inner().owner_secret), "f2eb2d9295edda0875a442008807e608e7ca4c6ca25a98513ca81bfbca6e087c");
-        assert_eq!(hex::encode(ext0.inner().rho), "5c4fe8453ffe638f51e51b34de595cd16abc820d88df5359d168fd24ebde3601");
-        let ext5 = derive_note(&seed, NOTE_DOMAIN_EXTENSION, 5, AMOUNT);
-        assert_eq!(hex::encode(ext5.inner().owner_secret), "e9fa6ee563e9573c4be98abf2ab7abbf0b379182212ca771fb73833a6e3aa780");
-        assert_eq!(hex::encode(ext5.inner().rho), "4bd27c804c5418bd05c621c384e056a70366e336fd29f4490faedd013192bb35");
-        let desk0 = derive_note(&seed, NOTE_DOMAIN_DESKTOP, 0, AMOUNT);
-        assert_eq!(hex::encode(desk0.inner().owner_secret), "c77383b0866283767e839826b528b94bb259a13e28dcc8cfaee8ee8b46940d10");
-        assert_eq!(hex::encode(desk0.inner().rho), "f3a7046172fb09886b7b076e8f3e5d58565ad12f79d0362357acd410a4a3891e");
+        let want: [(&str, u32, &str, &str); 3] = if crate::net::is_mainnet() {
+            [
+                (NOTE_DOMAIN_EXTENSION, 0, "ed803138ac0497a8a63e66a80b572ea9d2f4e9812b4e35dbf643a33b366988a4", "2e5d93f3ee5797c45ef798b8a444eff2ed5074a57a50ed2f0f20aa977fb68e11"),
+                (NOTE_DOMAIN_EXTENSION, 5, "8cfb0ff8488568a849f490461d128e8412b71e1afac070264d729eb2e4f8d080", "ed1311d4da837595d9a1abc56911e18b4d30082731ebc367bafe33a0e1146cd9"),
+                (NOTE_DOMAIN_DESKTOP, 0, "4e50cea4a010091d0549bd7dac651165ce0c2989f2ff56b078c91583c44cf2a0", "017e580e97752488d3ebe4636a229066bb53932da2dfcdd28d0e6486b5ba7a54"),
+            ]
+        } else {
+            [
+                (NOTE_DOMAIN_EXTENSION, 0, "f2eb2d9295edda0875a442008807e608e7ca4c6ca25a98513ca81bfbca6e087c", "5c4fe8453ffe638f51e51b34de595cd16abc820d88df5359d168fd24ebde3601"),
+                (NOTE_DOMAIN_EXTENSION, 5, "e9fa6ee563e9573c4be98abf2ab7abbf0b379182212ca771fb73833a6e3aa780", "4bd27c804c5418bd05c621c384e056a70366e336fd29f4490faedd013192bb35"),
+                (NOTE_DOMAIN_DESKTOP, 0, "c77383b0866283767e839826b528b94bb259a13e28dcc8cfaee8ee8b46940d10", "f3a7046172fb09886b7b076e8f3e5d58565ad12f79d0362357acd410a4a3891e"),
+            ]
+        };
+        for (domain, index, secret, rho) in want {
+            let n = derive_note(&seed, domain, index, AMOUNT);
+            assert_eq!(hex::encode(n.inner().owner_secret), secret, "{domain} {index}");
+            assert_eq!(hex::encode(n.inner().rho), rho, "{domain} {index}");
+        }
         assert_eq!(
             derive_note(&seed, NOTE_DOMAIN_DESKTOP, 0, AMOUNT).commitment(),
             derive_note(&seed, NOTE_DOMAIN_DESKTOP, 0, 10 * AMOUNT).commitment(),
@@ -506,6 +520,11 @@ mod tests {
             .to_bech32("egot")
             .unwrap();
         assert_eq!(address, "egot1yrq6njsqspzne63vz2z3293htk53hyks2g9755kq");
+        let mainnet = kp
+            .derive_address(ego_core::MAINNET_CHAIN_ID, ego_core::AddressType::EOA)
+            .to_bech32("ego")
+            .unwrap();
+        assert_eq!(mainnet, "ego1yrvppacwt50e3qt5gk8zn0sv8a8da6nywcranz6y");
     }
 
     #[test]

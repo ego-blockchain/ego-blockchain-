@@ -10,8 +10,12 @@ export interface WalletData {
 
   approvedOrigins: string[];
 
-  network: 'testnet' | 'mainnet';
+  network: Network;
+
+  addresses?: Partial<Record<Network, string>>;
 }
+
+export type Network = 'testnet' | 'mainnet';
 
 export interface DecryptedWallet {
   seed: Uint8Array;
@@ -65,6 +69,7 @@ export type MessageType =
   | 'EGO_DAPP_SEND_TX'
   | 'EGO_DAPP_CALL_CONTRACT'
   | 'EGO_DAPP_SIGN'
+  | 'EGO_DAPP_CHAIN'
   | 'EGO_APPROVE_REQUEST'
   | 'EGO_REJECT_REQUEST'
   | 'EGO_LIST_SITES'
@@ -99,6 +104,7 @@ export const DAPP_MESSAGES: ReadonlySet<MessageType> = new Set<MessageType>([
   'EGO_DAPP_SEND_TX',
   'EGO_DAPP_CALL_CONTRACT',
   'EGO_DAPP_SIGN',
+  'EGO_DAPP_CHAIN',
 ]);
 
 export interface ExtMessage {
@@ -156,11 +162,15 @@ export const NETWORKS = {
   testnet: {
     name: 'Ego Testnet',
     chainId: '0x1',
+    chain: 1,
+    hrp: 'egot',
     rpcUrl: 'http://127.0.0.1:47395',
   },
   mainnet: {
     name: 'Ego Mainnet',
-    chainId: '0x1',
-    rpcUrl: 'http://127.0.0.1:47395',
+    chainId: '0x0',
+    chain: 0,
+    hrp: 'ego',
+    rpcUrl: 'http://127.0.0.1:47595',
   },
 } as const;

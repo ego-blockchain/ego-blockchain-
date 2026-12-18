@@ -37,8 +37,9 @@ window.addEventListener('EGO_REQUEST', async (event: Event) => {
 
     case 'eth_chainId':
     case 'ego_chainId':
-      reply(_reqId, { result: '0x1' });
-      return;
+      msgType = 'EGO_DAPP_CHAIN';
+      shape = data => data.chainId ?? '0x1';
+      break;
 
     case 'eth_sendTransaction':
     case 'ego_sendTransaction': {

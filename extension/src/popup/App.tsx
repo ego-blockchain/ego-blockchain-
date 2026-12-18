@@ -1546,7 +1546,8 @@ const NOTE_STATE: Record<NoteStatus, { label: string; color: string }> = {
   returned:  { label: 'Never reached a block · returned', color: 'var(--txt-3)' },
 };
 
-function ShieldScreen({ onBack }: { onBack: () => void }) {
+function ShieldScreen({ onBack, network }: { onBack: () => void; network: 'testnet' | 'mainnet' }) {
+  const hrp = network === 'mainnet' ? 'ego' : 'egot';
   const [st, setSt] = useState<ShieldedStatusView | null>(null);
   const [loadError, setLoadError] = useState('');
   const [tab, setTab] = useState<'shield' | 'send'>('shield');
@@ -1606,7 +1607,7 @@ function ShieldScreen({ onBack }: { onBack: () => void }) {
   const picked = sendUegoc ? pickNotesFor(sendUegoc, ready) : null;
   const reachable = sendUegoc ? pickNotesFor(sendUegoc, ready, Number.POSITIVE_INFINITY) : null;
   const readySizes = [...new Set(ready.map(n => n.value_uegoc))].sort((a, b) => a - b).map(egoc).join(', ');
-  const recipientOk = /^egot1[02-9ac-hj-np-z]{20,}$/.test(recipient.trim());
+  const recipientOk = new RegExp(`^${hrp}1[02-9ac-hj-np-z]{20,}$`).test(recipient.trim());
 
   const live = notes.filter(n => n.status !== 'spent');
   const spent = notes.filter(n => n.status === 'spent');
@@ -1770,7 +1771,7 @@ function ShieldScreen({ onBack }: { onBack: () => void }) {
                   <span className="text-sm font-bold">{egoc(st.ready_balance_uegoc)} EGOC</span>
                 </div>
                 <Input label="Amount (EGOC)" value={sendAmount} onChange={setSendAmount} placeholder="e.g. 10" />
-                <Input label="Recipient" value={recipient} onChange={setRecipient} placeholder="egot1…" />
+                <Input label="Recipient" value={recipient} onChange={setRecipient} placeholder={`${hrp}1…`} />
                 <p className="hint">{sendHint()}</p>
                 <Button
                   disabled={!open || !!busy || !picked || !recipientOk || !sendUegoc || sendUegoc <= withdrawFee}
@@ -2058,7 +2059,8 @@ function SendScreen({
     if (!to || !amount) { setError('Fill in all fields'); return; }
     const amtNum = parseFloat(amount);
     if (isNaN(amtNum) || amtNum <= 0) { setError('Invalid amount'); return; }
-    if (!to.startsWith('egot1')) { setError('Invalid address (must start with egot1)'); return; }
+    const hrp = network === 'mainnet' ? 'ego1' : 'egot1';
+    if (!to.trim().startsWith(hrp)) { setError(`Invalid address (must start with ${hrp})`); return; }
 
     setLoading(true);
     setError('');
@@ -2110,7 +2112,7 @@ function SendScreen({
             <p className="font-mono text-sm text-gray-300">{shortAddress(address)}</p>
           </div>
         </div>
-        <Input label="Recipient Address" value={to} onChange={setTo} placeholder="egot1…" autoFocus />
+        <Input label="Recipient Address" value={to} onChange={setTo} placeholder={network === 'mainnet' ? 'ego1…' : 'egot1…'} autoFocus />
         <Input label="Amount (EGOC)" type="number" value={amount} onChange={setAmount} placeholder="0.00" />
         <Input label="Memo (optional)" value={memo} onChange={setMemo} placeholder="Optional note" />
         <ErrorBox message={error} />
@@ -2859,8 +2861,10 @@ export default function App() {
   }
 
   async function handleNetworkChange(network: 'testnet' | 'mainnet') {
-    await sendMsg('EGO_SET_NETWORK', { network });
-    dispatch({ type: 'SET_WALLET', address: state.address, network });
+    const resp = await sendMsg<{ address: string }>('EGO_SET_NETWORK', { network });
+    if (!resp.success || !resp.data) return;
+    dispatch({ type: 'SET_WALLET', address: resp.data.address, network });
+    refreshAll();
   }
 
   async function nextRequest() {
@@ -2990,7 +2994,7 @@ export default function App() {
           )}
 
           {state.screen === 'shield' && (
-            <ShieldScreen onBack={() => navigate('home')} />
+            <ShieldScreen onBack={() => navigate('home')} network={state.network} />
           )}
 
           {state.screen === 'settings' && (

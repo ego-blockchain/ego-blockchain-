@@ -103,6 +103,14 @@
     });
   }
 
+  egoRequest({ method: 'ego_chainId' }).then(function (chainId: any) {
+    if (typeof chainId === 'string' && chainId !== egoProvider.chainId) {
+      egoProvider.chainId = chainId;
+      egoProvider.networkVersion = String(parseInt(chainId, 16));
+      egoProvider.emit('chainChanged', chainId);
+    }
+  }).catch(function () {});
+
   window.dispatchEvent(new Event('ego#initialized'));
   if (w.ethereum === egoProvider) {
     window.dispatchEvent(new Event('ethereum#initialized'));

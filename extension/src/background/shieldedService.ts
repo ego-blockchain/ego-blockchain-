@@ -15,7 +15,6 @@ import {
   DENOMINATIONS_UEGOC,
   MAX_SPENDS,
   NOTE_DOMAINS,
-  POOL_ADDRESS,
   PROOF_SYSTEM,
   RECOVERY_GAP,
   SYNC_LAG_TOLERANCE,
@@ -28,6 +27,7 @@ import {
   noteSecrets,
   noteStatus,
   notesExportMessage,
+  poolAddressFor,
   notesKeyBytes,
   recipientDigest,
   secretsOf,
@@ -51,6 +51,7 @@ export interface ShieldedContext {
   seed: Uint8Array;
   address: string;
   rpcUrl: string;
+  network: 'testnet' | 'mainnet';
 }
 
 export interface ShieldedStatusView {
@@ -242,15 +243,16 @@ function requireOpen(st: ShieldedState): void {
   if (!st.active) throw new Error('This chain has not activated the shielded pool yet.');
 }
 
-function validateRecipient(address: string): void {
+function validateRecipient(address: string, network: 'testnet' | 'mainnet'): void {
+  const hrp = network === 'mainnet' ? 'ego' : 'egot';
   let ok = false;
   try {
-    ok = address === address.toLowerCase() && bech32m.decode(address, 120).prefix === 'egot';
+    ok = address === address.toLowerCase() && bech32m.decode(address, 120).prefix === hrp;
   } catch {
     ok = false;
   }
-  if (!ok) throw new Error('That is not an Ego testnet address (egot1…).');
-  if (address === POOL_ADDRESS) throw new Error('Cannot send to the shielded pool itself.');
+  if (!ok) throw new Error(`That is not an Ego ${network} address (${hrp}1…).`);
+  if (address === poolAddressFor(network)) throw new Error('Cannot send to the shielded pool itself.');
 }
 
 function isNodeRefusal(e: unknown): boolean {
@@ -382,7 +384,7 @@ async function recoverDomain(
   let start = 0;
   while (start <= ceiling || misses < RECOVERY_GAP) {
     const batch = Array.from({ length: RECOVERY_BATCH }, (_, k) => start + k);
-    const derived = await deriveNotes(batch.map(j => ({ ...noteSecrets(ctx.seed, j, domain), values: DENOMINATIONS_UEGOC })));
+    const derived = await deriveNotes(batch.map(j => ({ ...noteSecrets(ctx.seed, j, domain, ctx.network), values: DENOMINATIONS_UEGOC })));
     const hits = leafPositions(pool, new Set(derived.flatMap(d => d.leaves)));
     for (let k = 0; k < derived.length; k++) {
       const j = start + k;
@@ -652,10 +654,10 @@ export function shieldDeposit(ctx: ShieldedContext, amountUegoc: number): Promis
 
     const notes = await loadNotes(ctx);
     const first = await nextIndex(ctx, notes);
-    const derived = await deriveNotes(values.map((v, k) => ({ ...noteSecrets(ctx.seed, first + k), values: [v] })));
+    const derived = await deriveNotes(values.map((v, k) => ({ ...noteSecrets(ctx.seed, first + k, 'ext', ctx.network), values: [v] })));
     const created = now();
     const txs = values.map((value, k) =>
-      buildSignedEgoTx(ctx.seed, ctx.address, POOL_ADDRESS, value, info.next + k, fee, shieldMemo(derived[k].commitment), TX_SHIELD, info.tx_version ?? 2),
+      buildSignedEgoTx(ctx.seed, ctx.address, poolAddressFor(ctx.network), value, info.next + k, fee, shieldMemo(derived[k].commitment), TX_SHIELD, info.tx_version ?? 2, ctx.network === 'mainnet' ? 0 : 1),
     );
     const fresh: StoredNote[] = values.map((value, k) => ({
       index: first + k,
@@ -710,7 +712,7 @@ export function shieldDeposit(ctx: ShieldedContext, amountUegoc: number): Promis
 export function shieldWithdraw(ctx: ShieldedContext, commitments: string[], recipientIn: string): Promise<UnshieldResult> {
   return exclusive(async () => {
     const recipient = recipientIn.trim();
-    validateRecipient(recipient);
+    validateRecipient(recipient, ctx.network);
     if (commitments.length === 0) throw new Error('Select at least one note to spend.');
     if (commitments.length > MAX_SPENDS) throw new Error(`A withdrawal can spend at most ${MAX_SPENDS} notes at once.`);
     if (new Set(commitments).size !== commitments.length) throw new Error('The same note is listed twice.');
@@ -743,7 +745,7 @@ export function shieldWithdraw(ctx: ShieldedContext, commitments: string[], reci
       leaf_count: pool.leafCount,
       recipient_digest: recipientDigest(recipient),
       spends: selected.map((n, i) => ({
-        ...secretsOf(ctx.seed, n),
+        ...secretsOf(ctx.seed, n, ctx.network),
         value_uegoc: n.value_uegoc,
         leaf_index: n.leaf_index as number,
         fee_uegoc: shares[i],
@@ -759,7 +761,7 @@ export function shieldWithdraw(ctx: ShieldedContext, commitments: string[], reci
     const sentAt = now();
     const tx = {
       hash,
-      from: POOL_ADDRESS,
+      from: poolAddressFor(ctx.network),
       to: recipient,
       amount,
       memo: null,

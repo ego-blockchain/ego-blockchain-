@@ -1,10 +1,10 @@
 import {
+  addressForSeed,
   decryptSeed,
   encryptSeed,
   generateSeed,
   hexToSeed,
   mnemonicToSeed,
-  publicKeyToAddress,
   seedToKeypair,
   seedToMnemonic,
   signMessage,
@@ -28,6 +28,7 @@ import type {
   SendTxParams,
   TrackedAsset,
   AssetBalance,
+  Network,
   WalletData,
 } from '../shared/types';
 import { DAPP_MESSAGES, NETWORKS } from '../shared/types';
@@ -103,15 +104,31 @@ async function incrementNonce(): Promise<void> {
   });
 }
 
-function getRpcUrl(network?: 'testnet' | 'mainnet'): string {
+function getRpcUrl(network?: Network): string {
   if (!network) return DEFAULT_RPC_URL;
   return NETWORKS[network]?.rpcUrl ?? DEFAULT_RPC_URL;
+}
+
+function addressesFor(seed: Uint8Array): Record<Network, string> {
+  return { testnet: addressForSeed(seed, 'testnet'), mainnet: addressForSeed(seed, 'mainnet') };
+}
+
+function isNetworkAddress(network: Network, address: string): boolean {
+  return EGO_ADDRESS.test(address) && address.startsWith(`${NETWORKS[network].hrp}1`);
+}
+
+function sameChain(network: Network, nodeChain: number | undefined): string | null {
+  const want = NETWORKS[network];
+  if (nodeChain === undefined || nodeChain === want.chain) return null;
+  const other = nodeChain === 0 ? 'mainnet' : 'testnet';
+  return `The Ego Desktop node at ${want.rpcUrl} runs ${other}, but this wallet is set to ${network}. Switch the network in Settings.`;
 }
 
 async function generateWallet(password: string): Promise<ExtResponse<{ address: string; mnemonic: string[] }>> {
   const seed = generateSeed();
   const { publicKey } = seedToKeypair(seed);
-  const address = publicKeyToAddress(publicKey);
+  const addresses = addressesFor(seed);
+  const address = addresses.testnet;
   const mnemonic = await seedToMnemonic(seed);
   const encryptedSeed = await encryptSeed(seed, password);
   const publicKeyHex = Array.from(publicKey).map(b => b.toString(16).padStart(2, '0')).join('');
@@ -123,6 +140,7 @@ async function generateWallet(password: string): Promise<ExtResponse<{ address: 
     locked: false,
     approvedOrigins: [],
     network: 'testnet',
+    addresses,
   };
 
   await saveWalletData(walletData);
@@ -149,7 +167,8 @@ async function importWallet(
   }
 
   const { publicKey } = seedToKeypair(seed);
-  const address = publicKeyToAddress(publicKey);
+  const addresses = addressesFor(seed);
+  const address = addresses.testnet;
   const encryptedSeed = await encryptSeed(seed, password);
   const publicKeyHex = Array.from(publicKey).map(b => b.toString(16).padStart(2, '0')).join('');
 
@@ -160,6 +179,7 @@ async function importWallet(
     locked: false,
     approvedOrigins: [],
     network: 'testnet',
+    addresses,
   };
 
   await saveWalletData(walletData);
@@ -177,6 +197,9 @@ async function unlockWallet(password: string): Promise<ExtResponse<{ address: st
 
   unlockedSeed = seed;
   walletData.locked = false;
+  const addresses = addressesFor(seed);
+  walletData.addresses = addresses;
+  walletData.address = addresses[walletData.network] ?? addresses.testnet;
   await saveWalletData(walletData);
 
   return { success: true, data: { address: walletData.address } };
@@ -241,11 +264,17 @@ async function sendTransaction(
   const walletData = await loadWalletData();
   if (!walletData) return { success: false, error: 'No wallet' };
 
+  if (!isNetworkAddress(walletData.network, params.to.trim())) {
+    return { success: false, error: `The recipient is not an Ego ${walletData.network} address (${NETWORKS[walletData.network].hrp}1…).` };
+  }
+
   try {
     const rpcUrl = getRpcUrl(walletData.network);
     // Nonce and fee come from the chain, never a local counter — this keeps
     // the extension in sync even when the same wallet is used in Ego Desktop.
     const info = await getNonceInfo(walletData.address, rpcUrl);
+    const wrongChain = sameChain(walletData.network, info.chain_id);
+    if (wrongChain) return { success: false, error: wrongChain };
 
     const tx = buildSignedEgoTx(
       unlockedSeed,
@@ -257,6 +286,7 @@ async function sendTransaction(
       params.memo ?? '',
       'transfer',
       info.tx_version ?? 2,
+      NETWORKS[walletData.network].chain,
     );
 
     const result = await submitTx(tx, rpcUrl);
@@ -287,6 +317,8 @@ async function callContract(
     // Same rule as a transfer: the nonce comes from the chain, never a local
     // counter, so the same wallet can be used here and in Ego Desktop at once.
     const info = await getNonceInfo(walletData.address, rpcUrl);
+    const wrongChain = sameChain(walletData.network, info.chain_id);
+    if (wrongChain) return { success: false, error: wrongChain };
 
     const tx = buildSignedContractCallTx(
       unlockedSeed,
@@ -297,6 +329,7 @@ async function callContract(
       info.next,
       info.fee_uegoc,
       info.tx_version ?? 2,
+      NETWORKS[walletData.network].chain,
     );
 
     const result = await submitTx(tx, rpcUrl);
@@ -482,7 +515,8 @@ async function dappRequest(
       const to = String(payload.to ?? '').trim();
       const amount = Number(payload.amount_egoc);
       const memo = typeof payload.memo === 'string' ? payload.memo : '';
-      if (!EGO_ADDRESS.test(to)) return { success: false, error: 'The recipient is not an Ego address.' };
+      const network = (await loadWalletData())?.network ?? 'testnet';
+      if (!isNetworkAddress(network, to)) return { success: false, error: `The recipient is not an Ego ${network} address.` };
       if (!Number.isFinite(amount) || Math.round(amount * 1_000_000) < 1 || amount * 1_000_000 > Number.MAX_SAFE_INTEGER) {
         return { success: false, error: 'The amount is not valid.' };
       }
@@ -529,12 +563,22 @@ async function disconnectSite(origin: string): Promise<ExtResponse> {
   return { success: true };
 }
 
-async function setNetwork(network: 'testnet' | 'mainnet'): Promise<ExtResponse> {
+async function setNetwork(network: Network): Promise<ExtResponse<{ address: string }>> {
+  if (network !== 'testnet' && network !== 'mainnet') return { success: false, error: 'Unknown network' };
   const walletData = await loadWalletData();
   if (!walletData) return { success: false, error: 'No wallet' };
+  if (unlockedSeed) walletData.addresses = addressesFor(unlockedSeed);
+  const address = walletData.addresses?.[network];
+  if (!address) return { success: false, error: 'Unlock the wallet to switch networks.' };
   walletData.network = network;
+  walletData.address = address;
   await saveWalletData(walletData);
-  return { success: true };
+  return { success: true, data: { address } };
+}
+
+async function dappChain(): Promise<ExtResponse<{ chainId: string }>> {
+  const walletData = await loadWalletData();
+  return { success: true, data: { chainId: NETWORKS[walletData?.network ?? 'testnet'].chainId } };
 }
 
 async function hasWallet(): Promise<ExtResponse<{ hasWallet: boolean }>> {
@@ -688,6 +732,7 @@ async function shielded<T>(fn: (ctx: ShieldedContext) => Promise<T>): Promise<Ex
       seed: unlockedSeed,
       address: walletData.address,
       rpcUrl: getRpcUrl(walletData.network),
+      network: walletData.network,
     });
     return { success: true, data };
   } catch (e: unknown) {
@@ -713,6 +758,7 @@ chrome.runtime.onMessage.addListener(
         const origin = siteOrigin(sender);
         if (!origin || !sender.tab) return { success: false, error: 'Requests must come from a web page.' };
         if (type === 'EGO_DAPP_ACCOUNTS') return dappAccounts(origin);
+        if (type === 'EGO_DAPP_CHAIN') return dappChain();
         if (type === 'EGO_DAPP_CONNECT') return dappConnect(origin);
         return dappRequest(origin, type, payload);
       }
@@ -798,7 +844,7 @@ chrome.runtime.onMessage.addListener(
           return disconnectSite(String(payload.origin ?? ''));
 
         case 'EGO_SET_NETWORK':
-          return setNetwork(payload.network as 'testnet' | 'mainnet');
+          return setNetwork(payload.network as Network);
 
         case 'EGO_GET_HEALTH': {
           const wd = await loadWalletData();

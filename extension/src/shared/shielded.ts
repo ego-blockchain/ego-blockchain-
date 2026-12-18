@@ -1,6 +1,10 @@
 import { blake2s } from 'blakejs';
 
 export const POOL_ADDRESS = 'egot1shieldedpool000000000000000000000000000';
+
+export function poolAddressFor(network: 'testnet' | 'mainnet'): string {
+  return network === 'mainnet' ? 'ego1shieldedpool000000000000000000000000000' : POOL_ADDRESS;
+}
 export const TX_SHIELD = 'shield';
 export const TX_UNSHIELD = 'unshield';
 export const DENOMINATIONS_UEGOC = [1_000_000, 10_000_000, 100_000_000, 1_000_000_000, 10_000_000_000];
@@ -12,6 +16,7 @@ export const RECOVERY_GAP = 20;
 export const PROOF_SYSTEM = 'winterfell-stark/rescue-goldilocks, no trusted setup';
 
 const NOTE_LABEL_PREFIX = 'ego/shielded-note/v1/';
+const MAINNET_NOTE_LABEL_PREFIX = 'ego/shielded-note/mainnet/v1/';
 const NOTES_KEY_LABEL = 'ego/shielded-notes/v1:';
 const NOTES_EXPORT_LABEL = 'ego/shielded-notes-export/v1:';
 
@@ -130,16 +135,17 @@ export function recipientDigest(address: string): string {
   return toHex(blake2s(enc.encode(address), undefined, 32));
 }
 
-export function noteSecrets(seed: Uint8Array, index: number, domain: NoteDomain = 'ext'): NoteSecrets {
+export function noteSecrets(seed: Uint8Array, index: number, domain: NoteDomain = 'ext', network: 'testnet' | 'mainnet' = 'testnet'): NoteSecrets {
+  const prefix = network === 'mainnet' ? MAINNET_NOTE_LABEL_PREFIX : NOTE_LABEL_PREFIX;
   if (!Number.isInteger(index) || index < 0 || index > 0xffffffff) throw new Error('note index out of range');
   const idx = u32le(index);
   const part = (role: string) =>
-    toHex(blake2s(concat(enc.encode(`${NOTE_LABEL_PREFIX}${domain}/${role}:`), seed, idx), undefined, 32));
+    toHex(blake2s(concat(enc.encode(`${prefix}${domain}/${role}:`), seed, idx), undefined, 32));
   return { owner_secret: part('secret'), rho: part('rho') };
 }
 
-export function secretsOf(seed: Uint8Array, n: StoredNote): NoteSecrets {
-  return n.secret ?? noteSecrets(seed, n.index, n.domain ?? 'ext');
+export function secretsOf(seed: Uint8Array, n: StoredNote, network: 'testnet' | 'mainnet' = 'testnet'): NoteSecrets {
+  return n.secret ?? noteSecrets(seed, n.index, n.domain ?? 'ext', network);
 }
 
 export function notesExportMessage(address: string, timestamp: number): string {
