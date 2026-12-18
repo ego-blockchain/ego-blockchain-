@@ -83,6 +83,7 @@ module.exports = function buyRoutes(opts) {
   const stock = BigInt(process.env.SALE_STOCK_EGOC || '4000000') * UEGOC;
   const treasury = (process.env.BUY_TREASURY_USDT_TRC20 || '').trim();
   const dataFile = process.env.BUY_DATA || '/home/ubuntu/ego-payments/buy.json';
+  const opensAt = Number(process.env.BUY_OPENS_AT || '1798761600') * 1000;
   const ladder = priceLadder(tiers, launchUsd);
   const signer = seedHex ? require('./sale-signer.cjs') : null;
   const saleAddress = signer ? signer.saleAddress(seedHex) : '';
@@ -143,6 +144,8 @@ module.exports = function buyRoutes(opts) {
       available_egoc: Number(available(now) / UEGOC),
       min_usd: 10,
       max_usd: maxUsd,
+      open: now >= opensAt,
+      opens_at: Math.floor(opensAt / 1000),
       card: true,
       crypto: Boolean(treasury && changenowRequest),
     };
@@ -168,6 +171,11 @@ module.exports = function buyRoutes(opts) {
     const now = Date.now();
     if (!signer) {
       send(res, 503, { error: 'Buy is not open yet' });
+      return true;
+    }
+
+    if (req.method === 'POST' && now < opensAt) {
+      send(res, 403, { error: `Buy opens with the mainnet on ${new Date(opensAt).toUTCString()}` });
       return true;
     }
 

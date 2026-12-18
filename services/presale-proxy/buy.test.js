@@ -35,6 +35,7 @@ test('a card payment gives one voucher from the sale wallet, only after it is pa
   process.env.SALE_SEED_HEX = '29'.repeat(32);
   process.env.SALE_STOCK_EGOC = '20000';
   process.env.BUY_DATA = path.join(dir, 'buy.json');
+  process.env.BUY_OPENS_AT = '0';
   let paid = false;
   let n = 0;
   const stripeRequest = async (method, p) => {
@@ -88,4 +89,26 @@ test('a card payment gives one voucher from the sale wallet, only after it is pa
   res = fakeRes();
   await buy.handle(req('GET'), res, '/buy/config', parseBody);
   assert.strictEqual(res.json().available_egoc, 7500);
+});
+
+test('no order is taken before the mainnet starts', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ego-buy-'));
+  process.env.SALE_SEED_HEX = '29'.repeat(32);
+  process.env.BUY_DATA = path.join(dir, 'buy.json');
+  process.env.BUY_OPENS_AT = String(Math.floor(Date.now() / 1000) + 3600);
+  let calls = 0;
+  const stripeRequest = async () => { calls++; return { id: 'cs_x', url: 'https://checkout.stripe.com/x' }; };
+  const buy = require('./buy.js')({ stripeRequest, changenowRequest: null, cnNetwork: s => s, tiers: TIERS, launchUsd: 0.02, maxUsd: 50000 });
+  const req = (method, body) => ({ method, headers: {}, socket: { remoteAddress: '1.2.3.5' }, body });
+  const parseBody = async r => r.body;
+
+  let res = fakeRes();
+  await buy.handle(req('GET'), res, '/buy/config', parseBody);
+  assert.strictEqual(res.json().open, false);
+
+  res = fakeRes();
+  await buy.handle(req('POST', { usd: 100, address: 'ego1yrvppacwt50e3qt5gk8zn0sv8a8da6nywcranz6y' }), res, '/buy/card', parseBody);
+  assert.strictEqual(res.code, 403);
+  assert.strictEqual(calls, 0);
+  delete process.env.BUY_OPENS_AT;
 });
