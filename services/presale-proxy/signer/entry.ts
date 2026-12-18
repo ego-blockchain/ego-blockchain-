@@ -1,6 +1,6 @@
 import nacl from '../../../extension/node_modules/tweetnacl/nacl-fast.js';
 import { ml_dsa44 } from '../../../extension/node_modules/@noble/post-quantum/ml-dsa.js';
-import { addressForSeed, dilithiumKeys } from '../../../extension/src/shared/crypto';
+import { addressForSeed, dilithiumKeys, seedToMnemonic, mnemonicToSeed } from '../../../extension/src/shared/crypto';
 
 const hex = (b: Uint8Array): string => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
 
@@ -11,6 +11,21 @@ function seedOf(seedHex: string): Uint8Array {
 
 export function saleAddress(seedHex: string): string {
   return addressForSeed(seedOf(seedHex), 'mainnet');
+}
+
+export async function phraseFor(seedHex: string): Promise<string> {
+  const seed = seedOf(seedHex);
+  const words = await seedToMnemonic(seed);
+  seed.fill(0);
+  return words.join(' ');
+}
+
+export function seedFromPhrase(phrase: string): string {
+  const seed = mnemonicToSeed(phrase.trim().split(/\s+/));
+  if (!seed) throw new Error('these are not 24 valid recovery words');
+  const out = hex(seed);
+  seed.fill(0);
+  return out;
 }
 
 export function voucherMessage(sale: string, id: string, to: string, amount: bigint): Uint8Array {

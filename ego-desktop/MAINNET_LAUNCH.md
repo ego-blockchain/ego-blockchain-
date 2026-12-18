@@ -19,6 +19,7 @@ Make these wallets offline. Only their `ego1…` addresses go into `src-tauri/ge
 
 - `pool_key`: makes grants (7-day public wait, Ecosystem capped at 2% per 30 days, Foundation only what has been released) and short pauses.
 - `backup_key`: can cancel grants, pause, and replace the pool key after 7 days. Must differ from the pool key.
+- `sale_key`: the Buy sale wallet. It starts with 4M EGOC taken out of the Ecosystem pool and pays buyers. It is made on the payment server, not offline (see section 8). Must differ from the pool key and the backup key.
 - `arbiters`: at least one address that settles disputed market trades. The DAO can add and remove arbiters later.
 - `warrant_to` (optional): the investor address the warrant pool pays. Left empty, the first warrant grant fixes it.
 
@@ -103,7 +104,8 @@ server {
     location / {
         proxy_pass http://127.0.0.1:8548;
         proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
     }
     listen 80;
@@ -115,3 +117,26 @@ server {
 8. Check: `curl -s https://rpc-mainnet.egoblockchain.com/health`.
 
 The mainnet copy listens on 127.0.0.1:8548 only, so just nginx talks to it. It does not start the DNS server on port 53; the testnet copy keeps answering for egoblockchain.com names.
+
+## 8. Buy
+
+On mainnet the presale becomes Buy: the buyer pays by card or crypto in Ego Desktop and gets the coins in a few blocks.
+
+How it works: the payment server checks the payment (Stripe paid, or the ChangeNow swap finished into the treasury), then signs a voucher with the sale key: buyer address, amount, voucher id. The buyer's app sends the voucher on chain as a fee-free `sale_claim`. Every node checks the two signatures (Ed25519 and ML-DSA-44) against the genesis `sale_key` and pays the buyer from the sale wallet. Each voucher pays once. When the sale wallet is short, the voucher waits until a grant refills it. Prices follow the tiers: $0.008 up to 40M EGOC, $0.012 up to 40M, then $0.02.
+
+The sale key sits on the payment server, so at most what the sale wallet holds is at risk if the server is broken into. Keep the float small and refill it with pool grants.
+
+1. Copy the files: `sudo cp services/presale-proxy/{index.js,buy.js,sale-signer.cjs,sale-key.js} /opt/ego-payments/`
+2. Make the sale key on the server: `sudo SALE_ENV_FILE=/etc/ego-payments.env node /opt/ego-payments/sale-key.js new`. It writes `SALE_SEED_HEX` into the env file (never over an existing key) and prints only the `ego1…` address. Put that address into `genesis_mainnet.json` as `sale_key`.
+3. Backup, by yourself in your own SSH session: `sudo node /opt/ego-payments/sale-key.js words` prints the 24 words. Write them on paper. Do not send them to anyone. If the server is lost: `sudo node /opt/ego-payments/sale-key.js restore < words.txt` on the new server, then delete words.txt.
+4. Add to `/etc/ego-payments.env`:
+
+```
+SALE_STOCK_EGOC=4000000
+BUY_TREASURY_USDT_TRC20=<treasury Tron address that receives USDT>
+BUY_DATA=/home/ubuntu/ego-payments/buy.json
+```
+
+5. `sudo mkdir -p /home/ubuntu/ego-payments && sudo chown ubuntu /home/ubuntu/ego-payments`, then `sudo systemctl restart ego-payments`.
+6. Check: `curl -s https://pay.egoblockchain.com/buy/config` shows the sale wallet, the price and what is left. Ego Desktop refuses to sell when this sale wallet differs from the chain's.
+7. When `SALE_STOCK_EGOC` runs low, a pool grant to the sale wallet refills it; raise `SALE_STOCK_EGOC` by the same amount and restart.
