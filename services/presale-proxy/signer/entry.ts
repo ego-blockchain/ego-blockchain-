@@ -13,6 +13,10 @@ export function saleAddress(seedHex: string): string {
   return addressForSeed(seedOf(seedHex), 'mainnet');
 }
 
+export function testnetAddress(seedHex: string): string {
+  return addressForSeed(seedOf(seedHex), 'testnet');
+}
+
 export async function phraseFor(seedHex: string): Promise<string> {
   const seed = seedOf(seedHex);
   const words = await seedToMnemonic(seed);
