@@ -137,7 +137,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.version != '' && inputs.version || github.ref }}
+          ref: ${{ (inputs.version != '' && inputs.mainnet != true) && inputs.version || github.ref }}
 
       - name: Stop Spotlight indexing (keeps hdiutil from finding the DMG busy)
         run: sudo mdutil -a -i off || true
@@ -187,7 +187,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.version != '' && inputs.version || github.ref }}
+          ref: ${{ (inputs.version != '' && inputs.mainnet != true) && inputs.version || github.ref }}
 
       - name: Stop Spotlight indexing (keeps hdiutil from finding the DMG busy)
         run: sudo mdutil -a -i off || true
