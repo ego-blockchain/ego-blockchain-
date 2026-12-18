@@ -1,6 +1,6 @@
 import nacl from '../../../extension/node_modules/tweetnacl/nacl-fast.js';
 import { ml_dsa44 } from '../../../extension/node_modules/@noble/post-quantum/ml-dsa.js';
-import { addressForSeed, dilithiumKeys, seedToMnemonic, mnemonicToSeed } from '../../../extension/src/shared/crypto';
+import { addressForSeed, dilithiumKeys, seedToMnemonic, mnemonicToSeed, publicKeyToAddress } from '../../../extension/src/shared/crypto';
 import { WORDLIST } from '../../../extension/src/shared/wordlist';
 
 const hex = (b: Uint8Array): string => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
@@ -20,6 +20,12 @@ export function isWord(word: string): boolean {
 
 export function testnetAddress(seedHex: string): string {
   return addressForSeed(seedOf(seedHex), 'testnet');
+}
+
+export function testnetOldAddress(seedHex: string): string {
+  const dil = dilithiumKeys(seedOf(seedHex));
+  dil.secretKey.fill(0);
+  return publicKeyToAddress(dil.publicKey);
 }
 
 export async function phraseFor(seedHex: string): Promise<string> {

@@ -63,6 +63,7 @@ async function main() {
     const seed = withExtraPassword(entropy, extra);
     console.log(`Mainnet address: ${signer.saleAddress(seed)}`);
     console.log(`Testnet address: ${signer.testnetAddress(seed)}`);
+    console.log(`Testnet address, old form: ${signer.testnetOldAddress(seed)}`);
   } else {
     console.log('usage: node wallet-tool.js new | address');
     process.exitCode = 2;
