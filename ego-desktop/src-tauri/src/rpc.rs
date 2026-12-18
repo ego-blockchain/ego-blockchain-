@@ -634,7 +634,7 @@ fn handle_method(req: RpcRequest) -> RpcResponse {
                     json!({
                         "term": t,
                         "members": members,
-                        "deals": (0..members).filter(|d| crate::beacon_chain::load_deal(&ov, t, *d).is_some()).count(),
+                        "deals": (1..=members).filter(|d| crate::beacon_chain::load_deal(&ov, t, *d).is_some()).count(),
                         "complaints": crate::beacon_chain::load_complaints(&ov, t).len(),
                         "key": crate::beacon_chain::load_group(&ov, t).is_some(),
                     })
