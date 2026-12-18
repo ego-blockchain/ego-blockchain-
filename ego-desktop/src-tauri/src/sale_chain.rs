@@ -287,7 +287,7 @@ mod tests {
             call_args: serde_json::to_string(v).unwrap(),
             ..LedgerTx::default()
         };
-        tx.hash = format!("0xclaim{n}{}", &v.id[..8]);
+        tx.hash = format!("0xclaim{n}{}", v.id.get(..8).unwrap_or(&v.id));
         tx
     }
 
