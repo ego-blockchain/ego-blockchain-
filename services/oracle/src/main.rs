@@ -1787,9 +1787,11 @@ async fn main() {
     let dns_nodes      = state.hosting_nodes.clone();
     let dns_owners     = state.hosting_domains.clone();
     let dns_challenges = state.acme.challenges.clone();
-    tokio::spawn(async move {
-        dns::run_dns_server(relay_ip, dns_nodes, dns_owners, dns_challenges).await;
-    });
+    if !is_mainnet() {
+        tokio::spawn(async move {
+            dns::run_dns_server(relay_ip, dns_nodes, dns_owners, dns_challenges).await;
+        });
+    }
 
     let comments_path = std::env::var("BLOG_COMMENTS_DATA")
         .map(std::path::PathBuf::from)
@@ -1838,7 +1840,7 @@ async fn main() {
         .layer(cors)
         .with_state(state);
 
-    let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", port))
+    let listener = tokio::net::TcpListener::bind(format!("{}:{}", std::env::var("HOST").unwrap_or_else(|_| "0.0.0.0".to_string()), port))
         .await
         .expect("failed to bind port");
 

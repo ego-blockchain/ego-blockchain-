@@ -69,7 +69,8 @@ A second copy of the explorer service runs next to the testnet one on the same s
 
 1. DNS: an `A` record `rpc-mainnet.egoblockchain.com` to the server's IP (the same as `rpc.egoblockchain.com`).
 2. Folder: `sudo mkdir -p /home/ubuntu/ego-mainnet-oracle && sudo chown ubuntu /home/ubuntu/ego-mainnet-oracle`
-3. Service `/etc/systemd/system/ego-oracle-mainnet.service`:
+3. Binary: the `ego-oracle-linux` artifact of the "Build & Deploy Ego Oracle" run on the `mainnet` branch, copied to `/usr/local/bin/ego-oracle-mainnet`. The testnet binary `/usr/local/bin/ego-oracle` is not touched.
+4. Service `/etc/systemd/system/ego-oracle-mainnet.service`:
 
 ```
 [Unit]
@@ -78,8 +79,9 @@ After=network.target
 
 [Service]
 User=ubuntu
-ExecStart=/usr/local/bin/ego-oracle
+ExecStart=/usr/local/bin/ego-oracle-mainnet
 Environment=PORT=8548
+Environment=HOST=127.0.0.1
 Environment=ORACLE_NETWORK=mainnet
 Environment=ORACLE_DATA=/home/ubuntu/ego-mainnet-oracle/chain.json
 Environment=ORACLE_SUBMIT_TOKEN=
@@ -92,7 +94,7 @@ WorkingDirectory=/home/ubuntu/ego-mainnet-oracle
 WantedBy=multi-user.target
 ```
 
-4. nginx, a new file `/etc/nginx/sites-available/rpc-mainnet` linked into `sites-enabled`:
+5. nginx, a new file `/etc/nginx/sites-available/rpc-mainnet` linked into `sites-enabled`:
 
 ```
 server {
@@ -107,8 +109,8 @@ server {
 }
 ```
 
-5. `sudo nginx -t && sudo systemctl reload nginx`, then `sudo certbot --nginx -d rpc-mainnet.egoblockchain.com`.
-6. After the final genesis hash is known: fill `ORACLE_GENESIS_HASH`, then `sudo systemctl daemon-reload && sudo systemctl enable --now ego-oracle-mainnet`.
-7. Check: `curl -s https://rpc-mainnet.egoblockchain.com/health`.
+6. `sudo nginx -t && sudo systemctl reload nginx`, then `sudo certbot --nginx -d rpc-mainnet.egoblockchain.com`.
+7. After the final genesis hash is known: fill `ORACLE_GENESIS_HASH`, then `sudo systemctl daemon-reload && sudo systemctl enable --now ego-oracle-mainnet`.
+8. Check: `curl -s https://rpc-mainnet.egoblockchain.com/health`.
 
-Port 8548 stays closed to the internet; only nginx talks to it. The explorer binary with mainnet mode reaches the server when the mainnet branch is merged to main, or with the workflow's manual run.
+The mainnet copy listens on 127.0.0.1:8548 only, so just nginx talks to it. It does not start the DNS server on port 53; the testnet copy keeps answering for egoblockchain.com names.
