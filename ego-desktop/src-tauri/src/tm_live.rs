@@ -1028,6 +1028,10 @@ async fn flush(height: u64, out: Out) {
 pub async fn tick() -> bool {
     let (tip, tip_hash) = crate::chain_db::latest_block_info();
     let next = tip.saturating_add(1);
+    if next == 1 && crate::clock::now() < crate::net::GENESIS_TS {
+        *driver() = None;
+        return true;
+    }
     let active = tokio::task::spawn_blocking(move || crate::chain_db::tendermint_active(next))
         .await
         .unwrap_or(false);
