@@ -124,7 +124,7 @@ pub fn key_owns(addr: &str, ed: &[u8], pq: Option<&[u8; 32]>, chain_id: u32) -> 
     let hybrid = chain_id == ego_core::MAINNET_CHAIN_ID;
     if key_owns_with(addr, ed, pq, chain_id) {
         if let (true, Some(h)) = (hybrid, pq) {
-            crate::pq_chain::learn_binding(addr, ed, *h);
+            crate::pq_chain::learn(addr, *h);
         }
         return true;
     }

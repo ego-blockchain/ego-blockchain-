@@ -3942,10 +3942,6 @@ fn verify_peer_announce_identity(
     ).to_bech32(crate::net::HRP).unwrap_or_default());
     let pq = dil_pk.as_ref().map(|b| ego_core::pq_key_hash(b));
     let ed_derived = ed_pk.as_ref().and_then(|b| crate::net::key_address(b, pq.as_ref(), crate::net::CHAIN_ID as u32));
-    if let (Some(h), Some(ed), true) = (pq, ed_pk.as_ref(), crate::net::is_mainnet() && ed_derived.as_deref() == Some(address)) {
-        crate::pq_chain::learn_binding(address, ed, h);
-    }
-
     if dil_derived.as_deref() != Some(address) && ed_derived.as_deref() != Some(address) {
         tracing::debug!("[P2P] Rejected peer {} - announced keys do not derive this address", address);
         return false;
@@ -3970,6 +3966,9 @@ fn verify_peer_announce_identity(
             ) {
                 if let Ok(vk) = VerifyingKey::from_bytes(&pk_arr) {
                     if vk.verify(&data, &EdSig::from_bytes(&sig_arr)).is_ok() {
+                        if let (Some(h), true) = (pq, crate::net::is_mainnet()) {
+                            crate::pq_chain::learn_binding(address, ed_bytes, h);
+                        }
                         return true;
                     }
                 }

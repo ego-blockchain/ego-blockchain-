@@ -2061,7 +2061,7 @@ fn open_backup_envelope(envelope: &BackupEnvelope, passphrase: &str) -> Result<V
         .map_err(|_| EgoDesktopError::InvalidInput("Wrong backup passphrase, or the file is damaged".into()))
 }
 
-fn decode_backup_seed(bundle: &BackupBundle) -> Result<[u8; 32], EgoDesktopError> {
+fn decode_backup_seed(bundle: &BackupBundle) -> Result<([u8; 32], String), EgoDesktopError> {
     let seed_bytes = hex::decode(&bundle.seed_hex)
         .map_err(|_| EgoDesktopError::InvalidInput("Backup seed is not valid hex".into()))?;
     if seed_bytes.len() != 32 {
@@ -2074,19 +2074,25 @@ fn decode_backup_seed(bundle: &BackupBundle) -> Result<[u8; 32], EgoDesktopError
     let derived_address = keypair
         .derive_bech32_address(crate::net::CHAIN_ID as u32, AddressType::EOA, crate::net::HRP)
         .map_err(|e| EgoDesktopError::CryptoError(format!("Backup address: {e}")))?;
-    if derived_address != bundle.address {
+    let known = [
+        Some(derived_address.clone()),
+        keypair.derive_bech32_address(1, AddressType::EOA, "egot").ok(),
+        keypair.derive_legacy_address(1, AddressType::EOA).to_bech32("egot").ok(),
+        keypair.derive_bech32_address(ego_core::MAINNET_CHAIN_ID, AddressType::EOA, "ego").ok(),
+    ];
+    if !known.iter().flatten().any(|a| *a == bundle.address) {
         return Err(EgoDesktopError::InvalidInput(
             "Backup seed does not match the bundled wallet address".into(),
         ));
     }
-    Ok(seed)
+    Ok((seed, derived_address))
 }
 
 fn restore_backup_bundle_from_json(json_bytes: &[u8]) -> Result<String, EgoDesktopError> {
     let bundle: BackupBundle = serde_json::from_slice(json_bytes)
         .map_err(|e| EgoDesktopError::InvalidInput(format!("Malformed backup: {e}")))?;
 
-    let seed = decode_backup_seed(&bundle)?;
+    let (seed, address) = decode_backup_seed(&bundle)?;
     let keypair = KeyPair::from_bytes(&seed)
         .map_err(|e| EgoDesktopError::CryptoError(format!("Backup keypair: {e}")))?;
     let mainnet_address = keypair
@@ -2094,10 +2100,10 @@ fn restore_backup_bundle_from_json(json_bytes: &[u8]) -> Result<String, EgoDeskt
         .unwrap_or_default();
 
     let mut ledger = Ledger::load();
-    if !ledger.address.is_empty() && bundle.address != ledger.address {
+    if !ledger.address.is_empty() && address != ledger.address {
         return Err(EgoDesktopError::InvalidInput(format!(
             "Backup is for address {} but current wallet is {}",
-            bundle.address, ledger.address
+            address, ledger.address
         )));
     }
     let current_seed = crate::ledger::load_seed().ok().flatten();
@@ -2106,7 +2112,7 @@ fn restore_backup_bundle_from_json(json_bytes: &[u8]) -> Result<String, EgoDeskt
             .map_err(|e| EgoDesktopError::FileSystemError(format!("Write seed: {e}")))?;
     }
     if ledger.address.is_empty() {
-        ledger.address = bundle.address.clone();
+        ledger.address = address.clone();
     }
     if ledger.mainnet_address.is_empty() {
         ledger.mainnet_address = mainnet_address;

@@ -379,16 +379,25 @@ fn hold_key(grant: &str) -> Vec<u8> {
     format!("n2pool:hold:{grant}").into_bytes()
 }
 
+fn votes_holding(ov: &Ov, grant: &str) -> Vec<String> {
+    load(ov, &hold_key(grant)).unwrap_or_default()
+}
+
 pub fn vote_holding(ov: &Ov, grant: &str) -> Option<String> {
-    load(ov, &hold_key(grant))
+    votes_holding(ov, grant).into_iter().find(|p| crate::dao_chain::arbiter_outcome(ov, p).is_none())
 }
 
 pub fn hold_for_vote(ov: &mut Ov, grant: &str, proposal: &str) {
-    let waiting_grant = load_grant(ov, grant).is_some_and(|g| g.status == WAITING);
-    if waiting_grant && vote_holding(ov, grant).is_none() {
-        tracing::info!("[Pools] grant {grant} waits for DAO vote {proposal}");
-        save(ov, hold_key(grant), &proposal.to_string());
+    if !load_grant(ov, grant).is_some_and(|g| g.status == WAITING) {
+        return;
     }
+    let mut open: Vec<String> = votes_holding(ov, grant)
+        .into_iter()
+        .filter(|p| p != proposal && crate::dao_chain::arbiter_outcome(ov, p).is_none())
+        .collect();
+    open.push(proposal.to_string());
+    tracing::info!("[Pools] grant {grant} waits for DAO vote {proposal}");
+    save(ov, hold_key(grant), &open);
 }
 
 fn index_key(created_at: i64, id: &str) -> Vec<u8> {
@@ -978,7 +987,13 @@ mod tests {
         assert_eq!(vote_holding(&ov, &id).as_deref(), Some("dao1"));
         assert!(run(&mut ov, &s, &block(2, T0 + 30 * DAY), &[]).is_empty());
         ov.put(b"dao:ao:dao1".to_vec(), vec![crate::dao_chain::OUTCOME_REJECTED]);
-        assert_eq!(run(&mut ov, &s, &block(3, T0 + 30 * DAY + 1), &[]).len(), 1);
+        assert_eq!(vote_holding(&ov, &id).as_deref(), Some("dao2"), "a failed first vote does not free the grant");
+        assert!(run(&mut ov, &s, &block(3, T0 + 30 * DAY + 1), &[]).is_empty());
+        hold_for_vote(&mut ov, &id, "dao3");
+        ov.put(b"dao:ao:dao2".to_vec(), vec![crate::dao_chain::OUTCOME_REJECTED]);
+        assert!(run(&mut ov, &s, &block(4, T0 + 30 * DAY + 2), &[]).is_empty(), "a vote opened later holds it too");
+        ov.put(b"dao:ao:dao3".to_vec(), vec![crate::dao_chain::OUTCOME_REJECTED]);
+        assert_eq!(run(&mut ov, &s, &block(5, T0 + 30 * DAY + 3), &[]).len(), 1);
     }
 
     #[test]

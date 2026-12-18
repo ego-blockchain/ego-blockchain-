@@ -53,19 +53,59 @@ pub fn learn(addr: &str, pq: [u8; 32]) {
     m.insert(addr.to_string(), pq);
 }
 
+const MAX_KNOWN_KEYS: usize = 1_000_000;
+
+fn bindings_file() -> Option<std::path::PathBuf> {
+    (crate::net::is_mainnet() && !cfg!(test)).then(|| crate::ledger::base_data_dir().join("key_bindings.bin"))
+}
+
+fn stored_bindings() -> std::collections::HashMap<[u8; 32], [u8; 32]> {
+    let mut m = std::collections::HashMap::new();
+    let Some(bytes) = bindings_file().and_then(|p| std::fs::read(p).ok()) else { return m };
+    for rec in bytes.chunks_exact(64) {
+        if m.len() >= MAX_KNOWN_KEYS {
+            break;
+        }
+        if let (Ok(ed), Ok(pq)) = (<[u8; 32]>::try_from(&rec[..32]), <[u8; 32]>::try_from(&rec[32..])) {
+            m.insert(ed, pq);
+        }
+    }
+    m
+}
+
+fn store_binding(ed: &[u8; 32], pq: &[u8; 32]) {
+    use std::io::Write;
+    let Some(path) = bindings_file() else { return };
+    let mut rec = [0u8; 64];
+    rec[..32].copy_from_slice(ed);
+    rec[32..].copy_from_slice(pq);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = f.write_all(&rec);
+    }
+}
+
 fn learned_keys() -> &'static std::sync::Mutex<std::collections::HashMap<[u8; 32], [u8; 32]>> {
     static KEYS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<[u8; 32], [u8; 32]>>> = std::sync::OnceLock::new();
-    KEYS.get_or_init(Default::default)
+    KEYS.get_or_init(|| std::sync::Mutex::new(stored_bindings()))
 }
 
 pub fn learn_binding(addr: &str, ed: &[u8], pq: [u8; 32]) {
     learn(addr, pq);
-    if let Ok(k) = <[u8; 32]>::try_from(ed) {
+    let Ok(k) = <[u8; 32]>::try_from(ed) else { return };
+    let fresh = {
         let mut m = learned_keys().lock().unwrap_or_else(|e| e.into_inner());
-        if m.len() >= 200_000 {
-            m.clear();
+        if m.get(&k) == Some(&pq) {
+            false
+        } else {
+            if m.len() >= MAX_KNOWN_KEYS {
+                m.clear();
+            }
+            m.insert(k, pq);
+            true
         }
-        m.insert(k, pq);
+    };
+    if fresh {
+        store_binding(&k, &pq);
     }
 }
 

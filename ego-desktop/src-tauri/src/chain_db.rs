@@ -5064,12 +5064,13 @@ pub fn verify_block_producer(block: &LedgerBlock) -> Result<(), String> {
             block.miner, derived
         ));
     }
+    let vk = VerifyingKey::from_bytes(&pk).map_err(|e| format!("producer key is not valid: {e}"))?;
+    vk.verify(&block_signing_message(&block.hash), &Signature::from_bytes(&sig))
+        .map_err(|_| "producer signature does not cover this block".to_string())?;
     if let (Some(h), true) = (pq, chain == ego_core::MAINNET_CHAIN_ID) {
         crate::pq_chain::learn_binding(&block.miner, &pk, h);
     }
-    let vk = VerifyingKey::from_bytes(&pk).map_err(|e| format!("producer key is not valid: {e}"))?;
-    vk.verify(&block_signing_message(&block.hash), &Signature::from_bytes(&sig))
-        .map_err(|_| "producer signature does not cover this block".to_string())
+    Ok(())
 }
 
 pub fn commit_staged_block(block: &LedgerBlock, stamped: &[LedgerTx], vote_count: u32) -> bool {
@@ -6751,6 +6752,13 @@ pub fn testnet_snapshot_in(db: &DB) -> Result<TestnetSnapshotReport, String> {
             continue;
         }
         *held.entry(addr.to_string()).or_insert(0) += amount;
+    }
+    for (seller, amount) in crate::market_chain::locked_by_seller(&crate::market_chain::DbReader(db)) {
+        if holder_label(&seller).is_some() || !crate::claim_chain::is_testnet_addr(&seller) {
+            left_out.push((seller, "locked in a trade by a system address", amount));
+            continue;
+        }
+        *held.entry(seller).or_insert(0) += amount;
     }
     let ov = crate::drs::Ov::new(db);
     let mut stakers: std::collections::BTreeSet<String> = Default::default();

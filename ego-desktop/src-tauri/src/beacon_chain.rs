@@ -174,7 +174,7 @@ pub fn term_start_epoch(term: u64) -> u64 {
 }
 
 pub fn need(n: usize) -> usize {
-    2 * n / 3 + 1
+    (2 * n / 3 + 1).min(n.saturating_sub(1)).max(1)
 }
 
 pub fn phase_at(height: u64) -> Option<(u64, Phase)> {
@@ -902,6 +902,26 @@ mod tests {
         let next = term_start_epoch(1) + 4;
         assert_eq!(run(&mut ov, drs::epoch_start(next + 1) - 1, None), None, "an epoch nobody signed falls back");
         assert_eq!(stats(&ov).missing, 1);
+    }
+
+    #[test]
+    fn three_members_make_the_key_and_the_value_with_one_of_them_away() {
+        assert_eq!((need(3), need(4), need(7)), (2, 3, 5));
+        let ns = nodes(3);
+        let mut ov = Ov::memory();
+        seed_set_for_tests(&mut ov, 1, &members(&ns));
+        deal_all(&mut ov, &ns[..2], 1);
+        finalize(&mut ov, 1);
+        let g = load_group(&ov, 1).expect("two of three dealers make the key");
+        assert_eq!((g.n, g.need, g.qual.len()), (3, 2, 2));
+        let epoch = term_start_epoch(1) + 3;
+        let h = sign_from(epoch);
+        let two = partials(&ov, &ns[1..], 1, epoch);
+        assert_eq!(two.len(), 2, "the member that did not deal still holds a share");
+        assert!(combine_for(&ov, h, &two[..1]).is_none(), "one member alone cannot make the value");
+        let value = combine_for(&ov, h, &two).expect("two of three make the value");
+        let other = combine_for(&ov, h, &partials(&ov, &ns[..2], 1, epoch)).unwrap();
+        assert_eq!(value, other, "whichever two sign, the value is the same");
     }
 
     #[test]

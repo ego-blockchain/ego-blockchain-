@@ -2641,6 +2641,19 @@ pub fn get_offer(id: &str) -> Option<Offer> {
     with_db(|db| read(&DbReader(db), &offer_key(id)))
 }
 
+pub fn locked_by_seller<R: Reader + ?Sized>(reader: &R) -> BTreeMap<String, u64> {
+    let mut out: BTreeMap<String, u64> = BTreeMap::new();
+    for (_, v) in reader.scan(TRADE_PREFIX.as_bytes(), false, usize::MAX) {
+        let Some(t) = decode::<Trade>(&v) else { continue };
+        let holds = matches!(t.state, TradeState::Locked | TradeState::Paid | TradeState::Disputed);
+        if holds && t.asset == EGOC && t.locked_micro > 0 {
+            let e = out.entry(t.seller.clone()).or_insert(0);
+            *e = e.saturating_add(t.locked_micro);
+        }
+    }
+    out
+}
+
 pub fn get_trade(id: &str) -> Option<Trade> {
     with_db(|db| read(&DbReader(db), &trade_key(id)))
 }
@@ -3467,6 +3480,20 @@ mod tests {
         w.one(&cancel).unwrap();
         assert_eq!(w.trade(&open.hash).state, TradeState::Cancelled);
         assert_eq!(w.trade(&open.hash).closed_by, Some(Role::Buyer));
+    }
+
+    #[test]
+    fn coins_locked_in_an_open_trade_are_counted_for_their_seller() {
+        let mut w = World::new();
+        let seller = Who::new(1);
+        let buyer = Who::new(2);
+        assert!(locked_by_seller(&w.store).is_empty());
+        let (_, trade) = w.locked_trade(&seller, &buyer);
+        let locked = w.trade(&trade).locked_micro;
+        assert!(locked > 0);
+        let held = locked_by_seller(&w.store);
+        assert_eq!(held.get(&seller.addr).copied(), Some(locked));
+        assert!(!held.contains_key(&buyer.addr));
     }
 
     #[test]
