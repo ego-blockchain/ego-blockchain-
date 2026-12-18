@@ -26,7 +26,8 @@ Make these wallets offline. Only their `ego1…` addresses go into `src-tauri/ge
 
 - `src-tauri/seed_peers_mainnet.txt`: one multiaddr with `/p2p/<peer id>` per line.
 - `src-tauri/src/net.rs`, mainnet `GENESIS_TS`: the launch time in Unix seconds. Foundation release and node pay eras count from it. Launch is 2027-01-01 00:00 UTC = `1798761600`. No node makes block 1 before that second, so founding nodes can be started early and wait.
-- Each founding node opens port 47593, TCP and UDP. A seed line is `/dns4/<name>/tcp/47593/p2p/<peer id>` or `/ip4/<public ip>/tcp/47593/p2p/<peer id>`. A node that cannot open the port is reached through the relay: `/dns4/egorelay.egoblockchain.com/tcp/4001/p2p/<relay id>/p2p-circuit/p2p/<peer id>`.
+- Founding nodes need no open port. Nodes find each other through the explorer server: each node registers its relay address at `rpc-mainnet.egoblockchain.com/nodes/register` and gets 50 random live nodes from `/nodes`, then the relay and hole punching connect them. A seed line is the relay form `/dns4/egorelay.egoblockchain.com/tcp/4001/p2p/<relay id>/p2p-circuit/p2p/<peer id>`, so only each founding node's Peer ID is needed (printed as `Local peer ID` when the node starts; it stays the same while the data folder is kept).
+- Optional: a founding node that opens port 47593 (TCP and UDP) can also be listed directly as `/dns4/<name>/tcp/47593/p2p/<peer id>`, so new nodes still reach it if the relay server is down.
 
 ## 4. Testnet coins
 

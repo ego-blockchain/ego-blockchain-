@@ -1083,7 +1083,7 @@ async fn handle_nodes_register(
         if dialable {
             let now = Utc::now().timestamp();
             let mut nodes = state.ego_nodes.write().await;
-            if nodes.insert(ep.clone(), now).is_none() {
+            if admit_node(&mut nodes, &ep, now) {
                 info!("[Registry] Ego node registered: {}", ep);
             }
         }
@@ -1097,9 +1097,40 @@ async fn handle_nodes_register(
 async fn handle_nodes_list(State(state): State<AppState>) -> impl IntoResponse {
     let now = Utc::now().timestamp();
     let mut nodes = state.ego_nodes.write().await;
-    nodes.retain(|_, seen| now - *seen < 600);
-    let list: Vec<String> = nodes.keys().cloned().collect();
+    nodes.retain(|_, seen| now - *seen < NODE_FRESH_SECS);
+    let list = sample_nodes(&nodes, NODES_LISTED);
     Json(json!({ "nodes": list }))
+}
+
+const NODE_FRESH_SECS: i64 = 600;
+const NODES_LISTED: usize = 50;
+const NODES_KEPT_MAX: usize = 20_000;
+const NODE_ENDPOINT_MAX_LEN: usize = 300;
+
+fn admit_node(nodes: &mut HashMap<String, i64>, ep: &str, now: i64) -> bool {
+    if ep.is_empty() || ep.len() > NODE_ENDPOINT_MAX_LEN {
+        return false;
+    }
+    if let Some(seen) = nodes.get_mut(ep) {
+        *seen = now;
+        return false;
+    }
+    if nodes.len() >= NODES_KEPT_MAX {
+        nodes.retain(|_, seen| now - *seen < NODE_FRESH_SECS);
+        if nodes.len() >= NODES_KEPT_MAX {
+            return false;
+        }
+    }
+    nodes.insert(ep.to_string(), now);
+    true
+}
+
+fn sample_nodes(nodes: &HashMap<String, i64>, n: usize) -> Vec<String> {
+    use std::hash::BuildHasher;
+    let order = std::collections::hash_map::RandomState::new();
+    let mut keyed: Vec<(u64, &String)> = nodes.keys().map(|k| (order.hash_one(k), k)).collect();
+    keyed.sort_unstable();
+    keyed.into_iter().take(n).map(|(_, k)| k.clone()).collect()
 }
 
 // ── Checkpoint fast-sync: trusted state snapshot store/serve ──────────────
@@ -1870,6 +1901,50 @@ mod user_tx_tests {
         ] {
             assert!(!is_user_tx(&t), "{t}");
         }
+    }
+}
+
+#[cfg(test)]
+mod node_registry_tests {
+    use super::{admit_node, sample_nodes, NODES_KEPT_MAX, NODES_LISTED, NODE_ENDPOINT_MAX_LEN, NODE_FRESH_SECS};
+    use std::collections::{HashMap, HashSet};
+
+    fn ep(i: usize) -> String {
+        format!("/dns4/egorelay.egoblockchain.com/tcp/4001/p2p/relay/p2p-circuit/p2p/node{i}")
+    }
+
+    #[test]
+    fn a_node_asking_gets_at_most_fifty_different_registered_nodes() {
+        let mut nodes = HashMap::new();
+        for i in 0..500 {
+            assert!(admit_node(&mut nodes, &ep(i), 1_000));
+        }
+        let a = sample_nodes(&nodes, NODES_LISTED);
+        assert_eq!(a.len(), NODES_LISTED);
+        assert_eq!(a.iter().collect::<HashSet<_>>().len(), NODES_LISTED);
+        assert!(a.iter().all(|e| nodes.contains_key(e)));
+        let b = sample_nodes(&nodes, NODES_LISTED);
+        assert_ne!(a, b, "each ask gets a fresh random pick so the load spreads over every node");
+        let mut few = HashMap::new();
+        for i in 0..7 {
+            admit_node(&mut few, &ep(i), 1_000);
+        }
+        assert_eq!(sample_nodes(&few, NODES_LISTED).len(), 7);
+    }
+
+    #[test]
+    fn the_registry_stays_bounded_and_refreshes_known_nodes() {
+        let mut nodes = HashMap::new();
+        assert!(!admit_node(&mut nodes, &"x".repeat(NODE_ENDPOINT_MAX_LEN + 1), 1_000));
+        assert!(!admit_node(&mut nodes, "", 1_000));
+        for i in 0..NODES_KEPT_MAX {
+            nodes.insert(ep(i), 1_000);
+        }
+        assert!(!admit_node(&mut nodes, &ep(NODES_KEPT_MAX), 1_000), "full of fresh nodes");
+        assert!(!admit_node(&mut nodes, &ep(0), 1_100));
+        assert_eq!(nodes[&ep(0)], 1_100);
+        assert!(admit_node(&mut nodes, &ep(NODES_KEPT_MAX), 1_000 + NODE_FRESH_SECS), "stale entries make room");
+        assert!(nodes.len() <= NODES_KEPT_MAX);
     }
 }
 
