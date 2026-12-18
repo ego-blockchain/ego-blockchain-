@@ -152,7 +152,22 @@ const SYSTEM_ADDRESSES: [(&str, &str); 13] = [
 
 const HOLDER_GROUPS_EGOC: [u64; 7] = [0, 1, 100, 1_000, 10_000, 100_000, 1_000_000];
 
+const MAINNET_ADDRESSES: [(&str, &str); 3] = [
+    ("warrant0000000000000000000000000000000000", "Investor warrant"),
+    ("testnetclaim0000000000000000000000000000", "Testnet coin claims"),
+    ("safupool00000000000000000000000000000000", "SAFU fund"),
+];
+
 pub fn system_label(addr: &str) -> Option<&'static str> {
+    if let Some(rest) = addr.strip_prefix("ego1") {
+        if let Some((_, label)) = MAINNET_ADDRESSES.iter().find(|(a, _)| *a == rest) {
+            return Some(label);
+        }
+        let testnet = format!("egot1{rest}");
+        if let Some((_, label)) = SYSTEM_ADDRESSES.iter().find(|(a, _)| *a == testnet) {
+            return Some(label);
+        }
+    }
     if let Some((_, label)) = SYSTEM_ADDRESSES.iter().find(|(a, _)| *a == addr) {
         return Some(label);
     }

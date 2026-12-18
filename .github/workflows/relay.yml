@@ -25,6 +25,10 @@ jobs:
       - name: Install musl tools
         run: sudo apt-get install -y musl-tools
 
+      - name: Test ego-oracle
+        working-directory: services/oracle
+        run: cargo test
+
       - name: Build ego-oracle (static Linux binary)
         working-directory: services/oracle
         run: cargo build --release --target x86_64-unknown-linux-musl
@@ -40,7 +44,7 @@ jobs:
           SSH_KEY:     ${{ secrets.RELAY_SSH_KEY }}
           RELAY_HOST:  ${{ secrets.RELAY_HOST }}
           RELAY_USER:  ${{ secrets.RELAY_USER }}
-        if: ${{ env.SSH_KEY != '' }}
+        if: ${{ env.SSH_KEY != '' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
         run: |
           echo "$SSH_KEY" > /tmp/oracle_key && chmod 600 /tmp/oracle_key
           scp -i /tmp/oracle_key -o StrictHostKeyChecking=no \
@@ -59,7 +63,7 @@ jobs:
           RELAY_USER:   ${{ secrets.RELAY_USER }}
           APNS_KEY_P8:  ${{ secrets.APNS_KEY_P8 }}
           APNS_KEY_ID:  ${{ secrets.APNS_KEY_ID }}
-        if: ${{ env.SSH_KEY != '' && env.APNS_KEY_P8 != '' && env.APNS_KEY_ID != '' }}
+        if: ${{ env.SSH_KEY != '' && env.APNS_KEY_P8 != '' && env.APNS_KEY_ID != '' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
         run: |
           echo "$SSH_KEY" > /tmp/oracle_key && chmod 600 /tmp/oracle_key
           printf '%s\n' "$APNS_KEY_P8" > /tmp/apns.p8

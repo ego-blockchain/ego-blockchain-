@@ -319,7 +319,7 @@ mod tests {
     fn a_key_signed_by_ego_desktop_maps_to_the_same_address() {
         let key = SigningKey::from_bytes(&[7; 32]);
         let pk = key.verifying_key().to_bytes();
-        assert_eq!(crate::ed25519_pubkey_to_address(&pk).as_deref(), Some(crate::gateways::address_of(&pk).as_str()));
+        assert_eq!(crate::ed25519_pubkey_to_address(&pk, &[]).as_deref(), Some(crate::gateways::address_of(&pk).as_str()));
     }
 
     #[test]

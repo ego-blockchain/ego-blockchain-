@@ -27,6 +27,40 @@ use std::{
 const GENESIS_HASH:  &str = "ego00000000000000000000000000000000000000000000000000000000genesis2";
 const GENESIS_MINER: &str = "egot1genesis0000000000000000000000000000000000";
 const GENESIS_TS:    i64  = 1_744_588_800;
+
+static MAINNET: Lazy<bool> = Lazy::new(|| {
+    std::env::var("ORACLE_NETWORK").map(|v| v.trim().eq_ignore_ascii_case("mainnet")).unwrap_or(false)
+});
+
+pub fn is_mainnet() -> bool {
+    *MAINNET
+}
+
+pub fn hrp() -> &'static str {
+    if is_mainnet() { "ego" } else { "egot" }
+}
+
+pub fn sys_addr(rest: &str) -> String {
+    format!("{}1{rest}", hrp())
+}
+
+fn genesis_hash() -> String {
+    if !is_mainnet() {
+        return GENESIS_HASH.to_string();
+    }
+    std::env::var("ORACLE_GENESIS_HASH").map(|v| v.trim().to_string()).unwrap_or_default()
+}
+
+fn genesis_ts() -> i64 {
+    if !is_mainnet() {
+        return GENESIS_TS;
+    }
+    std::env::var("ORACLE_GENESIS_TS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0)
+}
+
+fn genesis_miner() -> String {
+    sys_addr(&GENESIS_MINER["egot1".len()..])
+}
 use tokio::sync::RwLock;
 use tower_http::cors::{Any, CorsLayer};
 use tracing::{error, info, warn};
@@ -52,19 +86,27 @@ const MIN_STAKE_FOR_QUORUM_UEGOC: u64 = 10_000_000_000_000; // 10M EGOC
 /// `EgoAddress::from_public_key_bytes(pk, 1, EOA).to_bech32("egot")`:
 /// blake2s256("ego/addr/v1" || chain_id_u32_le || pubkey)[..20], version byte
 /// (0b001<<5)|0, bech32m over the 21-byte payload.
-fn ed25519_pubkey_to_address(pk: &[u8]) -> Option<String> {
+fn ed25519_pubkey_to_address(pk: &[u8], dilithium_pk: &[u8]) -> Option<String> {
     use blake2::{Blake2s256, Digest};
     if pk.len() != 32 { return None; }
     let mut h = Blake2s256::new();
-    h.update(b"ego/addr/v1");
-    h.update(1u32.to_le_bytes());
-    h.update(pk);
+    if is_mainnet() {
+        if dilithium_pk.is_empty() { return None; }
+        h.update(b"ego/addr/hybrid/v1");
+        h.update(0u32.to_le_bytes());
+        h.update(pk);
+        h.update(blake3::hash(dilithium_pk).as_bytes());
+    } else {
+        h.update(b"ego/addr/v1");
+        h.update(1u32.to_le_bytes());
+        h.update(pk);
+    }
     let digest = h.finalize();
     let mut payload = [0u8; 21];
     payload[0] = 0b001 << 5; // version 1, AddressType::EOA = 0
     payload[1..].copy_from_slice(&digest[..20]);
     use bech32::ToBase32;
-    bech32::encode("egot", payload.to_base32(), bech32::Variant::Bech32m).ok()
+    bech32::encode(hrp(), payload.to_base32(), bech32::Variant::Bech32m).ok()
 }
 
 fn verify_block_qc(block: &Value) -> QcStatus {
@@ -175,7 +217,7 @@ const PROTOCOL_TX_TYPES: &[&str] = &[
 fn is_user_tx(t: &Value) -> bool {
     let field = |k: &str| t[k].as_str().unwrap_or("");
     let from = field("from");
-    if field("signature") == "coinbase" || from.is_empty() || from.starts_with("egot1nodepool") || from == field("to") {
+    if field("signature") == "coinbase" || from.is_empty() || from.starts_with(&sys_addr("nodepool")) || from == field("to") {
         return false;
     }
     !PROTOCOL_TX_TYPES.contains(&field("tx_type"))
@@ -248,14 +290,15 @@ impl ChainState {
         if new_hash.len() < 40 {
             return Err("block hash too short / missing".into());
         }
-        let hash_ok = new_hash == GENESIS_HASH
+        let genesis = genesis_hash();
+        let hash_ok = (!genesis.is_empty() && new_hash == genesis)
             || new_hash.bytes().all(|c| c.is_ascii_hexdigit());
         if !hash_ok {
             return Err("block hash is not valid hex".into());
         }
 
         if height == 0 {
-            if new_hash != GENESIS_HASH {
+            if new_hash != genesis {
                 return Err("genesis block hash mismatch".into());
             }
         } else if prev.len() < 40 {
@@ -389,14 +432,14 @@ impl ChainState {
     /// the (upcoming) stake-weighted quorum check — derived purely from the chain
     /// the oracle already holds, no extra trust.
     fn validator_stakes(&self) -> std::collections::HashMap<String, u64> {
-        const STAKING_ADDR: &str = "egot1staking000000000000000000000000000000000";
+        let staking_addr = sys_addr("staking000000000000000000000000000000000");
         let mut stakes: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
         // Process oldest-first so stake/unstake apply in order.
         let mut txs = self.transactions.clone();
         txs.sort_by_key(|t| t["timestamp"].as_i64().unwrap_or(0));
         for tx in &txs {
             let to = tx["to"].as_str().unwrap_or("");
-            if to != STAKING_ADDR { continue; }
+            if to != staking_addr { continue; }
             let from = tx["from"].as_str().unwrap_or("");
             if from.is_empty() { continue; }
             let amount = tx["amount"].as_u64().unwrap_or(0);
@@ -430,7 +473,8 @@ impl ChainState {
             let parts: Vec<&str> = memo.splitn(3, ':').collect();
             if parts.len() != 3 || parts[0] != "valreg" { continue; }
             let Ok(ed_bytes) = hex::decode(ed_hex) else { continue };
-            if ed25519_pubkey_to_address(&ed_bytes).as_deref() != Some(from) { continue; }
+            let dil_bytes = hex::decode(tx["dilithium_pubkey"].as_str().unwrap_or("")).unwrap_or_default();
+            if ed25519_pubkey_to_address(&ed_bytes, &dil_bytes).as_deref() != Some(from) { continue; }
             let (Ok(bls_bytes), Ok(sig_bytes)) = (hex::decode(parts[1]), hex::decode(parts[2])) else { continue };
             let Ok(ed_arr): Result<[u8; 32], _> = ed_bytes.try_into() else { continue };
             let Ok(sig_arr): Result<[u8; 64], _> = sig_bytes.try_into() else { continue };
@@ -503,10 +547,10 @@ fn chain_data_path() -> std::path::PathBuf {
 fn genesis_chain_state() -> ChainState {
     let mut g = json!({
         "height":    0,
-        "hash":      GENESIS_HASH,
+        "hash":      genesis_hash(),
         "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
-        "miner":     GENESIS_MINER,
-        "timestamp": GENESIS_TS,
+        "miner":     genesis_miner(),
+        "timestamp": genesis_ts(),
         "tx_count":  0,
         "size_bytes": 0,
         "reward":    0,
@@ -1607,6 +1651,12 @@ async fn main() {
         .init();
 
     let port: u16 = std::env::var("PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(8547);
+    if is_mainnet() {
+        info!("Mainnet explorer (ORACLE_NETWORK=mainnet), genesis {} at {}", genesis_hash(), genesis_ts());
+        if genesis_hash().is_empty() || genesis_ts() == 0 {
+            tracing::error!("ORACLE_GENESIS_HASH and ORACLE_GENESIS_TS must be set for the mainnet explorer");
+        }
+    }
     info!("Ego Oracle starting on port {}", port);
 
     let client = Client::builder().user_agent("ego-oracle/1.0").build().expect("failed to build HTTP client");
