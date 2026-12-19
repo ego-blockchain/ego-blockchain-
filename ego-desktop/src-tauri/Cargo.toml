@@ -122,7 +122,7 @@ webkit2gtk = "0.18"
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
-mainnet = ["ego-wallet-core/mainnet", "ego-core/seeded-kem"]
+mainnet = ["ego-wallet-core/mainnet", "ego-core/seeded-kem", "rehearsal"]
 livetest = ["mainnet"]
 rehearsal = []
 

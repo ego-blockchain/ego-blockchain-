@@ -1,5 +1,10 @@
 {
-  "height": 0,
-  "block_hash": "",
-  "balances": []
+  "height": 5,
+  "block_hash": "abababababababababababababababababababababababababababababababab",
+  "balances": [
+    [
+      "egot1ypxxgvy0y5g8gynm3y2tkegzggs64rcts5dq7sl8",
+      1000000000
+    ]
+  ]
 }
