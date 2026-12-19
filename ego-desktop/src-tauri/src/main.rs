@@ -148,7 +148,7 @@ fn register_windows_notifications() {
                 lnk = lnk.replace('\'', "''"),
                 exe = exe_path.replace('\'', "''"),
             );
-            let _ = std::process::Command::new("powershell")
+            let _ = crate::utils::powershell()
                 .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
                 .creation_flags(0x08000000)
                 .output();

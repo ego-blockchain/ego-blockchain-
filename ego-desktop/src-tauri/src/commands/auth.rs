@@ -137,7 +137,7 @@ try {{
 "#,
         reason = reason.replace('\'', "''")
     );
-    let out = std::process::Command::new("powershell")
+    let out = crate::utils::powershell()
         .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
         .output()
         .map_err(|e| format!("PowerShell error: {e}"))?;

@@ -104,10 +104,10 @@ pub fn install_ca_to_store() -> Result<(), String> {
         ca_path_str.replace('\'', "\\'")
     );
     let ps_cmd = format!(
-        "Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile -NonInteractive -Command \"{}\"'",
+        "Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb RunAs -Wait -ArgumentList '-NoProfile -NonInteractive -Command \"{}\"'",
         script.replace('"', "`\"")
     );
-    std::process::Command::new("powershell")
+    crate::utils::powershell()
         .args(["-NoProfile", "-Command", &ps_cmd])
         .status()
         .map_err(|e| e.to_string())?;
@@ -137,10 +137,10 @@ pub fn add_eo_hosts_entry(name: &str) {
         hosts,
     );
     let ps_cmd = format!(
-        "Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile -NonInteractive -Command \"{}\"'",
+        "Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb RunAs -Wait -ArgumentList '-NoProfile -NonInteractive -Command \"{}\"'",
         script.replace('"', "`\"")
     );
-    let _ = std::process::Command::new("powershell")
+    let _ = crate::utils::powershell()
         .args(["-NoProfile", "-Command", &ps_cmd])
         .output();
     let _ = std::fs::remove_file(&tmp);
@@ -179,10 +179,10 @@ pub fn remove_eo_hosts_entry(name: &str) {
                     hosts_path,
                 );
                 let ps_cmd = format!(
-                    "Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile -NonInteractive -Command \"{}\"'",
+                    "Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb RunAs -Wait -ArgumentList '-NoProfile -NonInteractive -Command \"{}\"'",
                     script.replace('"', "`\"")
                 );
-                let _ = std::process::Command::new("powershell")
+                let _ = crate::utils::powershell()
                     .args(["-NoProfile", "-Command", &ps_cmd])
                     .output();
                 let _ = std::fs::remove_file(&tmp);

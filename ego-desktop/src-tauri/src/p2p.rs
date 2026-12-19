@@ -18939,7 +18939,7 @@ pub fn allow_phones_elevated() -> Result<(), String> {
     );
     let utf16: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
     let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
-    let out = std::process::Command::new("powershell")
+    let out = crate::utils::powershell()
         .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", &encoded])
         .creation_flags(CREATE_NO_WINDOW)
         .output()

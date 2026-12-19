@@ -165,6 +165,17 @@ fn raise_open_file_limit() -> u64 {
     16_384
 }
 
+#[cfg(windows)]
+pub fn powershell() -> std::process::Command {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    let exe = std::path::Path::new(&root).join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
+    if exe.exists() {
+        std::process::Command::new(exe)
+    } else {
+        std::process::Command::new("powershell")
+    }
+}
+
 pub fn atomic_write(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, data)?;
