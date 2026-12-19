@@ -21,6 +21,7 @@ pub const MAX_REPAIR_ATTEMPTS: u8 = 3;
 /// rather than the whole transaction crossing the link again.
 pub const SENT_CACHE_TTL_SECS: i64 = 3600;
 pub const MAX_SENT_MESSAGES: usize = 32;
+pub const RESEND_AFTER_SECS: i64 = 600;
 
 /// How many times we will answer a repeat request for the same message.
 ///
@@ -253,6 +254,11 @@ fn remember_sent(msg_id: u32, frames: Vec<Frame>, now: i64) {
     map.insert(msg_id, SentMessage { frames, sent_at: now, served: 0 });
 }
 
+fn sent_recently(msg_id: u32, now: i64) -> bool {
+    let Ok(map) = sent_cache().lock() else { return false };
+    map.get(&msg_id).map_or(false, |m| now >= m.sent_at && now - m.sent_at < RESEND_AFTER_SECS)
+}
+
 /// Frames we still hold for a message a peer is asking us to repeat.
 ///
 /// Counts against that message's repair budget, so a peer that keeps asking
@@ -431,6 +437,10 @@ pub async fn poll_once(app: Option<&tauri::AppHandle<tauri::Wry>>) {
 /// Send a message out over every transport that can transmit. Receive-only
 /// links, such as a satellite downlink, report can_send() false and are skipped.
 pub fn broadcast(message: &[u8], msg_id: u32) -> usize {
+    let now = chrono::Utc::now().timestamp();
+    if sent_recently(msg_id, now) {
+        return 1;
+    }
     let mut sent = 0usize;
     let mut retained: Option<Vec<Frame>> = None;
 
@@ -469,7 +479,7 @@ pub fn broadcast(message: &[u8], msg_id: u32) -> usize {
     }
 
     if let Some(frames) = retained {
-        remember_sent(msg_id, frames, chrono::Utc::now().timestamp());
+        remember_sent(msg_id, frames, now);
     }
     sent
 }
@@ -701,6 +711,17 @@ mod repair_tests {
             answered, MAX_REPEAT_SERVES as usize,
             "a repeat request must not be an unbounded way to key our transmitter"
         );
+    }
+
+    #[test]
+    fn the_same_message_is_not_written_again_until_the_resend_wait_passes() {
+        let _guard = test_guard();
+        reset_state();
+        remember_sent(109, split(&msg(1000), 200, 109), 1_000);
+        assert!(sent_recently(109, 1_000));
+        assert!(sent_recently(109, 1_000 + RESEND_AFTER_SECS - 1));
+        assert!(!sent_recently(109, 1_000 + RESEND_AFTER_SECS));
+        assert!(!sent_recently(110, 1_000));
     }
 
     #[test]
