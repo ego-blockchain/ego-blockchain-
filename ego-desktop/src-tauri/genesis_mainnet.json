@@ -1,7 +1,7 @@
 {
-  "pool_key": "",
-  "backup_key": "",
+  "pool_key": "ego1yps6q6zys4e7ftq2xv5vtx6qv44vypdtu5xlt95m",
+  "backup_key": "ego1yqahhd09m6v0d94uawtydxkg3eprw95xjqurvmwz",
   "sale_key": "ego1yqnfqyw4ym58994rc9a6r3x80xd9gdmmz5vjsqle",
   "warrant_to": "",
-  "arbiters": []
+  "arbiters": ["ego1yqpua0jtf8anptlee0t7y29l7rdun3he9vh976uc"]
 }
