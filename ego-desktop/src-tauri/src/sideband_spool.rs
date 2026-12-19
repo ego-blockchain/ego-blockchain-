@@ -76,7 +76,7 @@ pub fn shared_spool_dir() -> PathBuf {
         .ok()
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    base.join("Ego").join("sideband")
+    base.join("Ego").join(if cfg!(feature = "mainnet") { "sideband-mainnet" } else { "sideband" })
 }
 
 pub fn node_tag() -> &'static str {
