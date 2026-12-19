@@ -41,7 +41,7 @@ mod imp {
 mod imp {
     use super::*;
 
-    const LABEL: &str = "com.ego.desktop";
+    const LABEL: &str = if cfg!(feature = "mainnet") { "com.ego.desktop.mainnet" } else { "com.ego.desktop" };
 
     fn plist_path() -> Result<PathBuf, String> {
         let home = dirs::home_dir().ok_or("cannot resolve home directory")?;
@@ -80,7 +80,7 @@ mod imp {
 
     fn desktop_path() -> Result<PathBuf, String> {
         let cfg = dirs::config_dir().ok_or("cannot resolve config directory")?;
-        Ok(cfg.join("autostart").join("ego-desktop.desktop"))
+        Ok(cfg.join("autostart").join(if cfg!(feature = "mainnet") { "ego-desktop-mainnet.desktop" } else { "ego-desktop.desktop" }))
     }
 
 
@@ -93,10 +93,11 @@ mod imp {
         let entry = format!(
             "[Desktop Entry]\n\
              Type=Application\n\
-             Name=Ego Desktop\n\
+             Name={}\n\
              Exec=\"{}\" {HIDDEN_FLAG}\n\
              Terminal=false\n\
              X-GNOME-Autostart-enabled=true\n",
+            if cfg!(feature = "mainnet") { "Ego Desktop Mainnet" } else { "Ego Desktop" },
             exe.display()
         );
         std::fs::write(&path, entry).map_err(|e| format!("cannot write desktop entry: {e}"))
