@@ -21,7 +21,8 @@ pub const LAN_SIDEBAND_PORT: u16 = crate::net::LAN_SIDEBAND_PORT;
 /// UDP keeps a datagram whole, so a frame is never split further and never reassembled out
 /// of order within itself. Staying inside the smallest MTU anyone realistically has avoids
 /// IP fragmentation, where losing one fragment silently loses the whole frame.
-const LAN_MAX_PAYLOAD: usize = 1_200;
+const LAN_MAX_PAYLOAD: usize = 300;
+const LAN_MAX_DATAGRAM: usize = 1_400;
 
 pub struct LanTransport {
     socket: UdpSocket,
@@ -107,7 +108,7 @@ impl SidebandTransport for LanTransport {
     }
 
     fn recv_frame(&self) -> Option<Frame> {
-        let mut buf = [0u8; 2048];
+        let mut buf = vec![0u8; 65_536];
         loop {
             let n = match self.socket.recv_from(&mut buf) {
                 Ok((n, _)) => n,
@@ -154,6 +155,15 @@ mod tests {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_full_frame_fits_in_one_packet() {
+        let worst = vec![255u8; LAN_MAX_PAYLOAD * 3];
+        for frame in split(&worst, LAN_MAX_PAYLOAD, u32::MAX) {
+            let body = serde_json::to_vec(&frame).unwrap();
+            assert!(8 + body.len() <= LAN_MAX_DATAGRAM, "a {}-byte datagram is fragmented or refused (macOS: Message too long)", 8 + body.len());
         }
     }
 
