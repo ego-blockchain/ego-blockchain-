@@ -22,6 +22,7 @@ pub const LAN_SIDEBAND_PORT: u16 = crate::net::LAN_SIDEBAND_PORT;
 /// of order within itself. Staying inside the smallest MTU anyone realistically has avoids
 /// IP fragmentation, where losing one fragment silently loses the whole frame.
 const LAN_MAX_PAYLOAD: usize = 300;
+#[cfg(test)]
 const LAN_MAX_DATAGRAM: usize = 1_400;
 
 pub struct LanTransport {
