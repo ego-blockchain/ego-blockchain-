@@ -658,6 +658,7 @@ fn start(app: Option<PathBuf>) -> Result<()> {
         let status = app_command(&app)
             .arg("--server")
             .env("EGO_HEADLESS", "1")
+            .env("EGO_SUPERVISED", "1")
             .status()
             .with_context(|| format!("cannot start {}", app.display()))?;
         if status.code() == Some(RESTART_EXIT_CODE) {

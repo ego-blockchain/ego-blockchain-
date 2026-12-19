@@ -30,6 +30,31 @@ pub fn restart() {
     if let Some(h) = handle() {
         h.restart();
     }
-    eprintln!("[Node] stopping so it can start again; a service manager restarts it on its own");
+    if under_service_manager() {
+        eprintln!("[Node] stopping so it can start again; the service manager starts it again");
+        std::process::exit(RESTART_EXIT_CODE);
+    }
+    match start_again() {
+        Ok(pid) => {
+            #[cfg(windows)]
+            eprintln!("[Node] stopping; a fresh copy of the node is starting as process {pid} (stop it with: Stop-Process -Id {pid})");
+            #[cfg(not(windows))]
+            eprintln!("[Node] stopping; a fresh copy of the node is starting as process {pid} (stop it with: kill {pid})");
+        }
+        Err(e) => eprintln!("[Node] stopping, and could not start a fresh copy ({e}); start it again by hand"),
+    }
     std::process::exit(RESTART_EXIT_CODE);
+}
+
+fn under_service_manager() -> bool {
+    std::env::var_os("INVOCATION_ID").is_some() || std::env::var_os("EGO_SUPERVISED").map_or(false, |v| v != "0")
+}
+
+fn start_again() -> Result<u32, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    std::process::Command::new(exe)
+        .args(std::env::args_os().skip(1))
+        .spawn()
+        .map(|child| child.id())
+        .map_err(|e| e.to_string())
 }
