@@ -1,0 +1,3 @@
+/dns4/egorelay.egoblockchain.com/tcp/4001/p2p/12D3KooWFFjZdk4nhpsXKxa44eUsggQ9rAzELeVv34Eav8qA5t9y/p2p-circuit/p2p/12D3KooWHE9QZzYgu73T1hrjgu4YfnD54Ygn6mYWyXEejjAU6h89
+/dns4/egorelay.egoblockchain.com/tcp/4001/p2p/12D3KooWFFjZdk4nhpsXKxa44eUsggQ9rAzELeVv34Eav8qA5t9y/p2p-circuit/p2p/12D3KooWNDASRi3H58T4W3Tg3rbPKYh1isChRx2BBuQdZiNgG5v3
+/dns4/egorelay.egoblockchain.com/tcp/4001/p2p/12D3KooWFFjZdk4nhpsXKxa44eUsggQ9rAzELeVv34Eav8qA5t9y/p2p-circuit/p2p/12D3KooWAWbUykBjBuXNsoGLBUmyFaDTEdFmUuB6bpuLqn3nfSqA
