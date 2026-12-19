@@ -124,6 +124,7 @@ default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 mainnet = ["ego-wallet-core/mainnet", "ego-core/seeded-kem"]
 livetest = ["mainnet"]
+rehearsal = []
 
 # Use FASTLINK PDB mode to avoid MSVC LNK1318 type-record limit on large binaries.
 [profile.dev]

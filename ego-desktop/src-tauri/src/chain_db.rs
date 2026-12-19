@@ -124,6 +124,10 @@ fn chain_dir_name() -> &'static str {
     }
     let problems = crate::pool_chain::launch_problems();
     if problems.is_empty() {
+        if cfg!(feature = "rehearsal") {
+            eprintln!("[Genesis] rehearsal build: the chain is kept in chain_rocksdb_rehearsal and is never the real mainnet");
+            return "chain_rocksdb_rehearsal";
+        }
         return "chain_rocksdb";
     }
     for p in &problems {
