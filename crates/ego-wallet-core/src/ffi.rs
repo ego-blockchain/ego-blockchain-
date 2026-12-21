@@ -344,6 +344,8 @@ struct NotesRequest {
     domain: String,
     from: u32,
     count: u32,
+    #[serde(default)]
+    network: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -356,6 +358,8 @@ struct ValuesRequest {
 struct DepositRequest {
     amount_uegoc: u64,
     start_index: u32,
+    #[serde(default)]
+    network: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -364,6 +368,8 @@ struct UnshieldRequest {
     spends: Vec<crate::shielded::Spend>,
     recipient: String,
     fee_uegoc: u64,
+    #[serde(default)]
+    network: Option<String>,
 }
 
 fn shielded_call(kind: &str, seed: &[u8], request: &str) -> Result<serde_json::Value, String> {
@@ -372,12 +378,13 @@ fn shielded_call(kind: &str, seed: &[u8], request: &str) -> Result<serde_json::V
     match kind {
         "notes" => {
             let r: NotesRequest = serde_json::from_str(request).map_err(bad)?;
+            let net = shielded::Network::named(r.network.as_deref())?;
             if !shielded::DOMAINS.contains(&r.domain.as_str()) || r.count > 500 {
                 return Err("Bad note range.".into());
             }
             let mut out = Vec::new();
             for index in r.from..r.from.saturating_add(r.count) {
-                let (c, nf) = shielded::note_ids(seed, &r.domain, index)?;
+                let (c, nf) = shielded::note_ids_on(net, seed, &r.domain, index)?;
                 out.push(serde_json::json!({ "index": index, "commitment": hex::encode(c), "nullifier": hex::encode(nf) }));
             }
             Ok(serde_json::Value::Array(out))
@@ -392,6 +399,7 @@ fn shielded_call(kind: &str, seed: &[u8], request: &str) -> Result<serde_json::V
         }
         "deposit" => {
             let r: DepositRequest = serde_json::from_str(request).map_err(bad)?;
+            let net = shielded::Network::named(r.network.as_deref())?;
             let (values, remainder) = shielded::denominate(r.amount_uegoc);
             if values.is_empty() {
                 return Err("Shield at least 1 EGOC; notes come in fixed sizes.".into());
@@ -399,19 +407,20 @@ fn shielded_call(kind: &str, seed: &[u8], request: &str) -> Result<serde_json::V
             let mut notes = Vec::new();
             for (i, value) in values.iter().enumerate() {
                 let index = r.start_index.checked_add(i as u32).ok_or("No note index is left.")?;
-                let (c, _) = shielded::note_ids(seed, shielded::PHONE_DOMAIN, index)?;
+                let (c, _) = shielded::note_ids_on(net, seed, shielded::PHONE_DOMAIN, index)?;
                 notes.push(serde_json::json!({
                     "value_uegoc": value, "index": index, "commitment": hex::encode(c), "memo": shielded::shield_memo(&c),
                 }));
             }
-            Ok(serde_json::json!({ "notes": notes, "remainder_uegoc": remainder, "to": shielded::POOL_ADDRESS, "tx_type": shielded::TX_SHIELD }))
+            Ok(serde_json::json!({ "notes": notes, "remainder_uegoc": remainder, "to": net.pool_address(), "tx_type": shielded::TX_SHIELD }))
         }
         "unshield" => {
             let r: UnshieldRequest = serde_json::from_str(request).map_err(bad)?;
+            let net = shielded::Network::named(r.network.as_deref())?;
             let leaves = r.leaves.iter().map(|l| bytes32(l)).collect::<Result<Vec<_>, _>>()?;
-            let body = shielded::unshield(seed, &leaves, &r.spends, &r.recipient, r.fee_uegoc)?;
+            let body = shielded::unshield_on(net, seed, &leaves, &r.spends, &r.recipient, r.fee_uegoc)?;
             Ok(serde_json::json!({
-                "hash": body.tx_hash(), "call_args": body.canonical_json(), "from": shielded::POOL_ADDRESS,
+                "hash": body.tx_hash(), "call_args": body.canonical_json(), "from": net.pool_address(),
                 "to": r.recipient, "amount_uegoc": body.amount_uegoc, "fee_uegoc": body.fee_uegoc, "tx_type": shielded::TX_UNSHIELD,
             }))
         }
@@ -728,6 +737,17 @@ mod tests {
         assert!(deposit["notes"][0]["memo"].as_str().unwrap().starts_with("shield:"));
         assert!(shielded_call("deposit", &seed, r#"{"amount_uegoc":5,"start_index":0}"#).is_err());
         assert!(shielded_call("notes", &seed, r#"{"domain":"other","from":0,"count":1}"#).is_err());
+
+        let main = shielded_call("deposit", &seed, r#"{"amount_uegoc":1000000,"start_index":0,"network":"mainnet"}"#).unwrap();
+        let test = shielded_call("deposit", &seed, r#"{"amount_uegoc":1000000,"start_index":0,"network":"testnet"}"#).unwrap();
+        assert_eq!(main["to"], "ego1shieldedpool000000000000000000000000000");
+        assert_eq!(test["to"], "egot1shieldedpool000000000000000000000000000");
+        assert_ne!(main["notes"][0]["commitment"], test["notes"][0]["commitment"]);
+        let (c, _) = crate::shielded::note_ids_on(crate::shielded::Network::Mainnet, &seed, "ios", 0).unwrap();
+        assert_eq!(main["notes"][0]["commitment"], hex::encode(c));
+        let listed = shielded_call("notes", &seed, r#"{"domain":"ios","from":0,"count":1,"network":"mainnet"}"#).unwrap();
+        assert_eq!(listed[0]["commitment"], main["notes"][0]["commitment"]);
+        assert!(shielded_call("notes", &seed, r#"{"domain":"ios","from":0,"count":1,"network":"devnet"}"#).is_err());
     }
 
     #[test]

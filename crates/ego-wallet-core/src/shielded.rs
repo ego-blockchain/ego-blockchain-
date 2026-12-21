@@ -15,10 +15,40 @@ use serde::{Deserialize, Serialize};
 
 pub use ego_stark::air::POOL_TREE_DEPTH;
 
-#[cfg(not(feature = "mainnet"))]
-pub const POOL_ADDRESS: &str = "egot1shieldedpool000000000000000000000000000";
-#[cfg(feature = "mainnet")]
-pub const POOL_ADDRESS: &str = "ego1shieldedpool000000000000000000000000000";
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Network {
+    Testnet,
+    Mainnet,
+}
+
+impl Network {
+    pub const BUILT: Network = if cfg!(feature = "mainnet") { Network::Mainnet } else { Network::Testnet };
+
+    pub fn named(name: Option<&str>) -> Result<Network, String> {
+        match name {
+            None => Ok(Self::BUILT),
+            Some("testnet") => Ok(Network::Testnet),
+            Some("mainnet") => Ok(Network::Mainnet),
+            Some(other) => Err(format!("Unknown network {other}.")),
+        }
+    }
+
+    pub const fn pool_address(self) -> &'static str {
+        match self {
+            Network::Testnet => "egot1shieldedpool000000000000000000000000000",
+            Network::Mainnet => "ego1shieldedpool000000000000000000000000000",
+        }
+    }
+
+    const fn note_label(self) -> &'static str {
+        match self {
+            Network::Testnet => "ego/shielded-note/v1/",
+            Network::Mainnet => "ego/shielded-note/mainnet/v1/",
+        }
+    }
+}
+
+pub const POOL_ADDRESS: &str = Network::BUILT.pool_address();
 pub const TX_SHIELD: &str = "shield";
 pub const TX_UNSHIELD: &str = "unshield";
 pub const MAX_UNSHIELD_SPENDS: usize = 16;
@@ -51,14 +81,14 @@ fn from_digest(d: &Digest) -> [u8; 32] {
     digest_to_bytes(d)
 }
 
-#[cfg(not(feature = "mainnet"))]
-const NOTE_LABEL: &str = "ego/shielded-note/v1/";
-#[cfg(feature = "mainnet")]
-const NOTE_LABEL: &str = "ego/shielded-note/mainnet/v1/";
-
 pub fn derive_note(seed: &[u8], domain: &str, index: u32, value_uegoc: u64) -> ego_stark::Note {
+    derive_note_on(Network::BUILT, seed, domain, index, value_uegoc)
+}
+
+pub fn derive_note_on(net: Network, seed: &[u8], domain: &str, index: u32, value_uegoc: u64) -> ego_stark::Note {
+    let label = net.note_label();
     let part = |role: &str| -> [u8; 32] {
-        let mut material = format!("{NOTE_LABEL}{domain}/{role}:").into_bytes();
+        let mut material = format!("{label}{domain}/{role}:").into_bytes();
         material.extend_from_slice(seed);
         material.extend_from_slice(&index.to_le_bytes());
         blake2s(&material)
@@ -68,7 +98,11 @@ pub fn derive_note(seed: &[u8], domain: &str, index: u32, value_uegoc: u64) -> e
 
 /// A note's commitment and nullifier; neither depends on its value.
 pub fn note_ids(seed: &[u8], domain: &str, index: u32) -> Result<([u8; 32], [u8; 32]), String> {
-    let note = derive_note(seed, domain, index, DENOMINATIONS_UEGOC[0]);
+    note_ids_on(Network::BUILT, seed, domain, index)
+}
+
+pub fn note_ids_on(net: Network, seed: &[u8], domain: &str, index: u32) -> Result<([u8; 32], [u8; 32]), String> {
+    let note = derive_note_on(net, seed, domain, index, DENOMINATIONS_UEGOC[0]);
     Ok((from_digest(&note.commitment().map_err(|e| format!("{e:?}"))?), from_digest(&note.nullifier())))
 }
 
@@ -129,6 +163,10 @@ pub struct Spend {
 /// Proves each spend against the pool's leaves and builds the withdrawal,
 /// splitting the fee across the spends as Ego Desktop does.
 pub fn unshield(seed: &[u8], leaves: &[[u8; 32]], spends: &[Spend], recipient: &str, total_fee: u64) -> Result<UnshieldBody, String> {
+    unshield_on(Network::BUILT, seed, leaves, spends, recipient, total_fee)
+}
+
+pub fn unshield_on(net: Network, seed: &[u8], leaves: &[[u8; 32]], spends: &[Spend], recipient: &str, total_fee: u64) -> Result<UnshieldBody, String> {
     if spends.is_empty() || spends.len() > MAX_UNSHIELD_SPENDS {
         return Err(format!("A withdrawal spends between 1 and {MAX_UNSHIELD_SPENDS} notes."));
     }
@@ -144,7 +182,7 @@ pub fn unshield(seed: &[u8], leaves: &[[u8; 32]], spends: &[Spend], recipient: &
     let (base, remainder) = (total_fee / n, total_fee % n);
     let mut out = Vec::with_capacity(spends.len());
     for (i, s) in spends.iter().enumerate() {
-        let note = derive_note(seed, &s.domain, s.index, s.value_uegoc);
+        let note = derive_note_on(net, seed, &s.domain, s.index, s.value_uegoc);
         let leaf = from_digest(&note.leaf().map_err(|e| format!("{e:?}"))?);
         if leaves.get(s.leaf_index) != Some(&leaf) {
             return Err("A note isn't in the pool where expected; refresh and try again.".into());
@@ -188,6 +226,20 @@ mod tests {
         assert_eq!(value_of(&c_ios, &leaf), Some(100_000_000));
         assert_eq!(value_of(&c_desktop, &leaf), None);
         assert_eq!(shield_memo(&c_ios), format!("shield:{}", hex::encode(c_ios)));
+    }
+
+    #[test]
+    fn each_network_has_its_own_notes_and_pool_and_the_build_picks_the_default() {
+        let seed = [7u8; 32];
+        let test = note_ids_on(Network::Testnet, &seed, "ios", 0).unwrap();
+        let main = note_ids_on(Network::Mainnet, &seed, "ios", 0).unwrap();
+        assert_ne!(test.0, main.0);
+        assert_ne!(test.1, main.1);
+        assert_eq!(note_ids(&seed, "ios", 0).unwrap(), if cfg!(feature = "mainnet") { main } else { test });
+        assert_eq!(Network::Mainnet.pool_address(), "ego1shieldedpool000000000000000000000000000");
+        assert_eq!(Network::named(Some("mainnet")), Ok(Network::Mainnet));
+        assert_eq!(Network::named(None), Ok(Network::BUILT));
+        assert!(Network::named(Some("devnet")).is_err());
     }
 
     #[test]
