@@ -345,6 +345,28 @@ async fn load_active_wallet(
     })
 }
 
+fn live_keys_belong_to_another_wallet(state: &AppState, info: &WalletInfo) -> bool {
+    state
+        .get_keypair()
+        .map_or(false, |kp| hex::encode(kp.ed25519_public_key().as_bytes()) != info.public_key_ed25519)
+}
+
+async fn open_active_wallet_after_change(
+    state: &AppState,
+    is_new: bool,
+    app_handle: tauri::AppHandle,
+) -> Result<WalletInfo, EgoDesktopError> {
+    let info = load_active_wallet(state, is_new, Some(app_handle)).await?;
+    if live_keys_belong_to_another_wallet(state, &info) {
+        eprintln!("[Wallet] now {}; restarting so the node signs, votes and connects as this wallet", info.address);
+        tauri::async_runtime::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            crate::ui::restart();
+        });
+    }
+    Ok(info)
+}
+
 fn create_wallet_files(address_override: Option<&str>) -> Result<String, EgoDesktopError> {
     create_wallet_files_with(address_override, "")
 }
@@ -629,7 +651,7 @@ pub async fn create_wallet(
     });
     save_registry(&registry).map_err(EgoDesktopError::WalletError)?;
 
-    load_active_wallet(&state, true, Some(app_handle)).await
+    open_active_wallet_after_change(&state, true, app_handle).await
 }
 
 // ── import_wallet ─────────────────────────────────────────────────────────────
@@ -729,7 +751,7 @@ pub async fn import_wallet(
     });
     save_registry(&registry).map_err(EgoDesktopError::WalletError)?;
 
-    load_active_wallet(&state, false, Some(app_handle)).await
+    open_active_wallet_after_change(&state, false, app_handle).await
 }
 
 // ── switch_wallet ─────────────────────────────────────────────────────────────
@@ -751,7 +773,7 @@ pub async fn switch_wallet(
     registry.active_id = wallet_id;
     save_registry(&registry).map_err(EgoDesktopError::WalletError)?;
 
-    load_active_wallet(&state, false, Some(app_handle)).await
+    open_active_wallet_after_change(&state, false, app_handle).await
 }
 
 #[tauri::command]
