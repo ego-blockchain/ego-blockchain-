@@ -118,6 +118,15 @@ pub fn split_key(s: &str) -> Option<([u8; 32], Option<[u8; 32]>)> {
     }
 }
 
+pub fn wire_owner(key_hex: &str) -> Option<([u8; 32], String)> {
+    let (ed, pq) = split_key(key_hex)?;
+    let owner = match pq {
+        Some(h) => key_address(&ed, Some(&h), CHAIN_ID as u32)?,
+        None => crate::market_chain::address_of(&ed),
+    };
+    Some((ed, owner))
+}
+
 pub fn key_address(ed: &[u8], pq: Option<&[u8; 32]>, chain_id: u32) -> Option<String> {
     ego_core::EgoAddress::from_keys(ed, pq, chain_id, ego_core::AddressType::EOA)?
         .to_bech32(hrp_of(chain_id))

@@ -171,12 +171,12 @@ pub fn signed_cert_request(domain: &str, csr_hex: &str, pubkey_hex: &str, sig_he
     if (ts - now).abs() > CLOCK_SKEW_SECS {
         return Err("The request's time is off by more than five minutes.");
     }
-    let pk: [u8; 32] = hex::decode(pubkey_hex).ok().and_then(|v| v.try_into().ok()).ok_or("The public key is not 32 bytes of hex.")?;
+    let (pk, owner) = owner_of(pubkey_hex).ok_or("The public key is not the wallet key this network uses.")?;
     let sig: [u8; 64] = hex::decode(sig_hex).ok().and_then(|v| v.try_into().ok()).ok_or("The signature is not 64 bytes of hex.")?;
     let key = VerifyingKey::from_bytes(&pk).map_err(|_| "The public key is not valid.")?;
     key.verify_strict(&cert_request_bytes(domain, ts, csr_hex), &Signature::from_bytes(&sig))
         .map_err(|_| "The request is not signed by that key.")?;
-    Ok(address_of(&pk))
+    Ok(owner)
 }
 
 pub async fn listed(node: &str, pubkey_hex: &str, now: i64) -> bool {
@@ -200,6 +200,28 @@ pub fn announcement_bytes(endpoint: &str, cert_sha256: &str, ts: i64) -> Vec<u8>
     format!("{ANNOUNCE_DOMAIN}\n{endpoint}\n{cert_sha256}\n{ts}").into_bytes()
 }
 
+pub fn owner_of(pubkey_hex: &str) -> Option<([u8; 32], String)> {
+    let bytes = hex::decode(pubkey_hex).ok()?;
+    let ed: [u8; 32] = bytes.get(..32)?.try_into().ok()?;
+    match (crate::is_mainnet(), bytes.len()) {
+        (false, 32) => Some((ed, address_of(&ed))),
+        (true, 64) => Some((ed, hybrid_address_of(&ed, &bytes[32..]))),
+        _ => None,
+    }
+}
+
+fn hybrid_address_of(ed: &[u8; 32], pq_hash: &[u8]) -> String {
+    let mut hasher = Blake2s256::new();
+    hasher.update(b"ego/addr/hybrid/v1");
+    hasher.update(0u32.to_le_bytes());
+    hasher.update(ed);
+    hasher.update(pq_hash);
+    let digest = hasher.finalize();
+    let mut payload = vec![0b001u8 << 5];
+    payload.extend_from_slice(&digest[..20]);
+    bech32::encode("ego", payload.to_base32(), Variant::Bech32m).unwrap_or_default()
+}
+
 pub fn address_of(pubkey: &[u8; 32]) -> String {
     let mut hasher = Blake2s256::new();
     hasher.update(b"ego/addr/v1");
@@ -221,12 +243,12 @@ pub fn check(a: &Announcement, now: i64) -> Result<(), &'static str> {
     if a.cert_sha256.len() != 64 || !a.cert_sha256.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
         return Err("cert_sha256 must be 64 lowercase hex characters.");
     }
-    let pk: [u8; 32] = hex::decode(&a.pubkey).ok().and_then(|v| v.try_into().ok()).ok_or("pubkey must be 32 bytes of hex.")?;
+    let (pk, owner) = owner_of(&a.pubkey).ok_or("pubkey must be the wallet key this network uses (32 bytes of hex, 64 on mainnet).")?;
     let sig: [u8; 64] = hex::decode(&a.sig).ok().and_then(|v| v.try_into().ok()).ok_or("sig must be 64 bytes of hex.")?;
     let key = VerifyingKey::from_bytes(&pk).map_err(|_| "pubkey is not a valid Ed25519 key.")?;
     key.verify_strict(&announcement_bytes(&a.endpoint, &a.cert_sha256, a.ts), &Signature::from_bytes(&sig))
         .map_err(|_| "The signature doesn't match the announcement.")?;
-    if address_of(&pk) != a.node {
+    if owner != a.node {
         return Err("node isn't the address of pubkey.");
     }
     Ok(())

@@ -216,13 +216,13 @@ fn valid_slot(slot: &str) -> bool {
 pub(crate) fn signer_of(pubkey: &str, sig: &str, message: &[u8]) -> Result<String, String> {
     use ed25519_dalek::{Signature, VerifyingKey};
     let bad = || "This record isn't signed by the wallet it names.".to_string();
-    let pk: [u8; 32] = hex::decode(pubkey).ok().and_then(|v| v.try_into().ok()).ok_or_else(bad)?;
+    let (pk, owner) = crate::net::wire_owner(pubkey).ok_or_else(bad)?;
     let sig: [u8; 64] = hex::decode(sig).ok().and_then(|v| v.try_into().ok()).ok_or_else(bad)?;
     VerifyingKey::from_bytes(&pk)
         .map_err(|_| bad())?
         .verify_strict(message, &Signature::from_bytes(&sig))
         .map_err(|_| bad())?;
-    Ok(crate::market_chain::address_of(&pk))
+    Ok(owner)
 }
 
 pub fn check(env: &Envelope, now_ms: i64) -> Result<(), String> {

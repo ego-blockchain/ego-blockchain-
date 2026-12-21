@@ -292,7 +292,7 @@ fn valid_hosting_site(s: &str) -> bool {
 fn sign_hosting_record(record: &mut crate::chain_db::HostingNodeRecord, kp: &ego_core::KeyPair) {
     let legacy = format!("ego/hosting/v1:{}:{}:{}", record.node_id, record.endpoint, record.last_seen);
     record.signature = hex::encode(kp.sign_ed25519(legacy.as_bytes()).as_bytes());
-    record.pubkey = hex::encode(&kp.ed25519_public_key().as_bytes()[..32]);
+    record.pubkey = crate::net::key_hex_for(kp);
     record.signature_v2 = hex::encode(kp.sign_ed25519(&hosting_signing_bytes(record)).as_bytes());
 }
 
@@ -316,9 +316,9 @@ pub fn verify_hosting_record(r: &crate::chain_db::HostingNodeRecord, now: i64) -
     if r.mirrors.len() > 8 || r.mirrors.iter().any(|a| a.len() > 80 || a.contains(',') || a.contains('\n')) {
         return Err("mirrors");
     }
-    let pk: [u8; 32] = hex::decode(&r.pubkey).ok().and_then(|v| v.try_into().ok()).ok_or("pubkey")?;
+    let (pk, owner) = crate::net::wire_owner(&r.pubkey).ok_or("pubkey")?;
     let sig: [u8; 64] = hex::decode(&r.signature_v2).ok().and_then(|v| v.try_into().ok()).ok_or("sig")?;
-    if crate::market_chain::address_of(&pk) != r.node_id {
+    if owner != r.node_id {
         return Err("node");
     }
     VerifyingKey::from_bytes(&pk)

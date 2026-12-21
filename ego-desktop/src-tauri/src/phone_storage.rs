@@ -66,13 +66,12 @@ fn signed_owner(params: &Value, domain: &str, cid: &str, now: i64) -> Result<Str
     if (ts - now).abs() > CLOCK_SKEW_SECS {
         return Err((-32003, "The request's time is off. Check your phone's date and time.".into()));
     }
-    let pk: [u8; 32] = hex::decode(params["pubkey"].as_str().unwrap_or_default()).ok()
-        .and_then(|v| v.try_into().ok()).ok_or_else(bad)?;
+    let (pk, signer) = crate::net::wire_owner(params["pubkey"].as_str().unwrap_or_default()).ok_or_else(bad)?;
     let sig: [u8; 64] = hex::decode(params["sig"].as_str().unwrap_or_default()).ok()
         .and_then(|v| v.try_into().ok()).ok_or_else(bad)?;
     let key = VerifyingKey::from_bytes(&pk).map_err(|_| bad())?;
     key.verify_strict(&request_bytes(domain, owner, cid, ts), &Signature::from_bytes(&sig)).map_err(|_| bad())?;
-    if crate::market_chain::address_of(&pk) != owner {
+    if signer != owner {
         return Err(bad());
     }
     Ok(owner.to_string())

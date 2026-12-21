@@ -102,10 +102,10 @@ fn valid_address(a: &str) -> bool {
 }
 
 fn signer(pubkey: &str, sig: &str, message: &[u8]) -> Option<String> {
-    let pk: [u8; 32] = hex::decode(pubkey).ok()?.try_into().ok()?;
+    let (pk, owner) = crate::gateways::owner_of(pubkey)?;
     let sig: [u8; 64] = hex::decode(sig).ok()?.try_into().ok()?;
     VerifyingKey::from_bytes(&pk).ok()?.verify_strict(message, &Signature::from_bytes(&sig)).ok()?;
-    Some(crate::gateways::address_of(&pk))
+    Some(owner)
 }
 
 pub fn check_register(r: &Register, now: i64) -> Result<(), &'static str> {

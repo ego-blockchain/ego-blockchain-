@@ -79,15 +79,12 @@ pub fn verify(r: &HostingNodeRecord, now: i64) -> Result<(), &'static str> {
     if r.mirrors.len() > MAX_MIRRORS || !r.mirrors.iter().all(|a| valid_address(a)) {
         return Err("The list of computers keeping copies is not valid.");
     }
-    let pk: [u8; 32] = hex::decode(&r.pubkey)
-        .ok()
-        .and_then(|v| v.try_into().ok())
-        .ok_or("The record has no public key. Update Ego Desktop.")?;
+    let (pk, owner) = crate::gateways::owner_of(&r.pubkey).ok_or("The record has no public key. Update Ego Desktop.")?;
     let sig: [u8; 64] = hex::decode(&r.signature_v2)
         .ok()
         .and_then(|v| v.try_into().ok())
         .ok_or("The record is not signed. Update Ego Desktop.")?;
-    if crate::gateways::address_of(&pk) != r.node_id {
+    if owner != r.node_id {
         return Err("The public key does not belong to this node.");
     }
     VerifyingKey::from_bytes(&pk)

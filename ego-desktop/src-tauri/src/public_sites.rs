@@ -445,7 +445,7 @@ async fn ensure_cert(domain: String) {
     if now() - requested_at > REQUEST_AGAIN_SECS {
         let ts = now();
         let csr_hex = hex::encode(&csr);
-        let pubkey = hex::encode(&kp.ed25519_public_key().as_bytes()[..32]);
+        let pubkey = crate::net::key_hex_for(&kp);
         let sig = hex::encode(kp.sign_ed25519(&cert_request_bytes(&domain, ts, &csr_hex)).as_bytes());
         let body = serde_json::json!({ "domain": domain, "csr": csr_hex, "pubkey": pubkey, "sig": sig, "ts": ts });
         match client.post(format!("{base}/cert/request")).json(&body).send().await {

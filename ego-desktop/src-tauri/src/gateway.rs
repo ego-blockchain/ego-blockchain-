@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_PORT: u16 = crate::net::GATEWAY_PORT;
 pub const ANNOUNCE_DOMAIN: &str = "ego/gateway/v1";
 pub const GOSSIP_TOPIC: &str = "ego-gateways-v1";
-pub const LOCAL_SERVICE: &str = "_ego-gateway._tcp.local.";
+pub const LOCAL_SERVICE: &str = if cfg!(feature = "mainnet") { "_ego-mainnet-gw._tcp.local." } else { "_ego-gateway._tcp.local." };
 
 const ANNOUNCE_EVERY: Duration = Duration::from_secs(30 * 60);
 const RETRY_UNREACHABLE: Duration = Duration::from_secs(2 * 60);
@@ -327,12 +327,12 @@ pub fn check(a: &Announcement, now: i64) -> Result<(), &'static str> {
     if a.cert_sha256.len() != 64 || !a.cert_sha256.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
         return Err("cert");
     }
-    let pk: [u8; 32] = hex::decode(&a.pubkey).ok().and_then(|v| v.try_into().ok()).ok_or("pubkey")?;
+    let (pk, owner) = crate::net::wire_owner(&a.pubkey).ok_or("pubkey")?;
     let sig: [u8; 64] = hex::decode(&a.sig).ok().and_then(|v| v.try_into().ok()).ok_or("sig")?;
     let key = VerifyingKey::from_bytes(&pk).map_err(|_| "pubkey")?;
     key.verify_strict(&announcement_bytes(&a.endpoint, &a.cert_sha256, a.ts), &Signature::from_bytes(&sig))
         .map_err(|_| "sig")?;
-    if crate::market_chain::address_of(&pk) != a.node {
+    if owner != a.node {
         return Err("node");
     }
     Ok(())
@@ -661,10 +661,7 @@ fn signed_by(params: &Value, now: i64) -> Result<String, &'static str> {
     if (ts - now).abs() > CLOCK_SKEW_SECS {
         return Err("time");
     }
-    let pk: [u8; 32] = hex::decode(params["pubkey"].as_str().unwrap_or_default())
-        .ok()
-        .and_then(|v| v.try_into().ok())
-        .ok_or("sig")?;
+    let (pk, owner) = crate::net::wire_owner(params["pubkey"].as_str().unwrap_or_default()).ok_or("sig")?;
     let sig: [u8; 64] = hex::decode(params["sig"].as_str().unwrap_or_default())
         .ok()
         .and_then(|v| v.try_into().ok())
@@ -672,7 +669,7 @@ fn signed_by(params: &Value, now: i64) -> Result<String, &'static str> {
     let key = VerifyingKey::from_bytes(&pk).map_err(|_| "sig")?;
     key.verify_strict(&earnings_request_bytes(address, ts), &Signature::from_bytes(&sig))
         .map_err(|_| "sig")?;
-    if crate::market_chain::address_of(&pk) != address {
+    if owner != address {
         return Err("sig");
     }
     Ok(address.to_string())
@@ -1007,11 +1004,12 @@ fn sign_announcement(endpoint: String, cert_sha256: &str) -> Result<Announcement
         .or_else(crate::p2p::current_wallet_keypair_for_announce)
         .ok_or("Unlock your wallet so the gateway can sign its announcement.")?;
     let ts = chrono::Utc::now().timestamp();
-    let pubkey: [u8; 32] = kp.ed25519_public_key().as_bytes()[..32].try_into().map_err(|_| "bad key")?;
+    let pubkey = crate::net::key_hex_for(&kp);
+    let (_, node) = crate::net::wire_owner(&pubkey).ok_or("bad key")?;
     Ok(Announcement {
         sig: hex::encode(kp.sign_ed25519(&announcement_bytes(&endpoint, cert_sha256, ts)).as_bytes()),
-        node: crate::market_chain::address_of(&pubkey),
-        pubkey: hex::encode(pubkey),
+        node,
+        pubkey,
         cert_sha256: cert_sha256.to_string(),
         endpoint,
         ts,
