@@ -2650,6 +2650,7 @@ mod tests {
 
     #[test]
     fn the_committee_is_the_ready_part_of_the_rota_and_rotates_on_redraw() {
+        crate::genesis::leave_out_founders_for_tests();
         let old_epoch = (DRAW_V2_FROM_HEIGHT - 1) / EPOCH - 1;
         let new_epoch = DRAW_V2_FROM_HEIGHT / EPOCH + 1;
         let mut ov = Ov::memory();
@@ -2806,6 +2807,7 @@ mod tests {
     }
 
     fn weighted_network(weights: &[u64]) -> (Ov<'static>, Vec<String>, u64) {
+        crate::genesis::leave_out_founders_for_tests();
         let e = epoch_of(DRAW_V3_FROM_HEIGHT) + 1;
         let mut ov = Ov::memory();
         let members: Vec<String> = (0..weights.len()).map(|i| format!("egot1w{i}")).collect();

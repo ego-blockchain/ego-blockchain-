@@ -963,6 +963,7 @@ mod tests {
     #[cfg(feature = "mainnet")]
     #[test]
     fn the_first_mainnet_checkpoint_is_signed_by_both_keys_of_the_nodes_that_answer() {
+        crate::genesis::leave_out_founders_for_tests();
         let blk = |h: u64, ts: i64| LedgerBlock { height: h, timestamp: ts, hash: format!("{h:064x}"), ..LedgerBlock::default() };
         let mut ov = Ov::memory();
         let answering = answering_network(&mut ov, STATE_CERT_FROM_HEIGHT, &[0, 2, 3, 5]);

@@ -1195,9 +1195,8 @@ mod tests {
     use crate::chain_db::HostingNodeRecord;
 
     fn record(kp: &ego_core::KeyPair, ts: i64, domains: &[&str]) -> HostingNodeRecord {
-        let pk: [u8; 32] = kp.ed25519_public_key().as_bytes()[..32].try_into().unwrap();
         let mut r = HostingNodeRecord {
-            node_id: crate::market_chain::address_of(&pk),
+            node_id: crate::net::wire_owner(&crate::net::key_hex_for(kp)).unwrap().1,
             endpoint: "http://57.1.2.3:47395".to_string(),
             sites: vec!["myshop-com".to_string()],
             domains: domains.iter().map(|d| d.to_string()).collect(),

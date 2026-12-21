@@ -139,7 +139,21 @@ pub fn has_key(address: &str) -> bool {
 
 /// The starting committee, by wallet address, in the order every node will agree on.
 pub fn addresses() -> Vec<String> {
+    #[cfg(test)]
+    if NO_FOUNDERS.with(|c| c.get()) {
+        return Vec::new();
+    }
     validators().into_iter().map(|v| v.address).collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    static NO_FOUNDERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub fn leave_out_founders_for_tests() {
+    NO_FOUNDERS.with(|c| c.set(true));
 }
 
 /// The starting committee as the consensus engine identifies them. The engine knows a
