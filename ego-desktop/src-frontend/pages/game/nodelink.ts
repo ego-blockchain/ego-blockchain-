@@ -118,9 +118,14 @@ export function isSolved(tiles: number[], w: number, h: number, hub: number): bo
   return litFrom(tiles, w, h, hub).every(x => x >= 0);
 }
 
+export function starLimits(par: number): { three: number; two: number } {
+  return { three: par + Math.max(4, Math.ceil(par / 2)), two: par + Math.max(8, par) };
+}
+
 export function starsFor(taps: number, par: number): number {
-  if (taps <= par) return 3;
-  if (taps <= par + Math.max(2, Math.ceil(par / 2))) return 2;
+  const s = starLimits(par);
+  if (taps <= s.three) return 3;
+  if (taps <= s.two) return 2;
   return 1;
 }
 

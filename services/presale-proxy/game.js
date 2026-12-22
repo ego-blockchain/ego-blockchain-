@@ -8,7 +8,7 @@ const DAY_MS = 86_400_000;
 const GRACE_MS = 120_000;
 const CLOSE_AFTER_MS = 300_000;
 const RESEND_MS = 10 * 60_000;
-const SIZES = [[4, 4], [5, 5], [5, 5], [6, 6], [6, 6], [7, 7], [7, 7], [8, 8], [8, 8], [9, 9]];
+const SIZES = [[4, 4], [5, 5], [5, 5], [5, 6], [6, 6], [6, 7], [6, 8], [7, 8], [7, 8], [7, 9]];
 const STAR_FACTOR = [0, 1, 1.2, 1.5];
 const BONUS_PER_DAY = 10;
 const MAX_BONUS_DAYS = 5;
@@ -144,7 +144,7 @@ function publicLevel({ answer, ...rest }) {
 }
 
 function levelsFor(net, day) {
-  return SIZES.map(([w, h], i) => ({ id: i, ...makeLevel(`ego/nodelink/v1/${net}/${day}/${i}`, w, h) }));
+  return SIZES.map(([w, h], i) => ({ id: i, ...makeLevel(`ego/nodelink/v2/${net}/${day}/${i}`, w, h) }));
 }
 
 function replay(level, moves) {
@@ -158,9 +158,14 @@ function replay(level, moves) {
   return solved(tiles, level.w, level.h, level.hub) ? moves.length : null;
 }
 
+function starLimits(par) {
+  return { three: par + Math.max(4, Math.ceil(par / 2)), two: par + Math.max(8, par) };
+}
+
 function starsFor(taps, par) {
-  if (taps <= par) return 3;
-  if (taps <= par + Math.max(2, Math.ceil(par / 2))) return 2;
+  const s = starLimits(par);
+  if (taps <= s.three) return 3;
+  if (taps <= s.two) return 2;
   return 1;
 }
 
@@ -684,4 +689,4 @@ function createGame(opts = {}) {
   return { handle, tick, start, stop, flush, dayInfo, solve, top, nets };
 }
 
-module.exports = { createGame, gatewayRpc, makeLevel, publicLevel, levelsFor, replay, solved, lit, rotate, starsFor, pointsFor, share, dayOf, tapsBetween, SIZES };
+module.exports = { createGame, gatewayRpc, starLimits, makeLevel, publicLevel, levelsFor, replay, solved, lit, rotate, starsFor, pointsFor, share, dayOf, tapsBetween, SIZES };

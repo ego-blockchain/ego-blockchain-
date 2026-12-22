@@ -5,7 +5,7 @@ import Board from './game/Board';
 import { sound } from './game/sound';
 import {
   DayInfo, Level, Me, SolveResult, Top,
-  turned, litFrom, isSolved, starsFor, pointsFor, degree, egoc, shortAddr,
+  turned, litFrom, isSolved, starsFor, starLimits, pointsFor, degree, egoc, shortAddr,
 } from './game/nodelink';
 
 const INTRO_KEY = 'nodelink-intro-v1';
@@ -80,11 +80,11 @@ const STYLES = `
 `;
 
 function progressKey(net: string, day: number, level: number) {
-  return `nodelink:${net}:${day}:${level}`;
+  return `nodelink2:${net}:${day}:${level}`;
 }
 
 function practiceKey(net: string, day: number) {
-  return `nodelink-practice:${net}:${day}`;
+  return `nodelink-practice2:${net}:${day}`;
 }
 
 function loadProgress(net: string, day: number, level: Level): Progress {
@@ -551,7 +551,7 @@ const GamePage: React.FC = () => {
                   </div>
                   <div className="flex items-center gap-3">
                     <div className="text-right">
-                      <div className="text-xs text-[#7d968a]">Taps · par {level.par}</div>
+                      <div className="text-xs text-[#7d968a]">Taps · 3★ up to {starLimits(level.par).three}</div>
                       <div className="font-bold tabular-nums text-white">{tapsNow} <span className="ml-1"><Stars n={tapsNow === 0 ? 3 : starsNow} size={11} /></span></div>
                     </div>
                     <button className="nl-ghost px-3 py-2 text-sm" onClick={undo} title="Undo (Ctrl+Z)">↶</button>
@@ -559,7 +559,7 @@ const GamePage: React.FC = () => {
                   </div>
                 </div>
                 <div className="nl-bar mb-3"><div style={{ width: `${leaves.length ? (online / leaves.length) * 100 : 0}%` }} /></div>
-                <div className={`nl-board-wrap ${solved ? 'nl-done' : ''}`} style={{ maxWidth: Math.min(720, level.w * 90 + 28), margin: '0 auto' }}>
+                <div className={`nl-board-wrap ${solved ? 'nl-done' : ''}`} style={{ maxWidth: Math.min(720, level.w * 90 + 28, Math.round((600 * level.w) / level.h) + 28), margin: '0 auto' }}>
                   <Board level={level} turns={prog.turns} dist={dist} solved={solved} wave={wave} onTap={tap} />
                   {result && result.level === level.id && (
                     <ResultCard

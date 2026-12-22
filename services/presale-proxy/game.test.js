@@ -56,11 +56,16 @@ test('a solve is checked by replaying the taps, and stars follow the number of t
   assert.strictEqual(g.replay(level, [-1]), null);
   assert.strictEqual(g.replay(level, [0.5]), null);
   assert.strictEqual(g.replay(level, new Array(level.tiles.length * 4 + 201).fill(0)), null);
-  assert.strictEqual(g.starsFor(10, 10), 3);
-  assert.strictEqual(g.starsFor(15, 10), 2);
-  assert.strictEqual(g.starsFor(16, 10), 1);
-  assert.strictEqual(g.starsFor(4, 2), 2);
-  assert.strictEqual(g.pointsFor(level, 3, 0), Math.round(10 * 36 * 1.5));
+  assert.strictEqual(g.starsFor(15, 10), 3);
+  assert.strictEqual(g.starsFor(16, 10), 2);
+  assert.strictEqual(g.starsFor(20, 10), 2);
+  assert.strictEqual(g.starsFor(21, 10), 1);
+  assert.strictEqual(g.starsFor(6, 2), 3);
+  assert.strictEqual(g.starsFor(7, 2), 2);
+  assert.strictEqual(g.starsFor(10, 2), 2);
+  assert.strictEqual(g.starsFor(11, 2), 1);
+  assert.deepStrictEqual(g.starLimits(99), { three: 149, two: 198 });
+  assert.strictEqual(g.pointsFor(level, 3, 0), Math.round(10 * level.tiles.length * 1.5));
   assert.strictEqual(g.pointsFor(level, 1, 20), Math.round(10 * 36 * 1.2));
 });
 
