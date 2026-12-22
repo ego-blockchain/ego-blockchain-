@@ -2215,6 +2215,7 @@ pub fn verify_incoming_tx_with_miner(tx: &LedgerTx, block_miner: &str) -> Result
     let sig = DalekSig::from_bytes(&sig_arr);
 
     check_tx_version_at(tx, crate::chain_db::local_chain_height().saturating_add(1))?;
+    check_recipient_at(tx, crate::chain_db::local_chain_height().saturating_add(1))?;
     let msg = tx_signing_bytes_for(tx);
     vk.verify(&msg, &sig)
         .map_err(|_| format!("Ed25519 signature verification failed for TX from {}", tx.from))?;
@@ -2317,6 +2318,57 @@ fn verify_sender_binding(tx: &LedgerTx, ed_pk: &[u8; 32], msg: &[u8], dilithium_
     ).map_err(|e| format!("ML-DSA-44 error for TX from {}: {}", tx.from, e))?;
     if !valid {
         return Err(format!("ML-DSA-44 signature invalid for TX from {}", tx.from));
+    }
+    Ok(())
+}
+
+pub const RECIPIENT_RULE_FROM_HEIGHT: u64 = crate::net::at(u64::MAX, 0);
+
+const BECH32_CHARS: &[u8] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+
+pub fn is_known_system_recipient(addr: &str) -> bool {
+    is_reserved_system_source(addr)
+        || [
+            crate::chain_db::ECOSYSTEM_ADDR,
+            crate::chain_db::FOUNDATION_ADDR,
+            crate::chain_db::SAFU_ADDR,
+            crate::chain_db::SLASH_POOL_ADDR,
+            crate::chain_db::COMPUTE_ESCROW_ADDR,
+            crate::chain_db::CREDITS_BURN_ADDR,
+            crate::chain_db::RESERVATION_ESCROW_ADDR,
+            crate::chain_db::CLUSTER_ESCROW_ADDR,
+            crate::claim_chain::CLAIM_POOL_ADDR,
+            crate::pool_chain::WARRANT_ADDR,
+            crate::commands::storage::STORAGE_FEE_SINK,
+            crate::market_chain::MARKET_ESCROW_ADDR,
+            crate::shielded_chain::SHIELDED_POOL_ADDR,
+            sys_addr!("governance000000000000000000000000000000"),
+        ]
+        .contains(&addr)
+}
+
+pub fn recipient_well_formed(to: &str) -> bool {
+    if to.is_empty() || is_known_system_recipient(to) {
+        return true;
+    }
+    if to.len() == 40 && to.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return true;
+    }
+    match to.strip_prefix(crate::net::ADDR_PREFIX) {
+        Some(rest) if !rest.is_empty() && rest.bytes().all(|b| BECH32_CHARS.contains(&b)) => {
+            matches!(bech32::decode(to), Ok((hrp, data, _)) if hrp == crate::net::HRP && !data.is_empty())
+        }
+        _ => false,
+    }
+}
+
+pub fn check_recipient_at(tx: &LedgerTx, height: u64) -> Result<(), String> {
+    if height >= RECIPIENT_RULE_FROM_HEIGHT && !recipient_well_formed(&tx.to) {
+        return Err(format!(
+            "recipient \"{}\" is not a valid {} address",
+            tx.to.chars().take(64).collect::<String>().escape_debug(),
+            crate::net::NAME
+        ));
     }
     Ok(())
 }
@@ -2712,5 +2764,51 @@ mod seed_slot_tests {
         if std::env::var("EGO_DATA_DIR").is_err() {
             assert!(base_data_dir().starts_with(std::env::temp_dir()));
         }
+    }
+}
+
+#[cfg(test)]
+mod recipient_rule_tests {
+    use super::*;
+
+    const TESTNET: &str = "egot1yrq6njsqspzne63vz2z3293htk53hyks2g9755kq";
+    const MAINNET: &str = "ego1yrvppacwt50e3qt5gk8zn0sv8a8da6nywcranz6y";
+
+    fn good() -> &'static str {
+        if crate::net::NAME == "mainnet" { MAINNET } else { TESTNET }
+    }
+
+    fn other() -> &'static str {
+        if crate::net::NAME == "mainnet" { TESTNET } else { MAINNET }
+    }
+
+    #[test]
+    fn recipients_must_be_real_addresses_contracts_or_system_accounts() {
+        assert!(recipient_well_formed(good()));
+        assert!(recipient_well_formed(""));
+        assert!(recipient_well_formed(crate::chain_db::STAKING_ADDR));
+        assert!(recipient_well_formed(crate::market_chain::MARKET_ESCROW_ADDR));
+        assert!(recipient_well_formed(crate::shielded_chain::SHIELDED_POOL_ADDR));
+        assert!(recipient_well_formed(crate::pool_chain::WARRANT_ADDR));
+        assert!(recipient_well_formed(crate::commands::storage::STORAGE_FEE_SINK));
+        assert!(recipient_well_formed(crate::claim_chain::CLAIM_POOL_ADDR));
+        assert!(recipient_well_formed("0123456789abcdef0123456789abcdef01234567"));
+        assert!(!recipient_well_formed(&format!("{} ", good())));
+        assert!(!recipient_well_formed(&format!(" {}", good())));
+        assert!(!recipient_well_formed(&good().to_uppercase()));
+        assert!(!recipient_well_formed(&good().replacen('q', "p", 1)));
+        assert!(!recipient_well_formed(&format!("{}o", good())));
+        assert!(!recipient_well_formed(other()));
+        assert!(!recipient_well_formed("hello"));
+    }
+
+    #[test]
+    fn the_recipient_rule_holds_on_mainnet_from_genesis_and_not_on_testnet() {
+        let mut tx = LedgerTx::default();
+        tx.to = format!("{} ", good());
+        assert_eq!(check_recipient_at(&tx, 0).is_err(), crate::net::NAME == "mainnet");
+        assert_eq!(check_recipient_at(&tx, 400_000).is_err(), crate::net::NAME == "mainnet");
+        tx.to = good().to_string();
+        assert!(check_recipient_at(&tx, 0).is_ok());
     }
 }

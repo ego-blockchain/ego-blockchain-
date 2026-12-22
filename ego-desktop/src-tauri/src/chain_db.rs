@@ -5421,6 +5421,8 @@ fn validate_block_protocol_txs_inner(db: &DB, block: &LedgerBlock, txs: &[Ledger
         } else {
             crate::ledger::check_tx_version_at(tx, block.height)
                 .map_err(|e| format!("tx {} rejected: {}", tx.hash, e))?;
+            crate::ledger::check_recipient_at(tx, block.height)
+                .map_err(|e| format!("tx {} rejected: {}", tx.hash, e))?;
             crate::ledger::verify_confirmed_tx_sig(tx)
                 .map_err(|e| format!("tx {} rejected: {}", tx.hash, e))?;
         }
