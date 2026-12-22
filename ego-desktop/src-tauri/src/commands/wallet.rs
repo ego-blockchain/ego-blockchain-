@@ -2111,7 +2111,7 @@ mod send_address_tests {
         let (good, other) = if crate::net::NAME == "mainnet" { (MAINNET, TESTNET) } else { (TESTNET, MAINNET) };
         assert!(validate_ego_address(good).is_ok());
         assert!(validate_ego_address(&format!("{good} ")).is_ok());
-        assert!(validate_ego_address(&good.replacen('q', 'p', 1)).is_err());
+        assert!(validate_ego_address(&good.replacen('q', "p", 1)).is_err());
         assert!(validate_ego_address(other).is_err());
         assert!(validate_ego_address(&format!("{good}x")).is_err());
     }
