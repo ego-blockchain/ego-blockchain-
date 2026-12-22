@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const https = require('https');
+const hop = require('./blockhop.js');
 
 const UEGOC = 1_000_000;
 const DAY_MS = 86_400_000;
@@ -21,6 +22,13 @@ const SOLVES_PER_DAY = 600;
 const SENDS_PER_TICK = 25;
 const MIN_PAYOUT = 100_000;
 const NETS = ['testnet', 'mainnet'];
+// Block Hop: a run is replayed from its seed and the finger's targets before it pays.
+const HOP_POINTS_PER_METRE = 1;
+const HOP_MAX_TICKS = 120 * 60 * 30;
+const HOP_SLACK_TICKS = 120 * 10;
+const HOP_RUN_TTL_MS = 2 * 60 * 60_000;
+const HOP_OPEN_RUNS = 5;
+const HOP_MAX_PAIRS = 60_000;
 const CHAIN_ID = { testnet: 1, mainnet: 0 };
 const GATEWAY_BUCKET = 100;
 const GATEWAY_REFILL = 5;
@@ -195,7 +203,7 @@ function coinsFor(points, pointsPerEgoc) {
 }
 
 function emptyState() {
-  return { days: {}, players: {}, payouts: [], last_nonce: 0 };
+  return { days: {}, players: {}, payouts: [], last_nonce: 0, runs: {} };
 }
 
 function loadState(file) {
@@ -473,6 +481,7 @@ function createGame(opts = {}) {
       .map(p => ({
         day: p.day,
         level: p.level,
+        game: p.game || 'nodelink',
         points: p.points,
         uegoc: p.uegoc,
         status: p.status,
@@ -542,7 +551,7 @@ function createGame(opts = {}) {
     return false;
   }
 
-  function grant(net, address, day, level, points, now) {
+  function grant(net, address, day, level, points, now, game = 'nodelink') {
     const n = nets[net];
     const dd = dayState(n, day);
     const owed = dd.owed[address] || 0;
@@ -551,7 +560,7 @@ function createGame(opts = {}) {
     const left = Math.max(0, n.potUegoc - dd.spent);
     const due = Math.min(target - owed, left);
     if (due < MIN_PAYOUT) return { payout: null, coins: left < MIN_PAYOUT ? 'pot_empty' : 'too_small' };
-    const p = { id: crypto.randomBytes(8).toString('hex'), address, day, level, points, uegoc: due, status: 'queued', tries: 0, created: now };
+    const p = { id: crypto.randomBytes(8).toString('hex'), address, day, level, game, points, uegoc: due, status: 'queued', tries: 0, created: now };
     n.state.payouts.push(p);
     dd.owed[address] = owed + due;
     dd.spent += due;
@@ -605,6 +614,95 @@ function createGame(opts = {}) {
     };
   }
 
+  function played(n, address, day) {
+    const pl = n.state.players[address] || { played: [] };
+    if (!pl.played.includes(day)) pl.played = pl.played.concat(day).filter(d => d > day - KEEP_DAYS);
+    n.state.players[address] = pl;
+  }
+
+  // Block Hop: a run starts with a seed from the server, so nobody picks an easy climb.
+  function hopStart(body, ip) {
+    const net = NETS.includes(body.net) ? body.net : 'testnet';
+    const n = nets[net];
+    const now = clock();
+    if (!n.on || now < n.opensAt) return { code: 403, body: { error: 'Block Hop is not open on this network yet' } };
+    const address = String(body.address || '').trim();
+    if (!signer.validAddress(address, net)) return { code: 400, body: { error: 'That is not a wallet address on this network' } };
+    if (limited(ip, now)) return { code: 429, body: { error: 'Too fast, wait a minute' } };
+    n.state.runs = n.state.runs || {};
+    pruneRuns(n, now);
+    const mine = Object.entries(n.state.runs).filter(([, r]) => r.address === address).sort((a, b) => a[1].at - b[1].at);
+    for (const [id] of mine.slice(0, Math.max(0, mine.length - HOP_OPEN_RUNS + 1))) delete n.state.runs[id];
+    const id = crypto.randomBytes(12).toString('hex');
+    const seed = BigInt('0x' + crypto.randomBytes(8).toString('hex')).toString();
+    n.state.runs[id] = { address, seed, at: now };
+    touch(net);
+    return { code: 200, body: { run: id, seed, tick_rate: hop.TICK_RATE, points_per_metre: HOP_POINTS_PER_METRE } };
+  }
+
+  function validInputs(inputs) {
+    if (!Array.isArray(inputs) || inputs.length > HOP_MAX_PAIRS) return null;
+    let ticks = 0;
+    for (const pair of inputs) {
+      if (!Array.isArray(pair) || pair.length !== 2) return null;
+      const [t, c] = pair;
+      if (!Number.isInteger(t) || t < -1 || t > hop.WIDTH) return null;
+      if (!Number.isInteger(c) || c < 1) return null;
+      ticks += c;
+      if (ticks > HOP_MAX_TICKS) return null;
+    }
+    return ticks;
+  }
+
+  // Replays the run and pays for its height, once.
+  function hopFinish(body, ip) {
+    const net = NETS.includes(body.net) ? body.net : 'testnet';
+    const n = nets[net];
+    const now = clock();
+    if (!n.on || now < n.opensAt) return { code: 403, body: { error: 'Block Hop is not open on this network yet' } };
+    const address = String(body.address || '').trim();
+    if (!signer.validAddress(address, net)) return { code: 400, body: { error: 'That is not a wallet address on this network' } };
+    if (limited(ip, now)) return { code: 429, body: { error: 'Too fast, wait a minute' } };
+    const run = (n.state.runs || {})[String(body.run || '')];
+    if (!run || run.address !== address) return { code: 404, body: { error: 'That run is unknown or already counted' } };
+    const ticks = validInputs(body.inputs);
+    if (ticks === null) return { code: 400, body: { error: 'Those moves are not a Block Hop run' } };
+    const elapsed = Math.floor(((now - run.at) / 1000) * hop.TICK_RATE);
+    if (ticks > elapsed + HOP_SLACK_TICKS) return { code: 400, body: { error: 'That run is longer than the time since it started' } };
+    delete n.state.runs[String(body.run)];
+    const g = hop.replay(BigInt(run.seed), body.inputs, HOP_MAX_TICKS);
+    const metres = hop.metres(g);
+    const points = metres * HOP_POINTS_PER_METRE;
+    const day = dayOf(now);
+    const dd = dayState(n, day);
+    dd.solves[address] = (dd.solves[address] || 0) + 1;
+    if (dd.solves[address] > SOLVES_PER_DAY) {
+      touch(net);
+      return { code: 429, body: { error: 'That is enough games for today' } };
+    }
+    let paid = { payout: null, coins: null };
+    if (points > 0) {
+      dd.scores[address] = dd.scores[address] || {};
+      const before = dd.scores[address].hop || { points: 0, stars: 0, taps: 0, runs: 0, best: 0 };
+      dd.scores[address].hop = { points: before.points + points, stars: 0, taps: 0, runs: before.runs + 1, best: Math.max(before.best, metres) };
+      played(n, address, day);
+      paid = grant(net, address, day, null, points, now, 'hop');
+    }
+    touch(net);
+    return {
+      code: 200,
+      body: {
+        metres,
+        points,
+        ticks: g.ticks,
+        died: g.death,
+        payout: paid.payout ? { uegoc: paid.payout.uegoc, status: paid.payout.status } : null,
+        coins: paid.coins,
+        me: me(net, address, day),
+      },
+    };
+  }
+
   function top(net) {
     const n = nets[net];
     const today = dayOf(clock());
@@ -617,6 +715,7 @@ function createGame(opts = {}) {
   }
 
   function memo(p) {
+    if (p.game === 'hop') return `Block Hop: ${p.points} m`;
     return `Node Link level ${p.level + 1}: ${p.points} points`;
   }
 
@@ -728,7 +827,14 @@ function createGame(opts = {}) {
     if (autoSend) setImmediate(() => { pump(net); });
   }
 
+  function pruneRuns(n, now) {
+    for (const [id, r] of Object.entries(n.state.runs || {})) {
+      if (now - r.at > HOP_RUN_TTL_MS) delete n.state.runs[id];
+    }
+  }
+
   function prune(n, today) {
+    pruneRuns(n, clock());
     for (const d of Object.keys(n.state.days)) {
       if (Number(d) < today - KEEP_DAYS) delete n.state.days[d];
     }
@@ -766,6 +872,14 @@ function createGame(opts = {}) {
       const r = solve(await parseBody(req), ip);
       return send(res, r.code, r.body);
     }
+    if (req.method === 'POST' && url === '/game/hop/start') {
+      const r = hopStart(await parseBody(req), ip);
+      return send(res, r.code, r.body);
+    }
+    if (req.method === 'POST' && url === '/game/hop/finish') {
+      const r = hopFinish(await parseBody(req), ip);
+      return send(res, r.code, r.body);
+    }
     return send(res, 404, { error: 'Not found' });
   }
 
@@ -781,7 +895,7 @@ function createGame(opts = {}) {
     flush();
   }
 
-  return { handle, tick, start, stop, flush, dayInfo, solve, top, nets };
+  return { handle, tick, start, stop, flush, dayInfo, solve, hopStart, hopFinish, top, nets };
 }
 
 module.exports = { createGame, gatewayRpc, starLimits, makeLevel, publicLevel, levelsFor, levelFor, sizeAt, MAX_LEVELS, LEVELS_AHEAD, replay, solved, lit, rotate, starsFor, pointsFor, coinsFor, dayOf, tapsBetween, SIZES };

@@ -339,3 +339,69 @@ test('levels never run out: every won level opens more, and later levels stay bi
   assert.ok(info.me.earned_uegoc <= info.cap_uegoc, 'coins still stop at the daily cap');
   game.stop();
 });
+
+test('Block Hop: a run is replayed from its server seed and pays a point a metre from the same pot, once', async () => {
+  const hop = require('./blockhop.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ego-game-'));
+  const A = wallet('a1');
+  const gameWallet = signer.gameAddress('11'.repeat(32), 'testnet');
+  const chain = fakeChain({ [A]: 500 * U, [gameWallet]: 10_000 * U });
+  const clock = { t: DAY * DAY_MS + 10 * 3600_000 };
+  const game = newGame(dir, chain, clock);
+
+  function botInputs(seed) {
+    const h = hop.create(BigInt(seed));
+    const runs = [];
+    while (h.death === null && h.ticks < 120 * 90) {
+      let next = null;
+      for (const b of h.blocks) {
+        if (b.fading === null && b.y > h.landed - hop.BALL_R + 1 && b.spikes === null && (next === null || b.y < next.y)) next = b;
+      }
+      const t = next ? Math.round(next.x) : -1;
+      if (runs.length && runs[runs.length - 1][0] === t) runs[runs.length - 1][1] += 1;
+      else runs.push([t, 1]);
+      hop.tick(h, t < 0 ? null : t);
+    }
+    return { runs, metres: hop.metres(h), ticks: h.ticks };
+  }
+
+  const s = game.hopStart({ net: 'testnet', address: A }, 'ip1');
+  assert.strictEqual(s.code, 200, JSON.stringify(s.body));
+  assert.match(s.body.seed, /^\d+$/);
+  const played = botInputs(s.body.seed);
+  assert.ok(played.metres > 10, 'the bot climbs');
+
+  const early = game.hopFinish({ net: 'testnet', address: A, run: s.body.run, inputs: [[180, 120 * 30]] }, 'ip1');
+  assert.strictEqual(early.code, 400, 'a run longer than the time since it started is refused');
+
+  clock.t += Math.ceil(played.ticks / 120) * 1000;
+  const f = game.hopFinish({ net: 'testnet', address: A, run: s.body.run, inputs: played.runs }, 'ip1');
+  assert.strictEqual(f.code, 200, JSON.stringify(f.body));
+  assert.strictEqual(f.body.metres, played.metres);
+  assert.strictEqual(f.body.points, played.metres);
+  assert.deepStrictEqual(f.body.payout, { uegoc: g.coinsFor(played.metres, 100), status: 'queued' });
+  assert.strictEqual(f.body.me.levels.hop.points, played.metres);
+  assert.strictEqual(f.body.me.levels.hop.runs, 1);
+  assert.strictEqual(f.body.me.history[0].game, 'hop');
+  assert.strictEqual(f.body.me.history[0].level, null);
+
+  assert.strictEqual(game.hopFinish({ net: 'testnet', address: A, run: s.body.run, inputs: played.runs }, 'ip1').code, 404, 'a run counts once');
+
+  const s2 = game.hopStart({ net: 'testnet', address: A }, 'ip1');
+  clock.t += 60_000;
+  assert.strictEqual(game.hopFinish({ net: 'testnet', address: A, run: s2.body.run, inputs: [[400, 10]] }, 'ip1').code, 400);
+  assert.strictEqual(game.hopFinish({ net: 'testnet', address: A, run: s2.body.run, inputs: [[10, 0]] }, 'ip1').code, 400);
+  assert.strictEqual(game.hopFinish({ net: 'testnet', address: wallet('b2'), run: s2.body.run, inputs: [[10, 5]] }, 'ip1').code, 404, 'only its own wallet can finish a run');
+  const nothing = game.hopFinish({ net: 'testnet', address: A, run: s2.body.run, inputs: [[0, 600]] }, 'ip1');
+  assert.strictEqual(nothing.code, 200);
+  assert.strictEqual(nothing.body.payout, null, 'standing still earns nothing');
+
+  assert.strictEqual(game.hopStart({ net: 'mainnet', address: A }, 'ip1').code, 403, 'mainnet is off without its seed');
+  assert.strictEqual(game.hopStart({ net: 'testnet', address: 'egot1nope' }, 'ip1').code, 400);
+
+  const first = game.hopStart({ net: 'testnet', address: A }, 'ip3');
+  for (let i = 0; i < 5; i++) game.hopStart({ net: 'testnet', address: A }, 'ip3');
+  assert.strictEqual(game.hopFinish({ net: 'testnet', address: A, run: first.body.run, inputs: [[0, 10]] }, 'ip3').code, 404, 'only the newest runs stay open');
+
+  game.stop();
+});
