@@ -4,8 +4,8 @@ import { useWallet } from '../App';
 import Board from './game/Board';
 import { sound } from './game/sound';
 import {
-  DayInfo, Level, Me, SolveResult, Top,
-  turned, litFrom, isSolved, starsFor, starLimits, pointsFor, degree, egoc, shortAddr,
+  DayInfo, Level, Me, Payout, SolveResult, Top,
+  turned, litFrom, isSolved, starsFor, starLimits, pointsFor, degree, egoc, shortAddr, earnedOf,
 } from './game/nodelink';
 
 const INTRO_KEY = 'nodelink-intro-v1';
@@ -30,6 +30,8 @@ interface Result {
   improved: boolean;
   practice: boolean;
   me: Me | null;
+  coins?: number | null;
+  note?: string | null;
   error?: string;
 }
 
@@ -73,6 +75,7 @@ const STYLES = `
 .nl-btn:active { transform: translateY(1px); }
 .nl-ghost { border:1px solid #2a3b33; color:#cfe9d8; border-radius: 14px; transition: background .15s; }
 .nl-ghost:hover { background: #132019; }
+.nl-coin { background: linear-gradient(180deg, rgba(182,243,106,.22), rgba(94,234,212,.12)); border: 1px solid rgba(182,243,106,.55); box-shadow: 0 0 28px -6px rgba(182,243,106,.6); }
 .nl-bar { height: 6px; border-radius: 999px; background: #17231d; overflow: hidden; }
 .nl-bar > div { height: 100%; border-radius: 999px; background: linear-gradient(90deg,#5eead4,#b6f36a); transition: width .4s ease; }
 .nl-confetti { position:absolute; width:8px; height:12px; border-radius:2px; animation: nl-confetti 1.6s ease-out forwards; }
@@ -168,12 +171,12 @@ function CountUp({ to }: { to: number }) {
   return <>{v.toLocaleString('en-US')}</>;
 }
 
-function Intro({ onClose, pot }: { onClose: () => void; pot: string }) {
+function Intro({ onClose, rate, cap }: { onClose: () => void; rate: number; cap: string }) {
   const steps = [
     { t: 'Tap a tile to turn it', d: 'Every tap turns a tile a quarter to the right.' },
     { t: 'Light up every computer', d: 'Connect all computers to the glowing core. No loose cables.' },
     { t: 'Fewer taps, more stars', d: 'Stars and bigger boards give more points. Play every day for up to +50%.' },
-    { t: 'Points become EGOC', d: `At 00:00 UTC, ${pot} EGOC are split between players by their points and sent to their wallets.` },
+    { t: 'Every win pays EGOC', d: `Each level you win sends coins to your wallet right away: ${rate} points = 1 EGOC, up to ${cap} EGOC a day.` },
   ];
   return (
     <div className="nl-fade fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-6">
@@ -203,37 +206,45 @@ function ResultCard({ r, level, last, onNext, onRetry, onClose, sending }: {
   useEffect(() => {
     for (let i = 0; i < r.stars; i++) setTimeout(() => sound.star(i), 250 + i * 220);
   }, [r.stars]);
+  const earned = earnedOf(r.me);
   return (
-    <div className="nl-fade absolute inset-0 z-20 flex items-center justify-center rounded-[24px] bg-black/55 backdrop-blur-[3px]">
+    <div className="nl-fade absolute inset-0 z-20 flex items-center justify-center rounded-[24px] bg-black/55 backdrop-blur-[3px] p-3">
       <Confetti />
-      <div className="nl-panel relative w-[min(92%,380px)] p-6 text-center nl-rise">
+      <div className="nl-panel relative w-[min(100%,380px)] max-h-full overflow-hidden px-6 py-5 text-center nl-rise">
         <div className="text-xs tracking-[.25em] text-lime-300/80 font-semibold">LEVEL {level.id + 1} CONNECTED</div>
-        <div className="mt-3 flex justify-center"><Stars n={r.stars} size={42} animate /></div>
+        <div className="mt-2 flex justify-center"><Stars n={r.stars} size={38} animate /></div>
         {sending ? (
           <div className="mt-5 text-[#9fb8ab]">Saving your points…</div>
         ) : r.error ? (
           <div className="mt-5 text-amber-300 text-sm">{r.error}</div>
         ) : (
           <>
-            <div className="mt-4 text-5xl font-black text-white tabular-nums">+<CountUp to={r.points} /></div>
+            <div className="mt-3 text-5xl font-black text-white tabular-nums">+<CountUp to={r.points} /></div>
             <div className="text-[#9fb8ab] text-sm mt-1">
               {r.practice ? 'practice points' : r.improved ? 'points · new best' : 'points · your best on this level is higher'}
             </div>
+            {!!r.coins && (
+              <div className="nl-coin nl-pop mt-4 mx-auto inline-flex items-center gap-2 rounded-full px-4 py-2" style={{ animationDelay: '700ms' }}>
+                <span className="h-6 w-6 rounded-full flex items-center justify-center text-xs font-black text-[#0a1206]" style={{ background: 'linear-gradient(180deg,#f9e7a6,#f5d76e)' }}>E</span>
+                <span className="font-bold text-lime-200 tabular-nums">+{egoc(r.coins)} EGOC to your wallet</span>
+              </div>
+            )}
+            {r.note && <div className="mt-3 text-xs text-amber-200/90">{r.note}</div>}
             {r.me && (
               <div className="mt-4 grid grid-cols-2 gap-2 text-left">
                 <div className="nl-glass p-3">
-                  <div className="text-[11px] text-[#7d968a]">Today</div>
-                  <div className="text-white font-bold tabular-nums">{r.me.points.toLocaleString('en-US')} pts</div>
+                  <div className="text-[11px] text-[#7d968a]">Won today</div>
+                  <div className="text-lime-300 font-bold tabular-nums">{egoc(earned)} EGOC</div>
                 </div>
                 <div className="nl-glass p-3">
-                  <div className="text-[11px] text-[#7d968a]">Your share now</div>
-                  <div className="text-lime-300 font-bold tabular-nums">≈ {egoc(r.me.est_uegoc)} EGOC</div>
+                  <div className="text-[11px] text-[#7d968a]">Your rank</div>
+                  <div className="text-white font-bold tabular-nums">{r.me.rank ? `#${r.me.rank}` : '-'} <span className="text-xs font-normal text-[#7d968a]">{r.me.points.toLocaleString('en-US')} pts</span></div>
                 </div>
               </div>
             )}
           </>
         )}
-        <div className="mt-6 flex gap-2">
+        <div className="mt-5 flex gap-2">
           {r.stars < 3 && <button className="nl-ghost flex-1 py-3 text-sm" onClick={onRetry}>Try for ★★★</button>}
           {last ? (
             <button className="nl-btn flex-1 py-3" onClick={onClose}>Done for today</button>
@@ -246,8 +257,127 @@ function ResultCard({ r, level, last, onNext, onRetry, onClose, sending }: {
   );
 }
 
+function Stat({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="nl-glass px-3.5 py-2 min-w-[88px]">
+      <div className="text-[10px] tracking-[.16em] font-semibold text-[#7d968a]">{label}</div>
+      <div className="text-base font-bold text-white tabular-nums leading-tight mt-0.5 whitespace-nowrap">{children}</div>
+    </div>
+  );
+}
+
+function payoutLabel(h: Payout, info: DayInfo) {
+  switch (h.status) {
+    case 'paid':
+      return <span className="text-lime-300 font-semibold">+{egoc(h.uegoc)} EGOC</span>;
+    case 'sent':
+    case 'todo':
+    case 'queued':
+      return <span className="text-[#5eead4]">Sending {egoc(h.uegoc)}…</span>;
+    case 'low_balance':
+      return <span className="text-amber-300 text-xs">Under {egoc(info.min_balance_uegoc, 0)} EGOC</span>;
+    case 'unfunded':
+      return <span className="text-amber-300 text-xs">Game wallet empty</span>;
+    default:
+      return <span className="text-[#5f786c] text-xs">Share too small</span>;
+  }
+}
+
+function SidePanel({ info, top }: { info: DayInfo; top: Top | null }) {
+  const me = info.me;
+  const pot = info.pot_uegoc;
+  const left = info.left_uegoc ?? pot;
+  const earned = earnedOf(me);
+  const rate = info.points_per_egoc ?? 100;
+  const list = top?.top || [];
+  const inList = !!me && list.some(p => p.address === me.address);
+  return (
+    <>
+      <div className="nl-panel p-4 shrink-0">
+        <div className="text-[11px] tracking-[.2em] text-[#7d968a] font-semibold">COINS LEFT TODAY</div>
+        <div className="mt-1 flex items-baseline gap-2">
+          <span className="text-2xl font-black text-white tabular-nums">{egoc(left)}</span>
+          <span className="text-sm font-bold text-lime-300">of {egoc(pot, 0)} EGOC</span>
+        </div>
+        <div className="nl-bar mt-2"><div style={{ width: `${pot ? Math.min(100, (left / pot) * 100) : 0}%` }} /></div>
+        <div className="text-[11px] text-[#7d968a] mt-2 leading-snug">
+          {rate} points = 1 EGOC, sent after every win · max {egoc(info.cap_uegoc, 0)} EGOC per wallet a day · new coins at 00:00 UTC
+        </div>
+        {me && (
+          <>
+            <div className="text-[11px] text-[#9fb8ab] mt-2">You earned {egoc(earned)} of {egoc(info.cap_uegoc, 0)} EGOC today</div>
+            <div className="nl-bar mt-1"><div style={{ width: `${info.cap_uegoc ? Math.min(100, (earned / info.cap_uegoc) * 100) : 0}%` }} /></div>
+          </>
+        )}
+      </div>
+
+      <div className="nl-panel p-4 flex-1 min-h-[140px] flex flex-col">
+        <div className="flex items-center justify-between shrink-0">
+          <div className="text-[11px] tracking-[.2em] text-[#7d968a] font-semibold">HIGH SCORES TODAY</div>
+          <div className="text-[11px] text-[#5f786c]">{info.players} players · {dayLabel(info.day)}</div>
+        </div>
+        <div className="mt-2 flex-1 min-h-0 overflow-y-auto space-y-1 pr-1">
+          {list.map((p, i) => {
+            const mine = !!me && p.address === me.address;
+            return (
+              <div key={p.address} className="flex items-center gap-2.5 rounded-xl px-2 py-1.5" style={{ background: mine ? 'rgba(182,243,106,.1)' : 'transparent', border: mine ? '1px solid rgba(182,243,106,.35)' : '1px solid transparent' }}>
+                <div className="w-6 text-center text-sm shrink-0">{['🥇', '🥈', '🥉'][i] || <span className="text-xs text-[#5f786c]">{i + 1}</span>}</div>
+                <div className="flex-1 min-w-0 flex items-center gap-1.5">
+                  <span className="font-mono text-xs text-[#cfe9d8] truncate" title={p.address}>{shortAddr(p.address)}</span>
+                  {mine && <span className="text-[10px] font-bold text-lime-300">YOU</span>}
+                </div>
+                <div className="text-right shrink-0">
+                  <div className="text-sm font-bold tabular-nums text-white leading-tight">{p.points.toLocaleString('en-US')}</div>
+                  {!!p.uegoc && <div className="text-[10px] tabular-nums text-lime-300/90 leading-tight">+{egoc(p.uegoc)} EGOC</div>}
+                </div>
+              </div>
+            );
+          })}
+          {!list.length && <div className="text-sm text-[#5f786c]">No one has played today yet. Be the first.</div>}
+        </div>
+        {me?.rank && !inList && (
+          <div className="mt-2 shrink-0 flex items-center gap-2.5 rounded-xl px-2 py-1.5" style={{ background: 'rgba(182,243,106,.1)', border: '1px solid rgba(182,243,106,.35)' }}>
+            <div className="w-6 text-center text-xs font-bold text-[#7d968a]">#{me.rank}</div>
+            <div className="flex-1 min-w-0 font-mono text-xs text-lime-300 truncate">You · {shortAddr(me.address)}</div>
+            <div className="text-sm font-bold tabular-nums text-white">{me.points.toLocaleString('en-US')}</div>
+          </div>
+        )}
+      </div>
+
+      <div className="nl-panel p-4 flex-1 min-h-[120px] flex flex-col">
+        <div className="text-[11px] tracking-[.2em] text-[#7d968a] font-semibold shrink-0">YOUR COINS</div>
+        <div className="mt-2 flex-1 min-h-0 overflow-y-auto space-y-1.5 pr-1">
+          {(me?.history || []).map((h, i) => (
+            <div key={`${h.day}-${h.level ?? 'd'}-${i}`} className="flex items-center justify-between gap-2 text-sm">
+              <div className="text-[#9fb8ab] whitespace-nowrap">
+                {h.level != null ? `Level ${h.level + 1}` : dayLabel(h.day)}
+                {h.level != null && h.day !== info.day && <span className="text-[10px] text-[#5f786c]"> · {dayLabel(h.day)}</span>}
+              </div>
+              <div className="text-[#7d968a] tabular-nums text-xs">{h.points.toLocaleString('en-US')} pts</div>
+              <div className="tabular-nums text-right">{payoutLabel(h, info)}</div>
+            </div>
+          ))}
+          {!me?.history?.length && <div className="text-sm text-[#5f786c]">Win a level and its coins reach your wallet in seconds.</div>}
+        </div>
+      </div>
+    </>
+  );
+}
+
+function useBox() {
+  const [el, setEl] = useState<HTMLDivElement | null>(null);
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  useEffect(() => {
+    if (!el) return;
+    const ro = new ResizeObserver(([e]) => setSize({ w: e.contentRect.width, h: e.contentRect.height }));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [el]);
+  return [setEl, size] as const;
+}
+
 const GamePage: React.FC = () => {
-  const { wallet } = useWallet();
+  const { reload } = useWallet();
   const [info, setInfo] = useState<DayInfo | null>(null);
   const [error, setError] = useState('');
   const [top, setTop] = useState<Top | null>(null);
@@ -259,9 +389,12 @@ const GamePage: React.FC = () => {
   const [now, setNow] = useState(Date.now() / 1000);
   const [intro, setIntro] = useState(() => localStorage.getItem(INTRO_KEY) !== '1');
   const [muted, setMuted] = useState(sound.muted());
+  const [side, setSide] = useState(false);
   const [practiceDone, setPracticeDone] = useState<Record<number, number>>({});
+  const [boxRef, box] = useBox();
   const onlineRef = useRef(0);
   const reloading = useRef(false);
+  const timers = useRef<number[]>([]);
 
   const load = useCallback(async () => {
     try {
@@ -311,8 +444,12 @@ const GamePage: React.FC = () => {
       loadTop();
     })();
     const t = setInterval(() => setNow(Date.now() / 1000), 1000);
-    const tt = setInterval(() => { loadTop(); flushPending(); }, 60_000);
-    return () => { clearInterval(t); clearInterval(tt); };
+    const tt = setInterval(() => { load(); loadTop(); flushPending(); }, 60_000);
+    return () => {
+      clearInterval(t);
+      clearInterval(tt);
+      timers.current.forEach(x => clearTimeout(x));
+    };
   }, [load, loadTop, flushPending]);
 
   useEffect(() => {
@@ -346,7 +483,10 @@ const GamePage: React.FC = () => {
   const scores = info?.me?.levels || {};
   const doneStars = (i: number) => Math.max(scores[String(i)]?.stars || 0, practiceDone[i] || 0);
   const unlocked = (i: number) => i === 0 || doneStars(i - 1) > 0;
-  const lowBalance = info && wallet ? wallet.balance_uegoc < info.min_balance_uegoc : false;
+
+  function later(fn: () => void, ms: number) {
+    timers.current.push(window.setTimeout(fn, ms));
+  }
 
   async function finish(l: Level, moves: number[]) {
     if (!info) return;
@@ -364,8 +504,19 @@ const GamePage: React.FC = () => {
     try {
       const r = await invoke<SolveResult>('game_solve', { day: info.day, level: l.id, moves });
       setInfo(prev => (prev ? { ...prev, me: r.me } : prev));
-      setResult({ level: l.id, stars: r.stars, points: r.points, improved: r.improved, practice: false, me: r.me });
+      const coins = r.payout?.uegoc || null;
+      const note = r.coins === 'cap_reached'
+        ? "You reached today's coin limit. Points still count for the top list."
+        : r.coins === 'pot_empty'
+          ? "Today's coins are all given out. New coins at 00:00 UTC."
+          : null;
+      setResult({ level: l.id, stars: r.stars, points: r.points, improved: r.improved, practice: false, me: r.me, coins, note });
+      if (coins) sound.online(5);
       loadTop();
+      load();
+      if (coins) {
+        for (const s of [6, 15, 30]) later(() => { load(); loadTop(); reload(); }, s * 1000);
+      }
     } catch (e: any) {
       const msg = String(e?.message || e);
       if (/network|timed out|connect|error sending/i.test(msg)) {
@@ -427,6 +578,7 @@ const GamePage: React.FC = () => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); }
       if (e.key.toLowerCase() === 'r' && !e.ctrlKey && !e.metaKey && !(e.target instanceof HTMLInputElement)) restart();
+      if (e.key === 'Escape') setSide(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -434,7 +586,7 @@ const GamePage: React.FC = () => {
 
   if (!info) {
     return (
-      <div className="nl-root min-h-full p-8 flex items-center justify-center">
+      <div className="nl-root h-full p-8 flex items-center justify-center" style={{ background: '#050806' }}>
         <style>{STYLES}</style>
         <div className="nl-panel p-8 max-w-md text-center">
           <div className="text-2xl font-bold text-white">Node Link</div>
@@ -453,57 +605,44 @@ const GamePage: React.FC = () => {
   }
 
   const me = info.me;
-  const pot = egoc(info.pot_uegoc, 0);
+  const earned = earnedOf(me);
+  const rate = info.points_per_egoc ?? 100;
   const tapsNow = prog?.moves.length || 0;
   const best = level ? scores[String(level.id)] : undefined;
   const starsNow = level ? starsFor(Math.max(tapsNow, 1), level.par) : 0;
-  const myShare = me && info.total_points > 0 ? me.points / info.total_points : 0;
-  const dayPoints = me?.points || 0;
+  const waiting = info.open && me?.history?.[0]?.status === 'low_balance';
+
+  const pad = 30;
+  const aspect = level ? (level.w * 100 + 12) / (level.h * 100 + 12) : 1;
+  const fit = level && box.w > 0 && box.h > 0
+    ? Math.max(140, Math.min(box.w - pad, (box.h - pad) * aspect, level.w * 96))
+    : 0;
 
   return (
-    <div className="nl-root min-h-full p-6 text-[#e6f4ec]" style={{ background: 'radial-gradient(ellipse at 20% 0%, rgba(94,234,212,.06), transparent 50%), radial-gradient(ellipse at 90% 10%, rgba(182,243,106,.07), transparent 45%), #050806' }}>
+    <div className="nl-root h-full flex flex-col overflow-hidden px-6 py-4 text-[#e6f4ec]" style={{ background: 'radial-gradient(ellipse at 20% 0%, rgba(94,234,212,.06), transparent 50%), radial-gradient(ellipse at 90% 10%, rgba(182,243,106,.07), transparent 45%), #050806' }}>
       <style>{STYLES}</style>
-      {intro && <Intro pot={pot} onClose={() => { localStorage.setItem(INTRO_KEY, '1'); setIntro(false); }} />}
+      {intro && <Intro rate={rate} cap={egoc(info.cap_uegoc, 0)} onClose={() => { localStorage.setItem(INTRO_KEY, '1'); setIntro(false); }} />}
 
-      <div className="max-w-[1180px] mx-auto">
-        <div className="flex flex-wrap items-end justify-between gap-4">
+      <div className="max-w-[1320px] w-full mx-auto flex-1 min-h-0 flex flex-col">
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <div className="text-xs tracking-[.3em] text-lime-300/80 font-semibold">DAILY PUZZLE · {info.net.toUpperCase()}</div>
-            <h1 className="text-3xl font-black text-white mt-1">Node <span style={{ color: '#b6f36a' }}>Link</span></h1>
+            <div className="text-[11px] tracking-[.3em] text-lime-300/80 font-semibold">DAILY PUZZLE · {info.net.toUpperCase()}</div>
+            <div className="flex items-baseline gap-3">
+              <h1 className="text-2xl font-black text-white">Node <span style={{ color: '#b6f36a' }}>Link</span></h1>
+              <span className="text-xs text-[#7d968a]">New in <span className="tabular-nums text-[#cfe9d8]">{clock(info.ends_at - now)}</span></span>
+            </div>
           </div>
-          <div className="flex flex-wrap gap-2">
-            <div className="nl-glass px-4 py-2.5">
-              <div className="text-[11px] text-[#7d968a]">Today</div>
-              <div className="text-lg font-bold text-white tabular-nums">{dayPoints.toLocaleString('en-US')} <span className="text-xs text-[#7d968a]">pts</span></div>
-            </div>
-            <div className="nl-glass px-4 py-2.5">
-              <div className="text-[11px] text-[#7d968a]">Your share</div>
-              <div className="text-lg font-bold text-lime-300 tabular-nums">≈ {egoc(me?.est_uegoc || 0)} <span className="text-xs text-[#7d968a]">EGOC</span></div>
-            </div>
-            <div className="nl-glass px-4 py-2.5">
-              <div className="text-[11px] text-[#7d968a]">Streak</div>
-              <div className="text-lg font-bold text-white"><span className="nl-flame">🔥</span> {me?.streak || 0}d <span className="text-xs text-amber-300">+{me?.bonus_pct || 0}%</span></div>
-            </div>
-            <div className="nl-glass px-4 py-2.5">
-              <div className="text-[11px] text-[#7d968a]">New levels in</div>
-              <div className="text-lg font-bold text-white tabular-nums">{clock(info.ends_at - now)}</div>
-            </div>
+          <div className="flex flex-wrap items-stretch gap-2">
+            <Stat label="WON TODAY"><span className="text-lime-300">+{egoc(earned)}</span> <span className="text-[11px] text-[#7d968a]">EGOC</span></Stat>
+            <Stat label="RANK">{me?.rank ? `#${me.rank}` : '-'} <span className="text-[11px] text-[#7d968a]">of {info.players}</span></Stat>
+            <Stat label="POINTS">{(me?.points || 0).toLocaleString('en-US')}</Stat>
+            <Stat label="STREAK"><span className="nl-flame">🔥</span> {me?.streak || 0}d <span className="text-[11px] text-amber-300">+{me?.bonus_pct || 0}%</span></Stat>
+            <button className="nl-ghost px-3 lg:hidden" title="Coins and high scores" onClick={() => setSide(true)}>🏆</button>
             <button className="nl-ghost px-3" title={muted ? 'Sound off' : 'Sound on'} onClick={() => { sound.setMuted(!muted); setMuted(!muted); }}>{muted ? '🔇' : '🔊'}</button>
           </div>
         </div>
 
-        {!info.open && (
-          <div className="mt-4 nl-glass px-4 py-3 text-sm text-amber-200">
-            Points and coins are not open on {info.net} yet. You can play the levels for practice.
-          </div>
-        )}
-        {info.open && lowBalance && (
-          <div className="mt-4 nl-glass px-4 py-3 text-sm text-amber-200">
-            Hold at least {egoc(info.min_balance_uegoc, 0)} EGOC in this wallet at midnight UTC to get your coins. You collect points either way.
-          </div>
-        )}
-
-        <div className="mt-5 nl-panel px-5 py-4">
+        <div className="shrink-0 mt-3 nl-panel px-4 py-2.5">
           <div className="flex items-center gap-1 overflow-x-auto">
             {info.levels.map((l, i) => {
               const s = doneStars(i);
@@ -511,25 +650,25 @@ const GamePage: React.FC = () => {
               const current = i === idx;
               return (
                 <React.Fragment key={l.id}>
-                  {i > 0 && <div className="h-[3px] min-w-[14px] flex-1 rounded-full" style={{ background: doneStars(i - 1) ? 'linear-gradient(90deg,#5eead4,#b6f36a)' : '#1b2822' }} />}
+                  {i > 0 && <div className="h-[3px] min-w-[10px] flex-1 rounded-full" style={{ background: doneStars(i - 1) ? 'linear-gradient(90deg,#5eead4,#b6f36a)' : '#1b2822' }} />}
                   <button
                     disabled={!open}
                     onClick={() => go(i)}
-                    className="nl-node flex flex-col items-center gap-1 shrink-0 disabled:opacity-40"
+                    title={`Level ${i + 1} · ${l.w}×${l.h}`}
+                    className="nl-node flex flex-col items-center gap-0.5 shrink-0 disabled:opacity-40"
                   >
                     <div
-                      className="h-11 w-11 rounded-2xl flex items-center justify-center font-black text-sm"
+                      className="h-9 w-9 rounded-xl flex items-center justify-center font-black text-sm"
                       style={{
                         background: s ? 'linear-gradient(180deg,#c7f784,#9ad94f)' : current ? '#13201a' : '#0d1411',
                         color: s ? '#0a1206' : '#cfe9d8',
                         border: current ? '2px solid #b6f36a' : '1px solid #22322a',
-                        boxShadow: current ? '0 0 24px -4px rgba(182,243,106,.6)' : undefined,
+                        boxShadow: current ? '0 0 20px -4px rgba(182,243,106,.6)' : undefined,
                       }}
                     >
                       {open ? i + 1 : '🔒'}
                     </div>
-                    <Stars n={s} size={10} />
-                    <div className="text-[10px] text-[#5f786c]">{l.w}×{l.h}</div>
+                    <Stars n={s} size={9} />
                   </button>
                 </React.Fragment>
               );
@@ -537,30 +676,34 @@ const GamePage: React.FC = () => {
           </div>
         </div>
 
-        <div className="mt-5 grid gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
-          <div>
+        <div className="mt-3 flex-1 min-h-0 grid gap-4 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_310px]">
+          <div className="min-h-0 flex flex-col">
             {level && prog && (
               <>
-                <div className="flex items-center justify-between mb-3">
+                <div className="shrink-0 flex items-center justify-between mb-2">
                   <div>
-                    <div className="text-white font-bold text-lg">Level {level.id + 1}</div>
+                    <div className="text-white font-bold">Level {level.id + 1} <span className="text-xs font-normal text-[#5f786c]">{level.w}×{level.h}</span></div>
                     <div className="text-xs text-[#7d968a]">
                       Computers online {online}/{leaves.length}
                       {best && <> · best <Stars n={best.stars} size={10} /> {best.points} pts</>}
                     </div>
                   </div>
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-2">
                     <div className="text-right">
-                      <div className="text-xs text-[#7d968a]">Taps · 3★ up to {starLimits(level.par).three}</div>
-                      <div className="font-bold tabular-nums text-white">{tapsNow} <span className="ml-1"><Stars n={tapsNow === 0 ? 3 : starsNow} size={11} /></span></div>
+                      <div className="text-[11px] text-[#7d968a]">Taps · 3★ up to {starLimits(level.par).three}</div>
+                      <div className="font-bold tabular-nums text-white leading-tight">{tapsNow} <span className="ml-1"><Stars n={tapsNow === 0 ? 3 : starsNow} size={11} /></span></div>
                     </div>
-                    <button className="nl-ghost px-3 py-2 text-sm" onClick={undo} title="Undo (Ctrl+Z)">↶</button>
-                    <button className="nl-ghost px-3 py-2 text-sm" onClick={restart} title="Restart (R)">⟲</button>
+                    <button className="nl-ghost px-3 py-1.5 text-sm" onClick={undo} title="Undo (Ctrl+Z)">↶</button>
+                    <button className="nl-ghost px-3 py-1.5 text-sm" onClick={restart} title="Restart (R)">⟲</button>
                   </div>
                 </div>
-                <div className="nl-bar mb-3"><div style={{ width: `${leaves.length ? (online / leaves.length) * 100 : 0}%` }} /></div>
-                <div className={`nl-board-wrap ${solved ? 'nl-done' : ''}`} style={{ maxWidth: Math.min(720, level.w * 90 + 28, Math.round((600 * level.w) / level.h) + 28), margin: '0 auto' }}>
-                  <Board level={level} turns={prog.turns} dist={dist} solved={solved} wave={wave} onTap={tap} />
+                <div className="nl-bar shrink-0 mb-2"><div style={{ width: `${leaves.length ? (online / leaves.length) * 100 : 0}%` }} /></div>
+                <div ref={boxRef} className="relative flex-1 min-h-0 flex items-center justify-center">
+                  {fit > 0 && (
+                    <div className={`nl-board-wrap ${solved ? 'nl-done' : ''}`} style={{ width: fit + pad }}>
+                      <Board level={level} turns={prog.turns} dist={dist} solved={solved} wave={wave} onTap={tap} />
+                    </div>
+                  )}
                   {result && result.level === level.id && (
                     <ResultCard
                       r={result}
@@ -573,81 +716,42 @@ const GamePage: React.FC = () => {
                     />
                   )}
                 </div>
-                {solved && !result ? (
-                  <div className="mt-4 flex justify-center gap-2">
-                    <button className="nl-ghost px-5 py-2.5 text-sm" onClick={restart}>Play again for more stars</button>
-                    {idx < info.levels.length - 1 && <button className="nl-btn px-5 py-2.5 text-sm" onClick={() => go(idx + 1)}>Next level →</button>}
-                  </div>
-                ) : (
-                  <div className="mt-3 text-center text-xs text-[#5f786c]">
-                    Tap tiles to turn them. Connect every computer to the core. Ctrl+Z undoes, R restarts.
-                  </div>
-                )}
+                <div className="shrink-0 h-12 mt-2 flex items-center justify-center">
+                  {solved && !result ? (
+                    <div className="flex justify-center gap-2">
+                      <button className="nl-ghost px-5 py-2 text-sm" onClick={restart}>Play again for more stars</button>
+                      {idx < info.levels.length - 1 && <button className="nl-btn px-5 py-2 text-sm" onClick={() => go(idx + 1)}>Next level →</button>}
+                    </div>
+                  ) : !info.open ? (
+                    <div className="text-center text-xs text-amber-200">Practice: points and coins are not open on {info.net} yet.</div>
+                  ) : waiting ? (
+                    <div className="text-center text-xs text-amber-200">
+                      Coins need {egoc(info.min_balance_uegoc, 0)} EGOC in your wallet. They are paid on your next win once you have it.
+                    </div>
+                  ) : (
+                    <div className="text-center text-xs text-[#5f786c]">
+                      Tap tiles to turn them. Connect every computer to the core. Every win pays EGOC. Ctrl+Z undoes, R restarts.
+                    </div>
+                  )}
+                </div>
               </>
             )}
           </div>
 
-          <div className="space-y-4">
-            <div className="nl-panel p-5">
-              <div className="text-xs tracking-[.2em] text-[#7d968a] font-semibold">TODAY'S POT</div>
-              <div className="mt-1 text-3xl font-black text-white">{pot} <span className="text-base text-lime-300">EGOC</span></div>
-              <div className="text-xs text-[#7d968a] mt-1">Split by points at 00:00 UTC · max {egoc(info.cap_uegoc, 0)} EGOC per wallet</div>
-              <div className="mt-4 grid grid-cols-2 gap-2">
-                <div className="nl-glass p-3">
-                  <div className="text-[11px] text-[#7d968a]">Players</div>
-                  <div className="font-bold text-white">{info.players}</div>
-                </div>
-                <div className="nl-glass p-3">
-                  <div className="text-[11px] text-[#7d968a]">All points</div>
-                  <div className="font-bold text-white tabular-nums">{info.total_points.toLocaleString('en-US')}</div>
-                </div>
-              </div>
-              <div className="mt-3 text-xs text-[#7d968a]">Your part of today's points</div>
-              <div className="nl-bar mt-1"><div style={{ width: `${Math.min(100, myShare * 100)}%` }} /></div>
-            </div>
-
-            <div className="nl-panel p-5">
-              <div className="flex items-center justify-between">
-                <div className="text-xs tracking-[.2em] text-[#7d968a] font-semibold">TOP PLAYERS TODAY</div>
-                <div className="text-[11px] text-[#5f786c]">{dayLabel(info.day)}</div>
-              </div>
-              <div className="mt-3 space-y-1.5">
-                {(top?.top || []).slice(0, 10).map((p, i) => {
-                  const mine = me && p.address === me.address;
-                  return (
-                    <div key={p.address} className="flex items-center gap-3 rounded-xl px-2.5 py-1.5" style={{ background: mine ? 'rgba(182,243,106,.1)' : 'transparent', border: mine ? '1px solid rgba(182,243,106,.35)' : '1px solid transparent' }}>
-                      <div className="w-5 text-center text-sm">{['🥇', '🥈', '🥉'][i] || <span className="text-[#5f786c]">{i + 1}</span>}</div>
-                      <div className="flex-1 font-mono text-xs text-[#cfe9d8] truncate">{mine ? 'You' : shortAddr(p.address)}</div>
-                      <div className="text-sm font-bold tabular-nums text-white">{p.points.toLocaleString('en-US')}</div>
-                    </div>
-                  );
-                })}
-                {!top?.top?.length && <div className="text-sm text-[#5f786c]">No one has played today yet. Be the first.</div>}
-              </div>
-            </div>
-
-            <div className="nl-panel p-5">
-              <div className="text-xs tracking-[.2em] text-[#7d968a] font-semibold">YOUR POINTS → EGOC</div>
-              <div className="mt-3 space-y-1.5">
-                {(me?.history || []).map(h => (
-                  <div key={h.day} className="flex items-center justify-between text-sm">
-                    <div className="text-[#9fb8ab]">{dayLabel(h.day)}</div>
-                    <div className="text-[#7d968a] tabular-nums">{h.points.toLocaleString('en-US')} pts</div>
-                    <div className="tabular-nums font-semibold">
-                      {h.status === 'paid' && <span className="text-lime-300">+{egoc(h.uegoc)} EGOC</span>}
-                      {(h.status === 'sent' || h.status === 'todo') && <span className="text-[#5eead4]">Sending {egoc(h.uegoc)}…</span>}
-                      {h.status === 'low_balance' && <span className="text-amber-300 text-xs">Wallet under {egoc(info.min_balance_uegoc, 0)} EGOC</span>}
-                      {h.status === 'too_small' && <span className="text-[#5f786c] text-xs">Share too small</span>}
-                      {h.status === 'unfunded' && <span className="text-amber-300 text-xs">Pot was empty</span>}
-                    </div>
-                  </div>
-                ))}
-                {!me?.history?.length && <div className="text-sm text-[#5f786c]">Your coins show up here the day after you play.</div>}
-              </div>
-            </div>
+          <div className="hidden lg:flex min-h-0 flex-col gap-3">
+            <SidePanel info={info} top={top} />
           </div>
         </div>
       </div>
+
+      {side && (
+        <div className="nl-fade fixed inset-0 z-40 flex items-center justify-center bg-black/70 backdrop-blur-sm p-6" onClick={() => setSide(false)}>
+          <div className="relative w-full max-w-sm h-[min(640px,85vh)] flex flex-col gap-3 nl-rise" onClick={e => e.stopPropagation()}>
+            <button className="absolute -top-3 -right-3 z-10 h-8 w-8 rounded-full bg-[#132019] border border-[#2a3b33] text-[#cfe9d8]" onClick={() => setSide(false)}>✕</button>
+            <SidePanel info={info} top={top} />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Outlet, NavLink, useNavigate } from 'react-router-dom';
+import { Outlet, NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { invoke } from '@tauri-apps/api/tauri';
 import { listen } from '@tauri-apps/api/event';
 import { open as openUrl } from '@tauri-apps/api/shell';
@@ -11,25 +11,75 @@ import PasswordRules from './PasswordRules';
 import { passwordProblem } from '../lib/password';
 import { useAppVersion, formatVersion } from '../lib/version';
 
-const NAV_ITEMS = [
+type NavPage = { path: string; label: string; icon: string };
+type NavItem = NavPage & { desc: string; pages?: NavPage[] };
+
+const NAV_ITEMS: NavItem[] = [
   { path: '/wallet',    label: 'Wallet',    icon: '💰', desc: 'Send & receive' },
   { path: '/p2p',       label: 'P2P Trade', icon: '🤝', desc: 'Buy & sell with escrow' },
-  { path: '/storage',   label: 'Storage',   icon: '🗄️', desc: 'Decentralized files' },
+  { path: '/storage',   label: 'Storage',   icon: '🗄️', desc: 'Files & coverage', pages: [
+    { path: '/storage',  label: 'Storage',  icon: '🗄️' },
+    { path: '/coverage', label: 'Coverage', icon: '📡' },
+  ] },
   { path: '/earnings',  label: 'Earn',      icon: '📈', desc: 'Rewards & DRS' },
   { path: '/play',      label: 'Play',      icon: '🎮', desc: 'Node Link · daily EGOC' },
   { path: '/staking',   label: 'Stake',     icon: '🔒', desc: 'Lock & earn' },
-  { path: '/coverage',  label: 'Coverage',  icon: '📡', desc: 'PoC network' },
-  { path: '/egosafe',   label: 'EgoSafe',   icon: '🔐', desc: 'Encrypted sharing' },
-  { path: '/messenger', label: 'Messages',  icon: '💬', desc: 'P2P encrypted chat' },
+  { path: '/messenger', label: 'Messages',  icon: '💬', desc: 'Chat & EgoSafe', pages: [
+    { path: '/messenger', label: 'Messages', icon: '💬' },
+    { path: '/egosafe',   label: 'EgoSafe',  icon: '🔐' },
+  ] },
   { path: '/explorer',  label: 'Explorer',  icon: '🔍', desc: 'Blocks & txs' },
-  { path: '/contracts', label: 'Contracts', icon: '📜', desc: 'Deploy & interact' },
-  { path: '/ide',       label: 'dApp IDE',  icon: '🧑‍💻', desc: 'Write & deploy contracts' },
+  { path: '/contracts', label: 'Contracts', icon: '📜', desc: 'Contracts & dApp IDE', pages: [
+    { path: '/contracts', label: 'Contracts', icon: '📜' },
+    { path: '/ide',       label: 'dApp IDE',  icon: '🧑‍💻' },
+  ] },
   { path: '/market',      label: 'Market',      icon: '📊', desc: 'Prices & charts' },
   { path: '/hosting',     label: 'Hosting',     icon: '🌐', desc: 'Web3 sites' },
   { path: '/compute',     label: 'Compute',     icon: '🖥️', desc: 'Rent · CPU/GPU/RAM' },
   { path: '/governance',  label: 'Governance',  icon: '🗳️', desc: 'DAO voting' },
   { path: '/settings',    label: 'Settings',    icon: '⚙️',  desc: 'Preferences' },
 ];
+
+const onPath = (pathname: string, path: string) => pathname === path || pathname.startsWith(path + '/');
+
+const groupOf = (pathname: string) =>
+  NAV_ITEMS.find(item => (item.pages ?? [item]).some(p => onPath(pathname, p.path)));
+
+const LAST_TAB_KEY = 'nav.lastTab.';
+
+const GroupTabs: React.FC<{ unread: number }> = ({ unread }) => {
+  const { pathname } = useLocation();
+  const group = groupOf(pathname);
+  useEffect(() => {
+    if (group?.pages) localStorage.setItem(LAST_TAB_KEY + group.path, pathname);
+  }, [group, pathname]);
+  if (!group?.pages) return null;
+  return (
+    <div className="shrink-0 flex items-center gap-1 px-4 pt-3 pb-2 border-b border-gray-800 bg-gray-900">
+      {group.pages.map(p => {
+        const active = onPath(pathname, p.path);
+        return (
+          <NavLink
+            key={p.path}
+            to={p.path}
+            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-sm font-medium transition ${
+              active ? 'bg-blue-600 text-white shadow shadow-blue-600/20' : 'text-gray-400 hover:bg-gray-800 hover:text-white'
+            }`}
+          >
+            <span>{p.icon}</span>
+            <span>{p.label}</span>
+            {p.path === '/messenger' && unread > 0 && (
+              <span className="bg-red-500 text-white text-[10px] font-bold leading-none rounded-full px-1.5 py-1 min-w-[18px] text-center">
+                {unread > 99 ? '99+' : unread}
+              </span>
+            )}
+          </NavLink>
+        );
+      })}
+    </div>
+  );
+};
+
 
 function truncAddr(addr: string): string {
   if (addr.length <= 14) return addr;
@@ -489,6 +539,7 @@ const Layout: React.FC = () => {
   const appVersion = useAppVersion();
   const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const [unreadCount, setUnreadCount] = useState(0);
   const { wallet } = useWallet();
   const [guideOpen, setGuideOpen] = useState(false);
@@ -541,29 +592,33 @@ const Layout: React.FC = () => {
 
         {}
         <nav className="flex-1 p-2 space-y-0.5 overflow-y-auto">
-          {NAV_ITEMS.map(item => (
-            <NavLink
-              key={item.path}
-              to={item.path}
-              className={({ isActive }) =>
-                `flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm transition-all duration-150 group ${
-                  isActive
+          {NAV_ITEMS.map(item => {
+            const active = groupOf(pathname) === item;
+            const target = item.pages ? (localStorage.getItem(LAST_TAB_KEY + item.path) || item.path) : item.path;
+            const unread = (item.pages ?? [item]).some(p => p.path === '/messenger');
+            return (
+              <NavLink
+                key={item.path}
+                to={target}
+                title={item.desc}
+                className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm transition-all duration-150 group ${
+                  active
                     ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/20'
                     : 'text-gray-400 hover:bg-gray-700 hover:text-white'
-                }`
-              }
-            >
-              <span className="text-base w-5 text-center">{item.icon}</span>
-              <div className="min-w-0 flex-1 flex items-center justify-between gap-2">
-                <div className="font-medium leading-tight">{item.label}</div>
-                {item.path === '/messenger' && unreadCount > 0 && (
-                  <span className="shrink-0 bg-red-500 text-white text-[10px] font-bold leading-none rounded-full px-1.5 py-1 min-w-[18px] text-center">
-                    {unreadCount > 99 ? '99+' : unreadCount}
-                  </span>
-                )}
-              </div>
-            </NavLink>
-          ))}
+                }`}
+              >
+                <span className="text-base w-5 text-center">{item.icon}</span>
+                <div className="min-w-0 flex-1 flex items-center justify-between gap-2">
+                  <div className="font-medium leading-tight">{item.label}</div>
+                  {unread && unreadCount > 0 && (
+                    <span className="shrink-0 bg-red-500 text-white text-[10px] font-bold leading-none rounded-full px-1.5 py-1 min-w-[18px] text-center">
+                      {unreadCount > 99 ? '99+' : unreadCount}
+                    </span>
+                  )}
+                </div>
+              </NavLink>
+            );
+          })}
         </nav>
 
         {}
@@ -599,10 +654,13 @@ const Layout: React.FC = () => {
       </aside>
 
       {}
-      <main className="flex-1 overflow-auto min-w-0">
-        <UpdateBanner />
-        <AuthenticatorReminder />
-        <Outlet />
+      <main className="flex-1 min-w-0 flex flex-col overflow-hidden">
+        <GroupTabs unread={unreadCount} />
+        <div className="flex-1 min-h-0 overflow-auto">
+          <UpdateBanner />
+          <AuthenticatorReminder />
+          <Outlet />
+        </div>
       </main>
       <EarnGuide open={guideOpen} onClose={closeGuide} />
       </div>

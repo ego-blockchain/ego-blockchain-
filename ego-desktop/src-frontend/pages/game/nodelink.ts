@@ -15,6 +15,7 @@ export interface LevelScore {
 
 export interface Payout {
   day: number;
+  level?: number | null;
   points: number;
   uegoc: number;
   status: string;
@@ -23,28 +24,39 @@ export interface Payout {
 
 export interface Me {
   address: string;
+  rank?: number | null;
   points: number;
   streak: number;
   bonus_pct: number;
   est_uegoc: number;
+  earned_uegoc?: number;
+  cap_left_uegoc?: number;
   levels: Record<string, LevelScore>;
   history: Payout[];
 }
 
 export interface DayInfo {
   net: string;
+  mode?: string;
   open: boolean;
   opens_at: number;
   day: number;
   ends_at: number;
   game_wallet: string;
   pot_uegoc: number;
+  left_uegoc?: number;
   cap_uegoc: number;
+  points_per_egoc?: number;
   min_balance_uegoc: number;
   players: number;
   total_points: number;
   levels: Level[];
   me: Me | null;
+}
+
+export interface Granted {
+  uegoc: number;
+  status: string;
 }
 
 export interface SolveResult {
@@ -54,13 +66,21 @@ export interface SolveResult {
   stars: number;
   points: number;
   improved: boolean;
+  payout?: Granted | null;
+  coins?: string | null;
   me: Me;
+}
+
+export interface Ranked {
+  address: string;
+  points: number;
+  uegoc?: number;
 }
 
 export interface Top {
   day: number;
-  top: { address: string; points: number }[];
-  yesterday: { address: string; points: number; uegoc: number }[];
+  top: Ranked[];
+  yesterday: Ranked[];
 }
 
 const DIRS = [
@@ -138,5 +158,9 @@ export function egoc(uegoc: number, digits = 2): string {
 }
 
 export function shortAddr(a: string): string {
-  return a.length > 16 ? `${a.slice(0, 9)}…${a.slice(-5)}` : a;
+  return a.length > 14 ? `${a.slice(0, 6)}...${a.slice(-5)}` : a;
+}
+
+export function earnedOf(me: Me | null | undefined): number {
+  return me ? (me.earned_uegoc ?? me.est_uegoc ?? 0) : 0;
 }
