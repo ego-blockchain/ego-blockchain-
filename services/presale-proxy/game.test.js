@@ -143,6 +143,14 @@ test('every won level pays its coins right away, once, from the game wallet', as
   assert.strictEqual(info.levels.length, 10);
   assert.ok(info.levels.every(l => !('answer' in l)));
   assert.strictEqual(info.me.earned_uegoc, g.coinsFor(a0 + a1, 100));
+  assert.strictEqual(info.me.rank, 1);
+  assert.strictEqual(game.dayInfo('testnet', B).me.rank, 2);
+  assert.strictEqual(game.dayInfo('testnet', wallet('99')).me.rank, null);
+  const board = game.top('testnet');
+  assert.strictEqual(board.top[0].address, A);
+  assert.strictEqual(board.top[0].points, a0 + a1);
+  assert.strictEqual(board.top[0].uegoc, g.coinsFor(a0 + a1, 100));
+  assert.strictEqual(board.top.length, 3);
   assert.strictEqual(info.left_uegoc, 1000 * U - g.coinsFor(a0 + a1, 100) - 2 * g.coinsFor(a0, 100));
 
   await game.tick();

@@ -456,13 +456,21 @@ function createGame(opts = {}) {
       }));
   }
 
+  function ranking(dd) {
+    return Object.entries(dd.scores || {})
+      .map(([address, lv]) => ({ address, points: pointsOf(lv), uegoc: (dd.owed || {})[address] || 0 }))
+      .sort((a, b) => b.points - a.points || b.uegoc - a.uegoc || (a.address < b.address ? -1 : 1));
+  }
+
   function me(net, address, day) {
     const n = nets[net];
     const dd = n.state.days[day] || {};
     const scores = (dd.scores || {})[address] || {};
     const earned = (dd.owed || {})[address] || 0;
+    const place = ranking(dd).findIndex(r => r.address === address);
     return {
       address,
+      rank: place >= 0 ? place + 1 : null,
       points: pointsOf(scores),
       streak: streak(n, address, day),
       bonus_pct: bonusPct(n, address, day),
@@ -575,9 +583,7 @@ function createGame(opts = {}) {
   function top(net) {
     const n = nets[net];
     const today = dayOf(clock());
-    const scores = (n.state.days[today] || {}).scores || {};
-    const list = Object.entries(scores).map(([address, lv]) => ({ address, points: pointsOf(lv) }))
-      .sort((a, b) => b.points - a.points).slice(0, 20);
+    const list = ranking(n.state.days[today] || {}).slice(0, 20);
     const y = n.state.days[today - 1] || {};
     const yesterday = Object.entries(y.owed || {}).filter(([, u]) => u > 0)
       .map(([address, uegoc]) => ({ address, points: pointsOf((y.scores || {})[address]), uegoc }))
