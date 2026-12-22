@@ -69,11 +69,11 @@ test('a solve is checked by replaying the taps, and stars follow the number of t
   assert.strictEqual(g.pointsFor(level, 1, 20), Math.round(10 * level.tiles.length * 1.2));
 });
 
-test('the pot is split by points with a cap per wallet', () => {
-  assert.strictEqual(g.share(1000 * U, 300, 1000, 1000 * U), 300 * U);
-  assert.strictEqual(g.share(1000 * U, 900, 1000, 50 * U), 50 * U);
-  assert.strictEqual(g.share(1000 * U, 0, 1000, 50 * U), 0);
-  assert.strictEqual(g.share(1000 * U, 5, 0, 50 * U), 0);
+test('points turn into coins at a fixed rate', () => {
+  assert.strictEqual(g.coinsFor(100, 100), 1 * U);
+  assert.strictEqual(g.coinsFor(410, 100), 4.1 * U);
+  assert.strictEqual(g.coinsFor(0, 100), 0);
+  assert.strictEqual(g.coinsFor(50, 0), 0);
 });
 
 function fakeChain(balances) {
@@ -99,10 +99,11 @@ function newGame(dir, chain, clock, extra = {}) {
     env: { GAME_SEED_TESTNET: '11'.repeat(32), GAME_POT_EGOC_TESTNET: '1000', GAME_CAP_PCT_TESTNET: '100', GAME_MIN_BALANCE_EGOC_TESTNET: '100', ...extra },
     rpc: { testnet: chain.rpc },
     now: () => clock.t,
+    autoSend: false,
   });
 }
 
-test('points from the day become coins after midnight, once, from the game wallet', async () => {
+test('every won level pays its coins right away, once, from the game wallet', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ego-game-'));
   const A = wallet('a1');
   const B = wallet('b2');
@@ -117,71 +118,77 @@ test('points from the day become coins after midnight, once, from the game walle
   assert.strictEqual(r1.code, 200, JSON.stringify(r1.body));
   assert.strictEqual(r1.body.stars, 3);
   const a0 = r1.body.points;
-  const worse = game.solve({ net: 'testnet', address: A, day: DAY, level: 0, moves: solution(levels[0]).concat([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) }, 'ip1');
+  assert.deepStrictEqual(r1.body.payout, { uegoc: g.coinsFor(a0, 100), status: 'queued' });
+  const worse = game.solve({ net: 'testnet', address: A, day: DAY, level: 0, moves: solution(levels[0]).concat(new Array(40).fill(0)) }, 'ip1');
   assert.strictEqual(worse.body.improved, false, 'only the best try counts');
+  assert.strictEqual(worse.body.payout, null, 'a worse try pays nothing more');
   assert.strictEqual(worse.body.me.points, a0);
-  game.solve({ net: 'testnet', address: A, day: DAY, level: 1, moves: solution(levels[1]) }, 'ip1');
+  const r2 = game.solve({ net: 'testnet', address: A, day: DAY, level: 1, moves: solution(levels[1]) }, 'ip1');
+  const a1 = r2.body.points;
+  assert.strictEqual(r2.body.payout.uegoc, g.coinsFor(a0 + a1, 100) - g.coinsFor(a0, 100));
   game.solve({ net: 'testnet', address: B, day: DAY, level: 0, moves: solution(levels[0]) }, 'ip2');
   game.solve({ net: 'testnet', address: C, day: DAY, level: 0, moves: solution(levels[0]) }, 'ip3');
 
   assert.strictEqual(game.solve({ net: 'testnet', address: 'egot1nope', day: DAY, level: 0, moves: [0] }, 'ip1').code, 400);
   assert.strictEqual(game.solve({ net: 'testnet', address: A, day: DAY - 1, level: 0, moves: [0] }, 'ip1').code, 409);
   assert.strictEqual(game.solve({ net: 'testnet', address: A, day: DAY, level: 2, moves: [0, 1] }, 'ip1').code, 400);
+  assert.strictEqual(game.solve({ net: 'testnet', address: A, day: DAY, level: 0, moves: [0] }, 'ip1').code, 400);
   assert.strictEqual(game.solve({ net: 'mainnet', address: A, day: DAY, level: 0, moves: [0] }, 'ip1').code, 403, 'mainnet is off without its seed');
 
   const info = game.dayInfo('testnet', A);
   assert.strictEqual(info.open, true);
+  assert.strictEqual(info.mode, 'instant');
+  assert.strictEqual(info.points_per_egoc, 100);
   assert.strictEqual(info.players, 3);
   assert.strictEqual(info.levels.length, 10);
   assert.ok(info.levels.every(l => !('answer' in l)));
-  assert.ok(info.me.est_uegoc > 0);
+  assert.strictEqual(info.me.earned_uegoc, g.coinsFor(a0 + a1, 100));
+  assert.strictEqual(info.left_uegoc, 1000 * U - g.coinsFor(a0 + a1, 100) - 2 * g.coinsFor(a0, 100));
 
   await game.tick();
-  assert.strictEqual(chain.submitted.length, 0, 'nothing is paid before the day ends');
-
-  clock.t = (DAY + 1) * DAY_MS + 6 * 60_000;
-  await game.tick();
-  const plan = game.nets.testnet.state.days[DAY].plan;
-  assert.deepStrictEqual(plan.low, [C], 'a wallet under 100 EGOC collects points but is not paid');
-  assert.strictEqual(plan.payouts.length, 2);
-  const total = plan.total_points;
-  const pa = plan.payouts.find(p => p.address === A);
-  const pb = plan.payouts.find(p => p.address === B);
-  assert.strictEqual(pa.uegoc, Math.floor(1000 * U * pa.points / total));
-  assert.strictEqual(pb.uegoc, Math.floor(1000 * U * pb.points / total));
-  assert.deepStrictEqual(plan.payouts.map(p => p.nonce).sort(), [1, 2]);
-
-  await game.tick();
-  assert.strictEqual(chain.submitted.length, 2);
-  const tx = chain.submitted.find(t => t.to === A);
+  assert.strictEqual(chain.submitted.length, 3, 'A twice and B once; C holds under 100 EGOC');
+  assert.deepStrictEqual(chain.submitted.map(t => t.nonce), [1, 2, 3]);
+  const tx = chain.submitted[0];
   assert.strictEqual(tx.from, gameWallet);
-  assert.strictEqual(tx.amount, pa.uegoc);
+  assert.strictEqual(tx.to, A);
+  assert.strictEqual(tx.amount, g.coinsFor(a0, 100));
   assert.strictEqual(tx.chain_id, 1);
   assert.strictEqual(tx.tx_version, 3);
-  assert.match(tx.memo, /^Node Link day 20000: \d+ points$/);
+  assert.match(tx.memo, /^Node Link level 1: \d+ points$/);
+  const c = game.dayInfo('testnet', C).me;
+  assert.strictEqual(c.history[0].status, 'low_balance');
+  assert.strictEqual(c.earned_uegoc, 0, 'a refused payout goes back to the pot');
 
   await game.tick();
-  assert.strictEqual(chain.submitted.length, 2, 'not sent twice while waiting for a block');
+  assert.strictEqual(chain.submitted.length, 3, 'not sent twice while waiting for a block');
 
-  clock.t += 11 * 60_000;
+  clock.t += 3 * 60_000;
   await game.tick();
-  assert.strictEqual(chain.submitted.length, 4, 'resent after 10 minutes without a block');
-  assert.strictEqual(chain.submitted[2].hash, chain.submitted[0].hash, 'the same transaction, so it can only land once');
+  assert.strictEqual(chain.submitted.length, 6, 'resent after 2 minutes without a block');
+  assert.strictEqual(chain.submitted[3].hash, chain.submitted[0].hash, 'the same transaction, so it can only land once');
 
-  chain.confirmed = 2;
+  chain.confirmed = 3;
   await game.tick();
-  assert.ok(game.nets.testnet.state.days[DAY].closed);
-  assert.strictEqual(chain.submitted.length, 4);
+  assert.strictEqual(chain.submitted.length, 6);
+  const hist = game.dayInfo('testnet', A).me.history;
+  assert.deepStrictEqual(hist.map(h => h.status), ['paid', 'paid']);
+  assert.deepStrictEqual(hist.map(h => h.level), [1, 0]);
+  assert.ok(hist[0].hash);
 
   const again = newGame(dir, chain, clock);
-  const hist = again.dayInfo('testnet', A).me.history;
-  assert.strictEqual(hist[0].day, DAY);
-  assert.strictEqual(hist[0].status, 'paid');
-  assert.strictEqual(hist[0].uegoc, pa.uegoc);
-  assert.ok(hist[0].hash);
-  assert.strictEqual(again.dayInfo('testnet', C).me.history[0].status, 'low_balance');
   await again.tick();
-  assert.strictEqual(chain.submitted.length, 4, 'a restart pays nothing twice');
+  assert.strictEqual(chain.submitted.length, 6, 'a restart pays nothing twice');
+  assert.strictEqual(again.dayInfo('testnet', A).me.history.length, 2);
+
+  chain.balances[C] = 150 * U;
+  clock.t += 2 * 60_000;
+  const back = again.solve({ net: 'testnet', address: C, day: DAY, level: 0, moves: solution(levels[0]) }, 'ip3');
+  assert.strictEqual(back.body.improved, false);
+  assert.strictEqual(back.body.payout.uegoc, g.coinsFor(a0, 100), 'coins held back for a low balance are paid on the next win');
+  await again.tick();
+  assert.strictEqual(chain.submitted.length, 7);
+  assert.strictEqual(chain.submitted[6].nonce, 4);
+  assert.strictEqual(chain.submitted[6].to, C);
   game.stop();
   again.stop();
 });
@@ -202,24 +209,36 @@ test('playing on days in a row adds 10% a day, up to 50%', () => {
   game.stop();
 });
 
-test('a short game wallet pays everyone the same smaller part instead of stopping', async () => {
+test('coins stop at the wallet cap and when the day pot is spent, and wait if the game wallet is short', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ego-game-'));
   const A = wallet('e5');
   const B = wallet('f6');
   const gameWallet = signer.gameAddress('11'.repeat(32), 'testnet');
-  const chain = fakeChain({ [A]: 200 * U, [B]: 200 * U, [gameWallet]: 100 * U });
+  const chain = fakeChain({ [A]: 200 * U, [B]: 200 * U, [gameWallet]: 1000 * U });
   const clock = { t: DAY * DAY_MS + 3600_000 };
-  const game = newGame(dir, chain, clock);
-  const level = g.levelsFor('testnet', DAY)[0];
-  game.solve({ net: 'testnet', address: A, day: DAY, level: 0, moves: solution(level) }, 'ip');
-  game.solve({ net: 'testnet', address: B, day: DAY, level: 0, moves: solution(level) }, 'ip');
-  clock.t = (DAY + 1) * DAY_MS + 6 * 60_000;
+  const game = newGame(dir, chain, clock, { GAME_POT_EGOC_TESTNET: '30', GAME_CAP_PCT_TESTNET: '50', GAME_POINTS_PER_EGOC_TESTNET: '10' });
+  const levels = g.levelsFor('testnet', DAY);
+  const a0 = game.solve({ net: 'testnet', address: A, day: DAY, level: 0, moves: solution(levels[0]) }, 'ip');
+  assert.strictEqual(a0.body.payout.uegoc, 15 * U, 'capped at half the 30 EGOC pot');
+  const a1 = game.solve({ net: 'testnet', address: A, day: DAY, level: 1, moves: solution(levels[1]) }, 'ip');
+  assert.strictEqual(a1.body.payout, null);
+  assert.strictEqual(a1.body.coins, 'cap_reached');
+  const b0 = game.solve({ net: 'testnet', address: B, day: DAY, level: 0, moves: solution(levels[0]) }, 'ip');
+  assert.strictEqual(b0.body.payout.uegoc, 15 * U);
+  const c = wallet('a7');
+  chain.balances[c] = 500 * U;
+  const c0 = game.solve({ net: 'testnet', address: c, day: DAY, level: 0, moves: solution(levels[0]) }, 'ip');
+  assert.strictEqual(c0.body.payout, null);
+  assert.strictEqual(c0.body.coins, 'pot_empty');
+  assert.strictEqual(game.dayInfo('testnet', c).left_uegoc, 0);
+
+  chain.balances[gameWallet] = 20 * U;
   await game.tick();
-  const plan = game.nets.testnet.state.days[DAY].plan;
-  assert.strictEqual(plan.reason, 'scaled');
-  const paid = plan.payouts.reduce((s, p) => s + p.uegoc + plan.fee_uegoc, 0);
-  assert.ok(paid <= 100 * U);
-  assert.strictEqual(plan.payouts[0].uegoc, plan.payouts[1].uegoc);
+  assert.strictEqual(chain.submitted.length, 1, 'only what the game wallet holds goes out');
+  const st = game.dayInfo('testnet', B);
+  assert.strictEqual(st.me.history[0].status, 'unfunded');
+  assert.strictEqual(st.me.earned_uegoc, 0);
+  assert.strictEqual(st.left_uegoc, 15 * U, 'an unfunded payout goes back to the pot');
   game.stop();
 });
 
