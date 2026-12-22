@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const https = require('https');
 
 const UEGOC = 1_000_000;
 const DAY_MS = 86_400_000;
@@ -18,6 +19,12 @@ const SENDS_PER_TICK = 25;
 const MIN_PAYOUT = 10_000;
 const NETS = ['testnet', 'mainnet'];
 const CHAIN_ID = { testnet: 1, mainnet: 0 };
+const GATEWAY_BUCKET = 100;
+const GATEWAY_REFILL = 5;
+const GATEWAY_COST = { 'tx.submit': 20 };
+const GATEWAY_MAX = 3;
+const GATEWAY_LIST_MS = 10 * 60_000;
+const GATEWAY_TIMEOUT_MS = 15_000;
 
 const DIRS = [
   { bit: 1, dx: 0, dy: -1, back: 4 },
@@ -202,6 +209,124 @@ function jsonRpc(url) {
   };
 }
 
+function pinnedPost(endpoint, pin, body, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(endpoint);
+    const data = Buffer.from(JSON.stringify(body));
+    const req = https.request({
+      hostname: u.hostname,
+      port: u.port || 443,
+      path: u.pathname + u.search,
+      method: 'POST',
+      agent: false,
+      rejectUnauthorized: false,
+      headers: { 'Content-Type': 'application/json', 'Content-Length': data.length },
+      timeout: timeoutMs,
+    }, res => {
+      const cert = res.socket.getPeerCertificate();
+      const fp = String((cert && cert.fingerprint256) || '').replace(/:/g, '').toLowerCase();
+      if (fp !== pin) {
+        req.destroy();
+        reject(new Error('gateway certificate does not match its announcement'));
+        return;
+      }
+      const chunks = [];
+      let size = 0;
+      res.on('data', c => {
+        size += c.length;
+        if (size > 1 << 20) req.destroy(new Error('gateway reply too large'));
+        else chunks.push(c);
+      });
+      res.on('end', () => {
+        try {
+          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        } catch (_) {
+          reject(new Error(`gateway answered HTTP ${res.statusCode} without JSON`));
+        }
+      });
+      res.on('error', reject);
+    });
+    req.on('timeout', () => req.destroy(new Error('gateway timed out')));
+    req.on('error', reject);
+    req.end(data);
+  });
+}
+
+function limiter(size, refill, wait) {
+  const buckets = new Map();
+  return async function take(key, cost) {
+    for (;;) {
+      const now = Date.now();
+      const b = buckets.get(key) || { tokens: size, at: now };
+      b.tokens = Math.min(size, b.tokens + ((now - b.at) / 1000) * refill);
+      b.at = now;
+      buckets.set(key, b);
+      if (b.tokens >= cost) {
+        b.tokens -= cost;
+        return;
+      }
+      await wait(Math.ceil(((cost - b.tokens) / refill) * 1000));
+    }
+  };
+}
+
+function gatewayRpc(listUrl, chainId, opts = {}) {
+  const post = opts.post || pinnedPost;
+  const list = opts.list || (async () => {
+    const res = await fetch(listUrl, { signal: AbortSignal.timeout(GATEWAY_TIMEOUT_MS) });
+    if (!res.ok) throw new Error(`gateway list answered HTTP ${res.status}`);
+    return (await res.json()).gateways || [];
+  });
+  const take = limiter(GATEWAY_BUCKET, GATEWAY_REFILL, opts.wait || (ms => new Promise(r => setTimeout(r, ms))));
+  let known = [];
+  let listedAt = 0;
+
+  async function gateways() {
+    if (!known.length || Date.now() - listedAt > GATEWAY_LIST_MS) {
+      try {
+        const fresh = (await list()).filter(g => g && /^https:\/\//.test(g.endpoint || '') && /^[0-9a-f]{64}$/.test(g.cert_sha256 || ''));
+        if (fresh.length) {
+          known = fresh.slice(0, GATEWAY_MAX);
+          listedAt = Date.now();
+        }
+      } catch (e) {
+        if (!known.length) throw e;
+      }
+    }
+    if (!known.length) throw new Error('no gateway is listed');
+    return known;
+  }
+
+  async function call(g, method, params) {
+    await take(g.endpoint, GATEWAY_COST[method] || 1);
+    const j = await post(g.endpoint, g.cert_sha256, { jsonrpc: '2.0', id: 1, method, params }, GATEWAY_TIMEOUT_MS);
+    if (j && j.error) throw new Error(j.error.message || `${method} failed`);
+    if (!j || j.result === undefined) throw new Error(`${method} gave no result`);
+    return j.result;
+  }
+
+  return async (method, params) => {
+    const all = await Promise.allSettled((await gateways()).map(g => call(g, method, params)));
+    let ok = all.filter(r => r.status === 'fulfilled').map(r => r.value);
+    if (method === 'wallet.getNonce') ok = ok.filter(r => Number(r.chain_id) === chainId);
+    if (!ok.length) {
+      const bad = all.find(r => r.status === 'rejected');
+      throw new Error(bad ? String(bad.reason.message || bad.reason) : `no gateway answered ${method} for chain ${chainId}`);
+    }
+    if (method === 'wallet.getNonce') {
+      return {
+        chain_id: chainId,
+        last_confirmed: Math.min(...ok.map(r => Number(r.last_confirmed) || 0)),
+        next: Math.max(...ok.map(r => Number(r.next) || 1)),
+        fee_uegoc: Math.max(...ok.map(r => Number(r.fee_uegoc) || 0)),
+        tx_version: Math.max(...ok.map(r => Number(r.tx_version) || 0)) || undefined,
+      };
+    }
+    if (method === 'wallet.getBalance') return { uegoc: Math.min(...ok.map(r => Number(r.uegoc) || 0)) };
+    return ok[0];
+  };
+}
+
 function settings(env) {
   const out = {};
   for (const net of NETS) {
@@ -211,7 +336,8 @@ function settings(env) {
       potUegoc: Math.round(Number(env[`GAME_POT_EGOC_${up}`] || (net === 'testnet' ? 1000 : 0)) * UEGOC),
       capPct: Number(env[`GAME_CAP_PCT_${up}`] || 5),
       minBalanceUegoc: Math.round(Number(env[`GAME_MIN_BALANCE_EGOC_${up}`] || 100) * UEGOC),
-      rpcUrl: String(env[`GAME_RPC_${up}`] || (net === 'testnet' ? 'https://rpc.egoblockchain.com' : 'https://rpc-mainnet.egoblockchain.com')),
+      rpcUrl: String(env[`GAME_RPC_${up}`] || ''),
+      gatewaysUrl: String(env[`GAME_GATEWAYS_${up}`] || (net === 'testnet' ? 'https://rpc.egoblockchain.com/gateways' : 'https://rpc-mainnet.egoblockchain.com/gateways')),
       opensAt: Number(env[`GAME_OPENS_AT_${up}`] || 0) * 1000,
     };
   }
@@ -235,7 +361,7 @@ function createGame(opts = {}) {
       file,
       state: loadState(file),
       address: on ? signer.gameAddress(c.seedHex, net) : '',
-      rpc: (opts.rpc && opts.rpc[net]) || jsonRpc(c.rpcUrl),
+      rpc: (opts.rpc && opts.rpc[net]) || (c.rpcUrl ? jsonRpc(c.rpcUrl) : gatewayRpc(c.gatewaysUrl, CHAIN_ID[net])),
       levels: new Map(),
       busy: false,
     };
@@ -558,4 +684,4 @@ function createGame(opts = {}) {
   return { handle, tick, start, stop, flush, dayInfo, solve, top, nets };
 }
 
-module.exports = { createGame, makeLevel, publicLevel, levelsFor, replay, solved, lit, rotate, starsFor, pointsFor, share, dayOf, tapsBetween, SIZES };
+module.exports = { createGame, gatewayRpc, makeLevel, publicLevel, levelsFor, replay, solved, lit, rotate, starsFor, pointsFor, share, dayOf, tapsBetween, SIZES };

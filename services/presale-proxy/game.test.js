@@ -233,3 +233,38 @@ test('the routes answer over HTTP shapes', async () => {
   assert.strictEqual(await game.handle({ method: 'GET', url: '/buy/config', headers: {}, socket: {} }, res, '/buy/config', null), false);
   game.stop();
 });
+
+test('gateway reads trust the most careful answer and submits go to every gateway', async () => {
+  const pin = 'a'.repeat(64);
+  const answers = {
+    'https://g1/rpc': { 'wallet.getNonce': { chain_id: 1, last_confirmed: 7, next: 9, fee_uegoc: 1000, tx_version: 3 }, 'wallet.getBalance': { uegoc: 500 } },
+    'https://g2/rpc': { 'wallet.getNonce': { chain_id: 1, last_confirmed: 5, next: 8, fee_uegoc: 2000, tx_version: 3 }, 'wallet.getBalance': { uegoc: 300 } },
+    'https://g3/rpc': { 'wallet.getNonce': { chain_id: 0, last_confirmed: 1, next: 99, fee_uegoc: 0, tx_version: 3 }, 'wallet.getBalance': { uegoc: 9 } },
+  };
+  const submitted = [];
+  const post = async (endpoint, p, body) => {
+    assert.strictEqual(p, pin);
+    if (body.method === 'tx.submit') {
+      submitted.push(endpoint);
+      return endpoint === 'https://g2/rpc' ? { error: { message: 'busy' } } : { result: { hash: 'h' } };
+    }
+    return { result: answers[endpoint][body.method] };
+  };
+  const list = async () => [
+    { endpoint: 'https://g1/rpc', cert_sha256: pin },
+    { endpoint: 'https://g2/rpc', cert_sha256: pin },
+    { endpoint: 'http://plain/rpc', cert_sha256: pin },
+    { endpoint: 'https://g3/rpc', cert_sha256: pin },
+    { endpoint: 'https://nopin/rpc' },
+  ];
+  const rpc = g.gatewayRpc('', 1, { post, list, wait: async () => {} });
+  const n = await rpc('wallet.getNonce', { address: 'x' });
+  assert.deepStrictEqual(n, { chain_id: 1, last_confirmed: 5, next: 9, fee_uegoc: 2000, tx_version: 3 });
+  assert.deepStrictEqual(await rpc('wallet.getBalance', { address: 'x' }), { uegoc: 9 });
+  assert.deepStrictEqual(await rpc('tx.submit', { tx: {} }), { hash: 'h' });
+  assert.deepStrictEqual(submitted.sort(), ['https://g1/rpc', 'https://g2/rpc', 'https://g3/rpc']);
+  const dead = g.gatewayRpc('', 1, { post: async () => { throw new Error('down'); }, list, wait: async () => {} });
+  await assert.rejects(dead('wallet.getNonce', {}), /down/);
+  const empty = g.gatewayRpc('', 1, { post, list: async () => [], wait: async () => {} });
+  await assert.rejects(empty('wallet.getNonce', {}), /no gateway/);
+});
