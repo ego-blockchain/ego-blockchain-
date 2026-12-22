@@ -300,3 +300,42 @@ test('gateway reads trust the most careful answer and submits go to every gatewa
   const empty = g.gatewayRpc('', 1, { post, list: async () => [], wait: async () => {} });
   await assert.rejects(empty('wallet.getNonce', {}), /no gateway/);
 });
+
+test('levels never run out: every won level opens more, and later levels stay big', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ego-game-'));
+  const A = wallet('a7');
+  const gameWallet = signer.gameAddress('11'.repeat(32), 'testnet');
+  const chain = fakeChain({ [A]: 500 * U, [gameWallet]: 10_000 * U });
+  const clock = { t: DAY * DAY_MS + 10 * 3600_000 };
+  const game = newGame(dir, chain, clock);
+
+  assert.strictEqual(game.dayInfo('testnet', A).levels.length, 10);
+  assert.strictEqual(game.dayInfo('testnet', A).unlimited, true);
+  assert.strictEqual(game.dayInfo('testnet', null).levels.length, 10);
+
+  for (let i = 0; i < 14; i++) {
+    const level = g.levelFor('testnet', DAY, i);
+    const r = game.solve({ net: 'testnet', address: A, day: DAY, level: i, moves: solution(level) }, 'ip');
+    assert.strictEqual(r.code, 200, `level ${i + 1}: ${JSON.stringify(r.body)}`);
+    const info = game.dayInfo('testnet', A);
+    assert.strictEqual(info.levels.length, Math.max(10, i + 1 + g.LEVELS_AHEAD), 'the next levels are always there');
+    assert.deepStrictEqual(info.levels[i + 1], g.publicLevel(g.levelFor('testnet', DAY, i + 1)));
+  }
+
+  for (let i = 10; i < 40; i++) {
+    const level = g.levelFor('testnet', DAY, i);
+    const [w, h] = g.sizeAt(i);
+    assert.ok(w >= 6 && w <= 7 && h >= 7 && h <= 9, `level ${i + 1} is ${w}x${h}`);
+    assert.strictEqual(level.tiles.length, w * h);
+    assert.ok(g.solved(level.answer, w, h, level.hub));
+    assert.ok(!g.solved(level.tiles, w, h, level.hub));
+  }
+  assert.notDeepStrictEqual(g.levelFor('testnet', DAY, 20).tiles, g.levelFor('testnet', DAY, 27).tiles, 'repeated sizes still make new boards');
+
+  assert.strictEqual(game.solve({ net: 'testnet', address: A, day: DAY, level: g.MAX_LEVELS, moves: [0] }, 'ip').code, 400);
+  assert.strictEqual(game.solve({ net: 'testnet', address: A, day: DAY, level: -1, moves: [0] }, 'ip').code, 400);
+  assert.strictEqual(game.solve({ net: 'testnet', address: A, day: DAY, level: 1.5, moves: [0] }, 'ip').code, 400);
+  const info = game.dayInfo('testnet', A);
+  assert.ok(info.me.earned_uegoc <= info.cap_uegoc, 'coins still stop at the daily cap');
+  game.stop();
+});

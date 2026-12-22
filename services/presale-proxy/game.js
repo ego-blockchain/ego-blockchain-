@@ -9,6 +9,9 @@ const GRACE_MS = 120_000;
 const RESEND_MS = 2 * 60_000;
 const BALANCE_TTL_MS = 60_000;
 const SIZES = [[4, 4], [5, 5], [5, 5], [5, 6], [6, 6], [6, 7], [6, 8], [7, 8], [7, 8], [7, 9]];
+const MORE_SIZES = [[6, 8], [7, 8], [6, 7], [7, 9], [7, 8], [6, 8], [7, 9]];
+const MAX_LEVELS = 5000;
+const LEVELS_AHEAD = 5;
 const STAR_FACTOR = [0, 1, 1.2, 1.5];
 const BONUS_PER_DAY = 10;
 const MAX_BONUS_DAYS = 5;
@@ -143,8 +146,17 @@ function publicLevel({ answer, ...rest }) {
   return rest;
 }
 
-function levelsFor(net, day) {
-  return SIZES.map(([w, h], i) => ({ id: i, ...makeLevel(`ego/nodelink/v2/${net}/${day}/${i}`, w, h) }));
+function sizeAt(i) {
+  return i < SIZES.length ? SIZES[i] : MORE_SIZES[(i - SIZES.length) % MORE_SIZES.length];
+}
+
+function levelFor(net, day, i) {
+  const [w, h] = sizeAt(i);
+  return { id: i, ...makeLevel(`ego/nodelink/v2/${net}/${day}/${i}`, w, h) };
+}
+
+function levelsFor(net, day, count = SIZES.length) {
+  return Array.from({ length: count }, (_, i) => levelFor(net, day, i));
 }
 
 function replay(level, moves) {
@@ -391,13 +403,25 @@ function createGame(opts = {}) {
     if (!flushTimer) flushTimer = setTimeout(flush, 1000);
   }
 
-  function levels(net, day) {
+  function levelAt(net, day, i) {
+    if (!Number.isInteger(i) || i < 0 || i >= MAX_LEVELS) return null;
     const n = nets[net];
     if (!n.levels.has(day)) {
-      n.levels.set(day, levelsFor(net, day));
+      n.levels.set(day, new Map());
       for (const d of n.levels.keys()) if (d < day - 1) n.levels.delete(d);
     }
-    return n.levels.get(day);
+    const cache = n.levels.get(day);
+    if (!cache.has(i)) cache.set(i, levelFor(net, day, i));
+    return cache.get(i);
+  }
+
+  function levels(net, day, count) {
+    return Array.from({ length: Math.min(count, MAX_LEVELS) }, (_, i) => levelAt(net, day, i));
+  }
+
+  function shown(scores) {
+    const ids = Object.keys(scores || {}).map(Number).filter(Number.isInteger);
+    return Math.max(SIZES.length, (ids.length ? Math.max(...ids) + 1 : 0) + LEVELS_AHEAD);
   }
 
   function streak(n, address, day) {
@@ -503,7 +527,8 @@ function createGame(opts = {}) {
       min_balance_uegoc: n.minBalanceUegoc,
       players: Object.keys(scores).length,
       total_points: Object.values(scores).reduce((s, lv) => s + pointsOf(lv), 0),
-      levels: levels(net, day).map(publicLevel),
+      unlimited: true,
+      levels: levels(net, day, shown(address ? scores[address] : null)).map(publicLevel),
       me: address ? me(net, address, day) : null,
     };
   }
@@ -546,7 +571,7 @@ function createGame(opts = {}) {
       return { code: 409, body: { error: 'That day is over. Today has new levels.' } };
     }
     if (limited(ip, now)) return { code: 429, body: { error: 'Too fast, wait a minute' } };
-    const level = levels(net, day)[Number(body.level)];
+    const level = levelAt(net, day, Number(body.level));
     if (!level) return { code: 400, body: { error: 'No such level' } };
     const taps = replay(level, body.moves);
     if (taps === null) return { code: 400, body: { error: 'Those moves do not connect every node' } };
@@ -759,4 +784,4 @@ function createGame(opts = {}) {
   return { handle, tick, start, stop, flush, dayInfo, solve, top, nets };
 }
 
-module.exports = { createGame, gatewayRpc, starLimits, makeLevel, publicLevel, levelsFor, replay, solved, lit, rotate, starsFor, pointsFor, coinsFor, dayOf, tapsBetween, SIZES };
+module.exports = { createGame, gatewayRpc, starLimits, makeLevel, publicLevel, levelsFor, levelFor, sizeAt, MAX_LEVELS, LEVELS_AHEAD, replay, solved, lit, rotate, starsFor, pointsFor, coinsFor, dayOf, tapsBetween, SIZES };

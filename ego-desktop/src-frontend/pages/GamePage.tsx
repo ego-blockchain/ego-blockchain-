@@ -395,6 +395,7 @@ const GamePage: React.FC = () => {
   const onlineRef = useRef(0);
   const reloading = useRef(false);
   const timers = useRef<number[]>([]);
+  const chips = useRef<Record<number, HTMLButtonElement | null>>({});
 
   const load = useCallback(async () => {
     try {
@@ -464,6 +465,10 @@ const GamePage: React.FC = () => {
   }, [now, info, load]);
 
   const level = info?.levels[idx];
+
+  useEffect(() => {
+    chips.current[idx]?.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
+  }, [idx, info?.levels.length]);
 
   useEffect(() => {
     if (!info || !level) return;
@@ -652,6 +657,7 @@ const GamePage: React.FC = () => {
                 <React.Fragment key={l.id}>
                   {i > 0 && <div className="h-[3px] min-w-[10px] flex-1 rounded-full" style={{ background: doneStars(i - 1) ? 'linear-gradient(90deg,#5eead4,#b6f36a)' : '#1b2822' }} />}
                   <button
+                    ref={el => { chips.current[i] = el; }}
                     disabled={!open}
                     onClick={() => go(i)}
                     title={`Level ${i + 1} · ${l.w}×${l.h}`}
