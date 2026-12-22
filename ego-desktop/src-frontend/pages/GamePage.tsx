@@ -39,7 +39,7 @@ const STYLES = `
 .nl-root { --lime:#b6f36a; --mint:#5eead4; --ink:#070b09; }
 .nl-panel { background: linear-gradient(180deg, #0d1411 0%, #080c0a 100%); border: 1px solid #1c2a23; border-radius: 20px; }
 .nl-glass { background: rgba(14,22,18,.72); border: 1px solid #1f2e27; border-radius: 16px; }
-.nl-board-wrap { position: relative; border-radius: 24px; padding: 14px; background:
+.nl-board-wrap { position: relative; border-radius: 18px; padding: 8px; background:
   radial-gradient(ellipse at 50% 40%, rgba(182,243,106,.08), transparent 60%),
   radial-gradient(circle at 1px 1px, rgba(255,255,255,.05) 1px, transparent 1.5px) 0 0/22px 22px,
   #070b09; border: 1px solid #1d2b24; box-shadow: 0 30px 80px -30px rgba(0,0,0,.8), inset 0 0 60px rgba(0,0,0,.6); }
@@ -259,9 +259,9 @@ function ResultCard({ r, level, last, onNext, onRetry, onClose, sending }: {
 
 function Stat({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="nl-glass px-3.5 py-2 min-w-[88px]">
-      <div className="text-[10px] tracking-[.16em] font-semibold text-[#7d968a]">{label}</div>
-      <div className="text-base font-bold text-white tabular-nums leading-tight mt-0.5 whitespace-nowrap">{children}</div>
+    <div className="nl-glass px-3 py-1.5 min-w-[80px]">
+      <div className="text-[9px] tracking-[.16em] font-semibold text-[#7d968a] leading-tight">{label}</div>
+      <div className="text-sm font-bold text-white tabular-nums leading-tight mt-0.5 whitespace-nowrap">{children}</div>
     </div>
   );
 }
@@ -617,23 +617,23 @@ const GamePage: React.FC = () => {
   const starsNow = level ? starsFor(Math.max(tapsNow, 1), level.par) : 0;
   const waiting = info.open && me?.history?.[0]?.status === 'low_balance';
 
-  const pad = 30;
+  const pad = 18;
   const aspect = level ? (level.w * 100 + 12) / (level.h * 100 + 12) : 1;
   const fit = level && box.w > 0 && box.h > 0
-    ? Math.max(140, Math.min(box.w - pad, (box.h - pad) * aspect, level.w * 96))
+    ? Math.max(140, Math.min(box.w - pad, (box.h - pad) * aspect, level.w * 130))
     : 0;
 
   return (
-    <div className="nl-root h-full flex flex-col overflow-hidden px-6 py-4 text-[#e6f4ec]" style={{ background: 'radial-gradient(ellipse at 20% 0%, rgba(94,234,212,.06), transparent 50%), radial-gradient(ellipse at 90% 10%, rgba(182,243,106,.07), transparent 45%), #050806' }}>
+    <div className="nl-root h-full flex flex-col overflow-hidden px-4 py-3 text-[#e6f4ec]" style={{ background: 'radial-gradient(ellipse at 20% 0%, rgba(94,234,212,.06), transparent 50%), radial-gradient(ellipse at 90% 10%, rgba(182,243,106,.07), transparent 45%), #050806' }}>
       <style>{STYLES}</style>
       {intro && <Intro rate={rate} cap={egoc(info.cap_uegoc, 0)} onClose={() => { localStorage.setItem(INTRO_KEY, '1'); setIntro(false); }} />}
 
       <div className="max-w-[1320px] w-full mx-auto flex-1 min-h-0 flex flex-col">
-        <div className="shrink-0 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="text-[11px] tracking-[.3em] text-lime-300/80 font-semibold">DAILY PUZZLE · {info.net.toUpperCase()}</div>
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
+          <div className="leading-tight">
+            <div className="text-[10px] tracking-[.3em] text-lime-300/80 font-semibold">DAILY PUZZLE · {info.net.toUpperCase()}</div>
             <div className="flex items-baseline gap-3">
-              <h1 className="text-2xl font-black text-white">Node <span style={{ color: '#b6f36a' }}>Link</span></h1>
+              <h1 className="text-xl font-black text-white">Node <span style={{ color: '#b6f36a' }}>Link</span></h1>
               <span className="text-xs text-[#7d968a]">New in <span className="tabular-nums text-[#cfe9d8]">{clock(info.ends_at - now)}</span></span>
             </div>
           </div>
@@ -647,7 +647,7 @@ const GamePage: React.FC = () => {
           </div>
         </div>
 
-        <div className="shrink-0 mt-3 nl-panel px-4 py-2.5">
+        <div className="shrink-0 mt-2 nl-panel px-3 py-1.5">
           <div className="flex items-center gap-1 overflow-x-auto">
             {info.levels.map((l, i) => {
               const s = doneStars(i);
@@ -664,7 +664,7 @@ const GamePage: React.FC = () => {
                     className="nl-node flex flex-col items-center gap-0.5 shrink-0 disabled:opacity-40"
                   >
                     <div
-                      className="h-9 w-9 rounded-xl flex items-center justify-center font-black text-sm"
+                      className="h-8 w-8 rounded-xl flex items-center justify-center font-black text-xs"
                       style={{
                         background: s ? 'linear-gradient(180deg,#c7f784,#9ad94f)' : current ? '#13201a' : '#0d1411',
                         color: s ? '#0a1206' : '#cfe9d8',
@@ -674,7 +674,7 @@ const GamePage: React.FC = () => {
                     >
                       {open ? i + 1 : '🔒'}
                     </div>
-                    <Stars n={s} size={9} />
+                    <Stars n={s} size={8} />
                   </button>
                 </React.Fragment>
               );
@@ -682,20 +682,21 @@ const GamePage: React.FC = () => {
           </div>
         </div>
 
-        <div className="mt-3 flex-1 min-h-0 grid gap-4 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_310px]">
+        <div className="mt-2 flex-1 min-h-0 grid gap-3 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_280px]">
           <div className="min-h-0 flex flex-col">
             {level && prog && (
               <>
-                <div className="shrink-0 flex items-center justify-between mb-2">
-                  <div>
-                    <div className="text-white font-bold">Level {level.id + 1} <span className="text-xs font-normal text-[#5f786c]">{level.w}×{level.h}</span></div>
-                    <div className="text-xs text-[#7d968a]">
-                      Computers online {online}/{leaves.length}
-                      {best && <> · best <Stars n={best.stars} size={10} /> {best.points} pts</>}
+                <div className="shrink-0 flex items-center gap-3 mb-1.5">
+                  <div className="shrink-0 leading-tight">
+                    <div className="text-white font-bold text-sm">Level {level.id + 1} <span className="text-xs font-normal text-[#5f786c]">{level.w}×{level.h}</span></div>
+                    <div className="text-[11px] text-[#7d968a]">
+                      Online {online}/{leaves.length}
+                      {best && <> · best <Stars n={best.stars} size={9} /> {best.points} pts</>}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <div className="text-right">
+                  <div className="nl-bar flex-1 min-w-[40px]"><div style={{ width: `${leaves.length ? (online / leaves.length) * 100 : 0}%` }} /></div>
+                  <div className="shrink-0 flex items-center gap-2">
+                    <div className="text-right leading-tight">
                       <div className="text-[11px] text-[#7d968a]">Taps · 3★ up to {starLimits(level.par).three}</div>
                       <div className="font-bold tabular-nums text-white leading-tight">{tapsNow} <span className="ml-1"><Stars n={tapsNow === 0 ? 3 : starsNow} size={11} /></span></div>
                     </div>
@@ -703,7 +704,6 @@ const GamePage: React.FC = () => {
                     <button className="nl-ghost px-3 py-1.5 text-sm" onClick={restart} title="Restart (R)">⟲</button>
                   </div>
                 </div>
-                <div className="nl-bar shrink-0 mb-2"><div style={{ width: `${leaves.length ? (online / leaves.length) * 100 : 0}%` }} /></div>
                 <div ref={boxRef} className="relative flex-1 min-h-0 flex items-center justify-center">
                   {fit > 0 && (
                     <div className={`nl-board-wrap ${solved ? 'nl-done' : ''}`} style={{ width: fit + pad }}>
@@ -722,11 +722,11 @@ const GamePage: React.FC = () => {
                     />
                   )}
                 </div>
-                <div className="shrink-0 h-12 mt-2 flex items-center justify-center">
+                <div className="shrink-0 h-9 mt-1 flex items-center justify-center">
                   {solved && !result ? (
                     <div className="flex justify-center gap-2">
-                      <button className="nl-ghost px-5 py-2 text-sm" onClick={restart}>Play again for more stars</button>
-                      {idx < info.levels.length - 1 && <button className="nl-btn px-5 py-2 text-sm" onClick={() => go(idx + 1)}>Next level →</button>}
+                      <button className="nl-ghost px-4 py-1.5 text-sm" onClick={restart}>Play again for more stars</button>
+                      {idx < info.levels.length - 1 && <button className="nl-btn px-4 py-1.5 text-sm" onClick={() => go(idx + 1)}>Next level →</button>}
                     </div>
                   ) : !info.open ? (
                     <div className="text-center text-xs text-amber-200">Practice: points and coins are not open on {info.net} yet.</div>
