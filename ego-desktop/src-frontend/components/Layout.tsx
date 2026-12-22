@@ -16,6 +16,7 @@ const NAV_ITEMS = [
   { path: '/p2p',       label: 'P2P Trade', icon: '🤝', desc: 'Buy & sell with escrow' },
   { path: '/storage',   label: 'Storage',   icon: '🗄️', desc: 'Decentralized files' },
   { path: '/earnings',  label: 'Earn',      icon: '📈', desc: 'Rewards & DRS' },
+  { path: '/play',      label: 'Play',      icon: '🎮', desc: 'Node Link · daily EGOC' },
   { path: '/staking',   label: 'Stake',     icon: '🔒', desc: 'Lock & earn' },
   { path: '/coverage',  label: 'Coverage',  icon: '📡', desc: 'PoC network' },
   { path: '/egosafe',   label: 'EgoSafe',   icon: '🔐', desc: 'Encrypted sharing' },
