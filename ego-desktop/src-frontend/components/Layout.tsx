@@ -20,16 +20,18 @@ const NAV_ITEMS: NavItem[] = [
     { path: '/p2p',    label: 'P2P Trade', icon: '🤝' },
     { path: '/market', label: 'Market',    icon: '📊' },
   ] },
-  { path: '/storage',   label: 'Storage',   icon: '🗄️', desc: 'Files & coverage', pages: [
+  { path: '/storage',   label: 'Storage',   icon: '🗄️', desc: 'Files, coverage & compute', pages: [
     { path: '/storage',  label: 'Storage',  icon: '🗄️' },
     { path: '/coverage', label: 'Coverage', icon: '📡' },
+    { path: '/compute',  label: 'Compute',  icon: '🖥️' },
   ] },
   { path: '/earnings',  label: 'Earn',      icon: '📈', desc: 'Rewards & DRS' },
   { path: '/play',      label: 'Play',      icon: '🎮', desc: 'Node Link · daily EGOC' },
   { path: '/staking',   label: 'Stake',     icon: '🔒', desc: 'Lock & earn' },
-  { path: '/messenger', label: 'Messages',  icon: '💬', desc: 'Chat & EgoSafe', pages: [
+  { path: '/messenger', label: 'Messages',  icon: '💬', desc: 'Chat, EgoSafe & governance', pages: [
     { path: '/messenger', label: 'Messages', icon: '💬' },
     { path: '/egosafe',   label: 'EgoSafe',  icon: '🔐' },
+    { path: '/governance', label: 'Governance', icon: '🗳️' },
   ] },
   { path: '/explorer',  label: 'Explorer',  icon: '🔍', desc: 'Blocks & txs' },
   { path: '/contracts', label: 'Contracts', icon: '📜', desc: 'Contracts & dApp IDE', pages: [
@@ -37,8 +39,6 @@ const NAV_ITEMS: NavItem[] = [
     { path: '/ide',       label: 'dApp IDE',  icon: '🧑‍💻' },
   ] },
   { path: '/hosting',     label: 'Hosting',     icon: '🌐', desc: 'Web3 sites' },
-  { path: '/compute',     label: 'Compute',     icon: '🖥️', desc: 'Rent · CPU/GPU/RAM' },
-  { path: '/governance',  label: 'Governance',  icon: '🗳️', desc: 'DAO voting' },
   { path: '/settings',    label: 'Settings',    icon: '⚙️',  desc: 'Preferences' },
 ];
 
