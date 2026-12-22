@@ -16,7 +16,10 @@ type NavItem = NavPage & { desc: string; pages?: NavPage[] };
 
 const NAV_ITEMS: NavItem[] = [
   { path: '/wallet',    label: 'Wallet',    icon: '💰', desc: 'Send & receive' },
-  { path: '/p2p',       label: 'P2P Trade', icon: '🤝', desc: 'Buy & sell with escrow' },
+  { path: '/p2p',       label: 'P2P Trade', icon: '🤝', desc: 'Trade & market prices', pages: [
+    { path: '/p2p',    label: 'P2P Trade', icon: '🤝' },
+    { path: '/market', label: 'Market',    icon: '📊' },
+  ] },
   { path: '/storage',   label: 'Storage',   icon: '🗄️', desc: 'Files & coverage', pages: [
     { path: '/storage',  label: 'Storage',  icon: '🗄️' },
     { path: '/coverage', label: 'Coverage', icon: '📡' },
@@ -33,7 +36,6 @@ const NAV_ITEMS: NavItem[] = [
     { path: '/contracts', label: 'Contracts', icon: '📜' },
     { path: '/ide',       label: 'dApp IDE',  icon: '🧑‍💻' },
   ] },
-  { path: '/market',      label: 'Market',      icon: '📊', desc: 'Prices & charts' },
   { path: '/hosting',     label: 'Hosting',     icon: '🌐', desc: 'Web3 sites' },
   { path: '/compute',     label: 'Compute',     icon: '🖥️', desc: 'Rent · CPU/GPU/RAM' },
   { path: '/governance',  label: 'Governance',  icon: '🗳️', desc: 'DAO voting' },
