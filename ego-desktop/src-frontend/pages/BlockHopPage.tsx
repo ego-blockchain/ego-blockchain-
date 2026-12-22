@@ -5,6 +5,7 @@ import { sound } from './game/sound';
 import { DayInfo, Me, egoc, earnedOf, shortAddr } from './game/nodelink';
 import * as H from './game/blockhop';
 import { drawHop } from './game/hopDraw';
+import Earnings from './game/Earnings';
 
 type Phase = 'ready' | 'starting' | 'playing' | 'paused' | 'over';
 
@@ -179,6 +180,7 @@ const BlockHopPage: React.FC = () => {
   const [top, setTop] = useState<HopTop | null>(null);
   const [ever, setEver] = useState(false);
   const [topOpen, setTopOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
   const [muted, setMuted] = useState(sound.muted());
   const [boxRef, box] = useBox();
 
@@ -425,6 +427,7 @@ const BlockHopPage: React.FC = () => {
       else if (k === 'arrowright' || k === 'd') { keysRef.current.right = true; e.preventDefault(); }
       else if (k === 'escape' || k === 'p') {
         if (topOpen) setTopOpen(false);
+        else if (guideOpen) setGuideOpen(false);
         else if (phaseRef.current === 'playing') pause();
         else if (phaseRef.current === 'paused') resume();
       } else if (k === ' ' || k === 'enter') {
@@ -451,7 +454,7 @@ const BlockHopPage: React.FC = () => {
       window.removeEventListener('blur', blur);
       document.removeEventListener('visibilitychange', vis);
     };
-  }, [pause, resume, play, topOpen]);
+  }, [pause, resume, play, topOpen, guideOpen]);
 
   const onMove = (e: React.MouseEvent) => {
     const c = canvasRef.current;
@@ -470,16 +473,39 @@ const BlockHopPage: React.FC = () => {
   const everPlace = top?.me?.ever || null;
   const deathTitle = death === 'spikes' ? 'Smashed on spikes' : death === 'bar' ? 'Smashed on a bar' : 'The red line got you';
 
-  const card = (children: React.ReactNode) => (
-    <div className="bh-fade absolute inset-0 z-20 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,.35)' }}>
-      <div className="bh-card bh-rise w-full max-w-[330px] max-h-full overflow-y-auto p-5 flex flex-col items-center gap-3 text-center">{children}</div>
-    </div>
-  );
-
   const rule = (icon: string, text: string) => (
     <div className="flex gap-2.5 text-left">
       <span className="w-5 shrink-0 text-center">{icon}</span>
       <span className="text-[13px] leading-snug text-[#9fb8ab]">{text}</span>
+    </div>
+  );
+
+  const guideBody = (
+    <>
+      <div className="text-2xl font-black text-white">Block Hop</div>
+      <div className="flex flex-col gap-2 w-full">
+        {rule('🖱️', 'Move the mouse left and right to steer, or hold ← → (A / D). The ball bounces on every block it lands on.')}
+        {rule('🟥', 'The red line rises and takes the blocks below it. Keep climbing.')}
+        {rule('⚠️', 'Spikes and spiked bars smash the ball.')}
+        {rule('🟨', 'Gold blocks give one bounce, then break.')}
+        {rule('⭐', "Catch a star: for 6 seconds spikes and bars can't hurt the ball, and bars it hits break.")}
+        {rule('🏆', "Your best run goes on the top list, today and of all time. There's no top: climb as far as you can.")}
+      </div>
+      <Earnings
+        off={day && !day.open ? `Coins are not open on ${day.net} yet. Runs still count for the top list.` : null}
+        items={[
+          { big: '1 EGOC', small: 'for every 100 m you climb' },
+          { big: `${egoc(capU || 50_000_000, 0)} EGOC`, small: 'most a wallet can win a day, both games' },
+          { big: '10 m', small: 'smallest run that pays (0.1 EGOC)' },
+        ]}
+        foot={`1 m = 1 point, ${day?.points_per_egoc ?? 100} points = 1 EGOC, sent when the run ends. A 300 m climb pays 3 EGOC. Your wallet needs at least ${egoc(day?.min_balance_uegoc ?? 100_000_000, 0)} EGOC. Same ${egoc(potU || 1_000_000_000, 0)} EGOC daily pot as Node Link.`}
+      />
+    </>
+  );
+
+  const card = (children: React.ReactNode) => (
+    <div className="bh-fade absolute inset-0 z-20 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,.35)' }}>
+      <div className="bh-card bh-rise w-full max-w-[330px] max-h-full overflow-y-auto p-5 flex flex-col items-center gap-3 text-center">{children}</div>
     </div>
   );
 
@@ -499,6 +525,7 @@ const BlockHopPage: React.FC = () => {
               {todayPlace ? `#${todayPlace.rank}` : '-'} <span className="text-[11px] text-[#7d968a]">of {top?.players_today ?? 0}</span>
             </Stat>
             <Stat label="WON TODAY"><span className="text-lime-300">+{egoc(earned)}</span> <span className="text-[11px] text-[#7d968a]">EGOC</span></Stat>
+            <button className="bh-ghost px-3 text-sm font-bold" title="How to play and what you can earn" onClick={() => { pause(); setGuideOpen(true); }}>?</button>
             <button className="bh-ghost px-3" title={muted ? 'Sound off' : 'Sound on'} onClick={() => { sound.setMuted(!muted); setMuted(!muted); }}>{muted ? '🔇' : '🔊'}</button>
           </div>
         </div>
@@ -538,16 +565,7 @@ const BlockHopPage: React.FC = () => {
 
               {phase === 'ready' && card(
                 <>
-                  <div className="text-2xl font-black text-white">Block Hop</div>
-                  <div className="flex flex-col gap-2 w-full">
-                    {rule('🖱️', 'Move the mouse left and right to steer, or hold ← → (A / D). The ball bounces on every block it lands on.')}
-                    {rule('🟥', 'The red line rises and takes the blocks below it. Keep climbing.')}
-                    {rule('⚠️', 'Spikes and spiked bars smash the ball.')}
-                    {rule('🟨', 'Gold blocks give one bounce, then break.')}
-                    {rule('⭐', "Catch a star: for 6 seconds spikes and bars can't hurt the ball, and bars it hits break.")}
-                    {rule('🪙', 'Every metre is a point, and 100 points = 1 EGOC, sent to your wallet when the run ends. Same daily pot as Node Link.')}
-                    {rule('🏆', "Your best run goes on the top list, today and of all time. There's no top: climb as far as you can.")}
-                  </div>
+                  {guideBody}
                   <button className="bh-btn w-full py-2.5 mt-1" onClick={play}>Play</button>
                   <div className="text-[11px] text-[#5f786c]">Space to start · Esc to pause</div>
                 </>
@@ -611,6 +629,16 @@ const BlockHopPage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {guideOpen && (
+        <div className="bh-fade fixed inset-0 z-40 flex items-center justify-center bg-black/70 backdrop-blur-sm p-6" onClick={() => setGuideOpen(false)}>
+          <div className="bh-card bh-rise relative w-full max-w-[380px] max-h-[90vh] overflow-y-auto p-5 flex flex-col items-center gap-3 text-center" onClick={e => e.stopPropagation()}>
+            <button className="absolute top-3 right-3 h-7 w-7 rounded-full bg-[#132019] border border-[#2a3b33] text-[#cfe9d8] text-xs" onClick={() => setGuideOpen(false)}>✕</button>
+            {guideBody}
+            <button className="bh-btn w-full py-2.5 mt-1" onClick={() => setGuideOpen(false)}>Got it</button>
+          </div>
+        </div>
+      )}
 
       {topOpen && (
         <div className="bh-fade fixed inset-0 z-40 flex items-center justify-center bg-black/70 backdrop-blur-sm p-6" onClick={() => setTopOpen(false)}>

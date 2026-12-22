@@ -2,13 +2,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/tauri';
 import { useWallet } from '../App';
 import Board from './game/Board';
+import Earnings from './game/Earnings';
 import { sound } from './game/sound';
 import {
   DayInfo, Level, Me, Payout, SolveResult, Top,
   turned, litFrom, isSolved, starsFor, starLimits, pointsFor, degree, egoc, shortAddr, earnedOf,
 } from './game/nodelink';
 
-const INTRO_KEY = 'nodelink-intro-v1';
+const INTRO_KEY = 'nodelink-intro-v2';
 const PENDING_KEY = 'nodelink-pending';
 
 interface Progress {
@@ -171,13 +172,16 @@ function CountUp({ to }: { to: number }) {
   return <>{v.toLocaleString('en-US')}</>;
 }
 
-function Intro({ onClose, rate, cap }: { onClose: () => void; rate: number; cap: string }) {
+function Intro({ onClose, info }: { onClose: () => void; info: DayInfo }) {
+  const rate = info.points_per_egoc ?? 100;
   const steps = [
     { t: 'Tap a tile to turn it', d: 'Every tap turns a tile a quarter to the right.' },
     { t: 'Light up every computer', d: 'Connect all computers to the glowing core. No loose cables.' },
-    { t: 'Fewer taps, more stars', d: 'Stars and bigger boards give more points. Play every day for up to +50%.' },
-    { t: 'Every win pays EGOC', d: `Each level you win sends coins to your wallet right away: ${rate} points = 1 EGOC, up to ${cap} EGOC a day.` },
+    { t: 'Fewer taps, more stars', d: 'Stars and bigger boards give more points. Every win pays EGOC to your wallet in seconds.' },
   ];
+  const coins = info.levels.map(l => (pointsFor(l, 3, 0) * 1_000_000) / rate);
+  const low = coins.length ? Math.min(...coins) : 0;
+  const high = coins.length ? Math.max(...coins) : 0;
   return (
     <div className="nl-fade fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-6">
       <div className="nl-panel max-w-md w-full p-7 nl-rise">
@@ -194,7 +198,18 @@ function Intro({ onClose, rate, cap }: { onClose: () => void; rate: number; cap:
             </div>
           ))}
         </div>
-        <button className="nl-btn w-full mt-7 py-3" onClick={onClose}>Let's play</button>
+        <div className="mt-5 nl-rise" style={{ animationDelay: '460ms' }}>
+          <Earnings
+            off={info.open ? null : `Coins are not open on ${info.net} yet. You can play the levels for practice.`}
+            items={[
+              { big: `${egoc(low, 1)}–${egoc(high, 1)}`, small: 'EGOC per level with 3 stars' },
+              { big: `${egoc(info.cap_uegoc, 0)} EGOC`, small: 'most a wallet can win a day, both games' },
+              { big: '+50%', small: 'after 5 days in a row (+10% a day)' },
+            ]}
+            foot={`${rate} points = 1 EGOC, sent seconds after each win. Levels never run out. Your wallet needs at least ${egoc(info.min_balance_uegoc, 0)} EGOC. ${egoc(info.pot_uegoc, 0)} EGOC a day for all players, first come first served.`}
+          />
+        </div>
+        <button className="nl-btn w-full mt-6 py-3" onClick={onClose}>Let's play</button>
       </div>
     </div>
   );
@@ -690,7 +705,7 @@ const GamePage: React.FC = () => {
   return (
     <div className="nl-root h-full flex flex-col overflow-hidden px-4 py-3 text-[#e6f4ec]" style={{ background: 'radial-gradient(ellipse at 20% 0%, rgba(94,234,212,.06), transparent 50%), radial-gradient(ellipse at 90% 10%, rgba(182,243,106,.07), transparent 45%), #050806' }}>
       <style>{STYLES}</style>
-      {intro && <Intro rate={rate} cap={egoc(info.cap_uegoc, 0)} onClose={() => { localStorage.setItem(INTRO_KEY, '1'); setIntro(false); }} />}
+      {intro && <Intro info={info} onClose={() => { localStorage.setItem(INTRO_KEY, '1'); setIntro(false); }} />}
 
       <div className="max-w-[1320px] w-full mx-auto flex-1 min-h-0 flex flex-col">
         <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
@@ -707,6 +722,7 @@ const GamePage: React.FC = () => {
             <Stat label="POINTS">{(me?.points || 0).toLocaleString('en-US')}</Stat>
             <Stat label="STREAK"><span className="nl-flame">🔥</span> {me?.streak || 0}d <span className="text-[11px] text-amber-300">+{me?.bonus_pct || 0}%</span></Stat>
             <button className="nl-ghost px-3 lg:hidden" title="Coins and high scores" onClick={() => setSide(true)}>🏆</button>
+            <button className="nl-ghost px-3 text-sm font-bold" title="How to play and what you can earn" onClick={() => setIntro(true)}>?</button>
             <button className="nl-ghost px-3" title={muted ? 'Sound off' : 'Sound on'} onClick={() => { sound.setMuted(!muted); setMuted(!muted); }}>{muted ? '🔇' : '🔊'}</button>
           </div>
         </div>
