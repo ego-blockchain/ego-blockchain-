@@ -413,7 +413,7 @@ function SidePanel({ info, top }: { info: DayInfo; top: Top | null }) {
           {(me?.history || []).map((h, i) => (
             <div key={`${h.day}-${h.level ?? 'd'}-${i}`} className="flex items-center justify-between gap-2 text-sm">
               <div className="text-[#9fb8ab] whitespace-nowrap">
-                {h.level != null ? `Level ${h.level + 1}` : dayLabel(h.day)}
+                {h.game === 'hop' ? 'Block Hop' : h.level != null ? `Level ${h.level + 1}` : dayLabel(h.day)}
                 {h.level != null && h.day !== info.day && <span className="text-[10px] text-[#5f786c]"> · {dayLabel(h.day)}</span>}
               </div>
               <div className="text-[#7d968a] tabular-nums text-xs">{h.points.toLocaleString('en-US')} pts</div>

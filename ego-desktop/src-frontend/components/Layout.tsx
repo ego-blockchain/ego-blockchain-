@@ -26,7 +26,10 @@ const NAV_ITEMS: NavItem[] = [
     { path: '/compute',  label: 'Compute',  icon: '🖥️' },
   ] },
   { path: '/earnings',  label: 'Earn',      icon: '📈', desc: 'Rewards & DRS' },
-  { path: '/play',      label: 'Play',      icon: '🎮', desc: 'Node Link · daily EGOC' },
+  { path: '/play',      label: 'Play',      icon: '🎮', desc: 'Node Link & Block Hop · daily EGOC', pages: [
+    { path: '/play', label: 'Node Link', icon: '🧩' },
+    { path: '/hop',  label: 'Block Hop', icon: '🟢' },
+  ] },
   { path: '/staking',   label: 'Stake',     icon: '🔒', desc: 'Lock & earn' },
   { path: '/messenger', label: 'Messages',  icon: '💬', desc: 'Chat, EgoSafe & governance', pages: [
     { path: '/messenger', label: 'Messages', icon: '💬' },

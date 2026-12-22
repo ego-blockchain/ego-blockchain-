@@ -23,6 +23,7 @@ import HostingPage from './pages/HostingPage';
 import ComputePage from './pages/ComputePage';
 import P2PPage from './pages/P2PPage';
 import GamePage from './pages/GamePage';
+import BlockHopPage from './pages/BlockHopPage';
 import TradeRoom from './pages/p2p/TradeRoom';
 import RegistrationFlow from './components/RegistrationFlow';
 import SyncBanner from './components/SyncBanner';
@@ -385,6 +386,7 @@ function App() {
                   <Route path="compute"    element={<ComputePage />} />
                   <Route path="p2p"        element={<P2PPage />} />
                   <Route path="play"       element={<GamePage />} />
+                  <Route path="hop"        element={<BlockHopPage />} />
                   <Route path="p2p/trade/:id" element={<TradeRoom />} />
                 </Route>
               </Routes>

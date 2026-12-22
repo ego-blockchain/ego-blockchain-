@@ -16,6 +16,7 @@ export interface LevelScore {
 export interface Payout {
   day: number;
   level?: number | null;
+  game?: string;
   points: number;
   uegoc: number;
   status: string;

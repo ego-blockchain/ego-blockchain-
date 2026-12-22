@@ -36,4 +36,9 @@ export const sound = {
   online: (n: number) => tone(660 * Math.pow(2, Math.min(n, 12) / 12), 0, 0.18, 0.08),
   solved: () => [523, 659, 784, 1047].forEach((f, i) => tone(f, i * 0.09, 0.35, 0.09)),
   star: (i: number) => tone([880, 1109, 1319][i] || 1319, 0, 0.25, 0.07, 'triangle'),
+  bounce: () => tone(392, 0, 0.07, 0.035, 'sine'),
+  crumble: () => tone(220, 0, 0.12, 0.05, 'triangle'),
+  shield: () => [784, 1175].forEach((f, i) => tone(f, i * 0.06, 0.2, 0.06, 'triangle')),
+  crash: () => [330, 247, 165].forEach((f, i) => tone(f, i * 0.09, 0.3, 0.07, 'sawtooth')),
+  zone: () => [523, 784].forEach((f, i) => tone(f, i * 0.1, 0.3, 0.06)),
 };
