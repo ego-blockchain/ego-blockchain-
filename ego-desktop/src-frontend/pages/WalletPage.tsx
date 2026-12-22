@@ -710,7 +710,7 @@ const WalletPage: React.FC = () => {
     const amount  = Math.floor(parseFloat(sendForm.amount) * 1_000_000);
 
     const request = {
-      to_address: sendForm.to,
+      to_address: sendForm.to.trim(),
       amount,
       memo: sendForm.memo || null,
       is_private: sendForm.isPrivate,

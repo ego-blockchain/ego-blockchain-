@@ -45,6 +45,12 @@ pub(crate) fn validate_ego_address(addr: &str) -> Result<(), EgoDesktopError> {
             "Invalid address: contains non-bech32 characters".into(),
         ));
     }
+    if !matches!(bech32::decode(addr), Ok((hrp, data, _)) if hrp == crate::net::HRP && !data.is_empty()) {
+        return Err(EgoDesktopError::InvalidInput(format!(
+            "Invalid address: this is not a {} address, or it has a typo",
+            crate::net::NAME
+        )));
+    }
     Ok(())
 }
 
@@ -145,9 +151,10 @@ pub async fn get_balance(_state: State<'_, AppState>) -> Result<Balance, EgoDesk
 
 #[tauri::command]
 pub async fn send_transaction(
-    request: SendTransactionRequest,
+    mut request: SendTransactionRequest,
     state: State<'_, AppState>,
 ) -> Result<TransactionResponse, EgoDesktopError> {
+    request.to_address = request.to_address.trim().to_string();
     crate::commands::totp::consume("send")?;
     let _guard = crate::ledger::TX_MUTEX.lock().await;
     let mut ledger = Ledger::load();
@@ -327,9 +334,10 @@ pub struct PreparedTransaction {
 
 #[tauri::command]
 pub async fn prepare_transaction(
-    request: SendTransactionRequest,
+    mut request: SendTransactionRequest,
     state: State<'_, AppState>,
 ) -> Result<PreparedTransaction, EgoDesktopError> {
+    request.to_address = request.to_address.trim().to_string();
     let _guard = crate::ledger::TX_MUTEX.lock().await;
     let mut ledger = Ledger::load();
     let from = ledger.address.clone();
@@ -932,9 +940,10 @@ pub struct TxCodeRequest {
 
 #[tauri::command]
 pub async fn request_tx_code(
-    request: SendTransactionRequest,
+    mut request: SendTransactionRequest,
     state: State<'_, AppState>,
 ) -> Result<TxCodeRequest, EgoDesktopError> {
+    request.to_address = request.to_address.trim().to_string();
     let _guard = crate::ledger::TX_MUTEX.lock().await;
     validate_ego_address(&request.to_address)?;
     if let Some(ref memo) = request.memo {
@@ -2087,5 +2096,23 @@ mod reward_tests {
         let items = merge_rewards(me, &txs, credited);
         assert_eq!(items.iter().map(|i| (i.kind.as_str(), i.amount_uegoc)).collect::<Vec<_>>(), vec![(c::REWARD_NODE, 7), (REWARD_BLOCK, 3)]);
         assert_eq!(items[0].memo, "Node check-in pay");
+    }
+}
+
+#[cfg(test)]
+mod send_address_tests {
+    use super::validate_ego_address;
+
+    const TESTNET: &str = "egot1yrq6njsqspzne63vz2z3293htk53hyks2g9755kq";
+    const MAINNET: &str = "ego1yrvppacwt50e3qt5gk8zn0sv8a8da6nywcranz6y";
+
+    #[test]
+    fn send_address_needs_a_valid_checksum_for_this_network() {
+        let (good, other) = if crate::net::NAME == "mainnet" { (MAINNET, TESTNET) } else { (TESTNET, MAINNET) };
+        assert!(validate_ego_address(good).is_ok());
+        assert!(validate_ego_address(&format!("{good} ")).is_ok());
+        assert!(validate_ego_address(&good.replacen('q', 'p', 1)).is_err());
+        assert!(validate_ego_address(other).is_err());
+        assert!(validate_ego_address(&format!("{good}x")).is_err());
     }
 }
