@@ -1,0 +1,21 @@
+name: payments-tests
+
+on:
+  push:
+    branches: [main, mainnet]
+    paths:
+      - 'services/presale-proxy/**'
+      - '.github/workflows/payments-tests.yml'
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Payments server tests (Buy and Node Link)
+        working-directory: services/presale-proxy
+        run: node --test buy.test.js game.test.js

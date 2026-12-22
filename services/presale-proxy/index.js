@@ -271,11 +271,17 @@ const buy = require('./buy.js')({
   maxUsd: MAX_USD,
 });
 
+const game = require('./game.js').createGame();
+game.start();
+
 // ── request router ──────────────────────────────────────────────────────────
 function parseBody(req) {
   return new Promise((resolve, reject) => {
     let raw = '';
-    req.on('data', c => raw += c);
+    req.on('data', c => {
+      raw += c;
+      if (raw.length > 1_000_000) { req.destroy(); reject(new Error('Body too large')); }
+    });
     req.on('end', () => { try { resolve(JSON.parse(raw || '{}')); } catch { reject(new Error('Bad JSON')); } });
   });
 }
@@ -505,6 +511,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (await buy.handle(req, res, url, parseBody)) return;
+    if (await game.handle(req, res, url, parseBody)) return;
 
     res.writeHead(404); res.end(JSON.stringify({ error: 'Not found' }));
   } catch (e) {
