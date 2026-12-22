@@ -257,11 +257,74 @@ function ResultCard({ r, level, last, onNext, onRetry, onClose, sending }: {
   );
 }
 
-function Stat({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="nl-glass px-3 py-1.5 min-w-[80px]">
-      <div className="text-[9px] tracking-[.16em] font-semibold text-[#7d968a] leading-tight">{label}</div>
+function Stat({ label, children, onClick, hint }: { label: string; children: React.ReactNode; onClick?: () => void; hint?: string }) {
+  const body = (
+    <>
+      <div className="text-[9px] tracking-[.16em] font-semibold text-[#7d968a] leading-tight flex items-center gap-1">
+        {label}
+        {onClick && <span className="text-lime-300/80">▾</span>}
+      </div>
       <div className="text-sm font-bold text-white tabular-nums leading-tight mt-0.5 whitespace-nowrap">{children}</div>
+    </>
+  );
+  if (!onClick) return <div className="nl-glass px-3 py-1.5 min-w-[80px]">{body}</div>;
+  return (
+    <button
+      onClick={onClick}
+      title={hint}
+      className="nl-glass px-3 py-1.5 min-w-[80px] text-left transition hover:border-lime-300/50 hover:bg-[#132019] focus:outline-none focus:ring-1 focus:ring-lime-300/50"
+    >
+      {body}
+    </button>
+  );
+}
+
+function TopTen({ info, top, onClose }: { info: DayInfo; top: Top | null; onClose: () => void }) {
+  const me = info.me;
+  const list = (top?.top || []).slice(0, 10);
+  const inList = !!me && list.some(p => p.address === me.address);
+  return (
+    <div className="nl-fade fixed inset-0 z-40 flex items-center justify-center bg-black/70 backdrop-blur-sm p-6" onClick={onClose}>
+      <div className="nl-panel relative w-full max-w-sm p-5 nl-rise" onClick={e => e.stopPropagation()}>
+        <button className="absolute top-3 right-3 h-7 w-7 rounded-full bg-[#132019] border border-[#2a3b33] text-[#cfe9d8] text-xs" onClick={onClose}>✕</button>
+        <div className="text-[11px] tracking-[.2em] text-lime-300/80 font-semibold">TOP 10 TODAY</div>
+        <div className="text-xs text-[#7d968a] mt-0.5">{info.players} players · {dayLabel(info.day)} · new day at 00:00 UTC</div>
+        <div className="mt-4 space-y-1.5">
+          {list.map((p, i) => {
+            const mine = !!me && p.address === me.address;
+            return (
+              <div key={p.address} className="flex items-center gap-3 rounded-xl px-3 py-2" style={{ background: mine ? 'rgba(182,243,106,.12)' : i < 3 ? 'rgba(245,215,110,.05)' : 'rgba(255,255,255,.02)', border: mine ? '1px solid rgba(182,243,106,.4)' : '1px solid #1c2a23' }}>
+                <div className="w-7 text-center text-lg shrink-0">{['🥇', '🥈', '🥉'][i] || <span className="text-sm font-bold text-[#5f786c]">{i + 1}</span>}</div>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono text-sm text-[#e6f4ec] truncate" title={p.address}>{shortAddr(p.address)}</span>
+                    {mine && <span className="text-[10px] font-bold text-lime-300">YOU</span>}
+                  </div>
+                  {!!p.uegoc && <div className="text-[11px] text-lime-300/90 tabular-nums">won {egoc(p.uegoc)} EGOC</div>}
+                </div>
+                <div className="text-right shrink-0">
+                  <div className="text-base font-black tabular-nums text-white leading-tight">{p.points.toLocaleString('en-US')}</div>
+                  <div className="text-[10px] text-[#5f786c]">points</div>
+                </div>
+              </div>
+            );
+          })}
+          {!list.length && <div className="text-sm text-[#5f786c] py-6 text-center">No one has played today yet. Be the first.</div>}
+          {me?.rank && !inList && (
+            <>
+              <div className="text-center text-[#3b4d44] leading-none">⋮</div>
+              <div className="flex items-center gap-3 rounded-xl px-3 py-2" style={{ background: 'rgba(182,243,106,.12)', border: '1px solid rgba(182,243,106,.4)' }}>
+                <div className="w-7 text-center text-sm font-bold text-[#9fb8ab] shrink-0">#{me.rank}</div>
+                <div className="flex-1 min-w-0 flex items-center gap-1.5">
+                  <span className="font-mono text-sm text-[#e6f4ec] truncate">{shortAddr(me.address)}</span>
+                  <span className="text-[10px] font-bold text-lime-300">YOU</span>
+                </div>
+                <div className="text-base font-black tabular-nums text-white">{me.points.toLocaleString('en-US')}</div>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
@@ -390,6 +453,7 @@ const GamePage: React.FC = () => {
   const [intro, setIntro] = useState(() => localStorage.getItem(INTRO_KEY) !== '1');
   const [muted, setMuted] = useState(sound.muted());
   const [side, setSide] = useState(false);
+  const [rankOpen, setRankOpen] = useState(false);
   const [practiceDone, setPracticeDone] = useState<Record<number, number>>({});
   const [boxRef, box] = useBox();
   const onlineRef = useRef(0);
@@ -583,7 +647,7 @@ const GamePage: React.FC = () => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); }
       if (e.key.toLowerCase() === 'r' && !e.ctrlKey && !e.metaKey && !(e.target instanceof HTMLInputElement)) restart();
-      if (e.key === 'Escape') setSide(false);
+      if (e.key === 'Escape') { setSide(false); setRankOpen(false); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -639,7 +703,7 @@ const GamePage: React.FC = () => {
           </div>
           <div className="flex flex-wrap items-stretch gap-2">
             <Stat label="WON TODAY"><span className="text-lime-300">+{egoc(earned)}</span> <span className="text-[11px] text-[#7d968a]">EGOC</span></Stat>
-            <Stat label="RANK">{me?.rank ? `#${me.rank}` : '-'} <span className="text-[11px] text-[#7d968a]">of {info.players}</span></Stat>
+            <Stat label="RANK" hint="Who is in the top 10" onClick={() => { loadTop(); setRankOpen(true); }}>{me?.rank ? `#${me.rank}` : '-'} <span className="text-[11px] text-[#7d968a]">of {info.players}</span></Stat>
             <Stat label="POINTS">{(me?.points || 0).toLocaleString('en-US')}</Stat>
             <Stat label="STREAK"><span className="nl-flame">🔥</span> {me?.streak || 0}d <span className="text-[11px] text-amber-300">+{me?.bonus_pct || 0}%</span></Stat>
             <button className="nl-ghost px-3 lg:hidden" title="Coins and high scores" onClick={() => setSide(true)}>🏆</button>
@@ -749,6 +813,8 @@ const GamePage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {rankOpen && <TopTen info={info} top={top} onClose={() => setRankOpen(false)} />}
 
       {side && (
         <div className="nl-fade fixed inset-0 z-40 flex items-center justify-center bg-black/70 backdrop-blur-sm p-6" onClick={() => setSide(false)}>
