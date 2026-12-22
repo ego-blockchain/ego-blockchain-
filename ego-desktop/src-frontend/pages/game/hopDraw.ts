@@ -256,7 +256,7 @@ function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
   ctx.closePath();
 }
 
-export function drawHop(ctx: CanvasRenderingContext2D, W: number, Hh: number, g: H.Game, cam: number, target: number | null) {
+export function drawHop(ctx: CanvasRenderingContext2D, W: number, Hh: number, g: H.Game, cam: number) {
   const s = W / H.WIDTH;
   const px = (x: number) => x * s;
   const py = (y: number) => Hh - (y - cam) * s;
@@ -382,18 +382,6 @@ export function drawHop(ctx: CanvasRenderingContext2D, W: number, Hh: number, g:
   const cx = px(g.x);
   const cy = py(g.y);
   const r = H.BALL_R * s;
-
-  if (target !== null && g.death === null) {
-    const tx = px(Math.max(0, Math.min(H.WIDTH, target)));
-    ctx.strokeStyle = 'rgba(182,243,106,0.25)';
-    ctx.lineWidth = 1;
-    ctx.setLineDash([2, 5]);
-    ctx.beginPath();
-    ctx.moveTo(tx, cy - r * 2.2);
-    ctx.lineTo(tx, cy + r * 2.2);
-    ctx.stroke();
-    ctx.setLineDash([]);
-  }
 
   const left = H.shieldLeft(g);
   if (left > 0) {

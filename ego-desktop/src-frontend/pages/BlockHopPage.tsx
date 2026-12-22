@@ -226,7 +226,7 @@ const BlockHopPage: React.FC = () => {
     if (!ctx) return;
     const dpr = window.devicePixelRatio || 1;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    drawHop(ctx, c.clientWidth, c.clientHeight, gRef.current, camRef.current, phaseRef.current === 'playing' ? heldRef.current : null);
+    drawHop(ctx, c.clientWidth, c.clientHeight, gRef.current, camRef.current);
   }, []);
 
   const loadDay = useCallback(async () => {
@@ -509,7 +509,7 @@ const BlockHopPage: React.FC = () => {
             className="relative min-h-0 flex items-center justify-center"
             onMouseMove={onMove}
             onMouseLeave={() => { mouseRef.current = null; }}
-            style={{ cursor: phase === 'playing' ? 'crosshair' : 'default' }}
+            style={{ cursor: phase === 'playing' ? 'none' : 'default' }}
           >
             <div className="relative overflow-hidden rounded-[20px] border border-[#1f2e27] shadow-2xl" style={{ width: cssW || undefined, height: cssH || undefined }}>
               <canvas ref={canvasRef} style={{ width: cssW, height: cssH, display: 'block' }} />
@@ -522,7 +522,7 @@ const BlockHopPage: React.FC = () => {
                 </div>
               </div>
               {phase === 'playing' && (
-                <button className="absolute top-12 right-3 z-10 h-9 w-9 rounded-full bg-[#0d1411]/80 border border-[#2a3b33] text-[#cfe9d8] text-sm" title="Pause (Esc)" onClick={pause}>❚❚</button>
+                <button className="absolute top-12 right-3 z-10 h-9 w-9 rounded-full bg-[#0d1411]/80 border border-[#2a3b33] text-[#cfe9d8] text-sm" style={{ cursor: 'pointer' }} title="Pause (Esc)" onClick={pause}>❚❚</button>
               )}
               {hud.shield > 0 && phase === 'playing' && (
                 <div className={`pointer-events-none absolute left-4 top-14 rounded-full px-3 py-1 text-sm font-black text-[#070b09] ${hud.shield < 1.5 ? 'bh-blink' : ''}`} style={{ background: '#f5d76e' }}>
