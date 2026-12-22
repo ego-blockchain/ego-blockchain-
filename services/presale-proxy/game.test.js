@@ -405,3 +405,82 @@ test('Block Hop: a run is replayed from its server seed and pays a point a metre
 
   game.stop();
 });
+
+test('Block Hop top list: best run of each player today and ever, packed runs, and ranking before coins open', async () => {
+  const hop = require('./blockhop.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ego-game-'));
+  const A = wallet('a1');
+  const B = wallet('b2');
+  const gameWallet = signer.gameAddress('11'.repeat(32), 'testnet');
+  const chain = fakeChain({ [A]: 500 * U, [B]: 500 * U, [gameWallet]: 10_000 * U });
+  const clock = { t: DAY * DAY_MS + 10 * 3600_000 };
+  const opens = Math.floor((clock.t + 2 * DAY_MS) / 1000);
+  const game = newGame(dir, chain, clock, { GAME_OPENS_AT_TESTNET: String(opens) });
+
+  // Plays like the phone: the bot, packed as bytes, stopping after `limit` ticks.
+  function packedRun(seed, limit) {
+    const h = hop.create(BigInt(seed));
+    const runs = [];
+    while (h.death === null && h.ticks < limit) {
+      let next = null;
+      for (const b of h.blocks) {
+        if (b.fading === null && b.y > h.landed - hop.BALL_R + 1 && b.spikes === null && (next === null || b.y < next.y)) next = b;
+      }
+      const t = next ? Math.round(next.x) : -1;
+      if (runs.length && runs[runs.length - 1][0] === t) runs[runs.length - 1][1] += 1;
+      else runs.push([t, 1]);
+      hop.tick(h, t < 0 ? null : t);
+    }
+    const bytes = [];
+    for (const [t, c0] of runs) {
+      bytes.push((t + 1) & 0xff, (t + 1) >> 8);
+      let c = c0;
+      while (c >= 0x80) { bytes.push((c & 0x7f) | 0x80); c = Math.floor(c / 128); }
+      bytes.push(c);
+    }
+    return { packed: Buffer.from(bytes).toString('base64'), metres: hop.metres(h), ticks: h.ticks };
+  }
+
+  async function play(address, limit, ip) {
+    const s = game.hopStart({ net: 'testnet', address }, ip);
+    assert.strictEqual(s.code, 200, JSON.stringify(s.body));
+    assert.strictEqual(s.body.paying, false, 'coins are not open yet');
+    const r = packedRun(s.body.seed, limit);
+    clock.t += Math.ceil(r.ticks / 120) * 1000 + 1000;
+    const f = game.hopFinish({ net: 'testnet', address, run: s.body.run, packed: r.packed }, ip);
+    assert.strictEqual(f.code, 200, JSON.stringify(f.body));
+    assert.strictEqual(f.body.metres, r.metres);
+    return f.body;
+  }
+
+  const a1 = await play(A, 120 * 5, 'ipa');
+  assert.ok(a1.metres > 0);
+  assert.strictEqual(a1.payout, null, 'no coins before the opening');
+  assert.strictEqual(a1.points, 0);
+  assert.deepStrictEqual(a1.rank.today, { rank: 1, metres: a1.metres });
+  const b1 = await play(B, 120 * 90, 'ipb');
+  assert.ok(b1.metres > a1.metres, 'the longer run climbs higher');
+  assert.deepStrictEqual(b1.rank.today, { rank: 1, metres: b1.metres });
+  const a2 = await play(A, 120 * 2, 'ipa');
+  assert.ok(a2.metres <= a1.metres);
+
+  const top = game.hopTop('testnet', A);
+  assert.deepStrictEqual(top.today.map(r => [r.address, r.metres]), [[B, b1.metres], [A, a1.metres]], 'each player once, by their best run');
+  assert.strictEqual(top.today.find(r => r.address === A).runs, 2);
+  assert.deepStrictEqual(top.me.today, { rank: 2, metres: a1.metres });
+  assert.deepStrictEqual(top.me.ever, { rank: 2, metres: a1.metres });
+
+  clock.t += DAY_MS;
+  const next = game.hopTop('testnet', A);
+  assert.deepStrictEqual(next.today, [], 'a new day starts a new list');
+  assert.deepStrictEqual(next.ever.map(r => r.address), [B, A], 'the best runs ever stay');
+
+  const res = { code: 0, body: '', writeHead(c) { this.code = c; }, end(b) { this.body = b; } };
+  assert.strictEqual(await game.handle({ method: 'GET', url: `/game/hop/top?net=testnet&address=${B}`, headers: {}, socket: {} }, res, '/game/hop/top', null), true);
+  assert.deepStrictEqual(JSON.parse(res.body).me.ever, { rank: 1, metres: b1.metres });
+
+  const s = game.hopStart({ net: 'testnet', address: A }, 'ipa');
+  clock.t += 5000;
+  assert.strictEqual(game.hopFinish({ net: 'testnet', address: A, run: s.body.run, packed: 'AAE' }, 'ipa').code, 400, 'cut-off bytes are refused');
+  game.stop();
+});

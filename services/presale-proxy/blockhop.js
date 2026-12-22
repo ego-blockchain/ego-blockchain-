@@ -48,8 +48,10 @@ function difficulty(height) {
   return Math.min(1, Math.max(0, height) / 6000);
 }
 
+const MAX_RISE = 110;
+
 function riseSpeed(height) {
-  return Math.min(170, 48 + Math.max(0, height) * 0.018);
+  return Math.min(MAX_RISE, 40 + Math.max(0, height) * 0.01);
 }
 
 function metresOf(climbed) {
@@ -265,6 +267,31 @@ function metres(g) {
   return metresOf(g.landed - g.start);
 }
 
+// The runs from the phone's bytes in base64: for each run the target + 1 as two bytes, little
+// end first (0 is no finger), then the count in 7-bit groups, low first. Null if malformed.
+function unpack(text, maxPairs = Infinity) {
+  if (typeof text !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(text)) return null;
+  const b = Buffer.from(text, 'base64');
+  const out = [];
+  let i = 0;
+  while (i < b.length) {
+    if (i + 2 >= b.length || out.length >= maxPairs) return null;
+    const t = b[i] | (b[i + 1] << 8);
+    i += 2;
+    let c = 0;
+    let shift = 0;
+    for (;;) {
+      if (i >= b.length || shift >= 35) return null;
+      c += (b[i] & 0x7f) * 2 ** shift;
+      i += 1;
+      if ((b[i - 1] & 0x80) === 0) break;
+      shift += 7;
+    }
+    out.push([t - 1, c]);
+  }
+  return out;
+}
+
 // Plays a run from its seed and [target, count] pairs (-1 for no finger), stopping when the
 // ball dies or after `maxTicks`.
 function replay(seed, runs, maxTicks = Infinity) {
@@ -278,4 +305,4 @@ function replay(seed, runs, maxTicks = Infinity) {
   return g;
 }
 
-module.exports = { create, tick, replay, metres, splitmix, TICK_RATE, WIDTH, BALL_R, UNITS_PER_METRE };
+module.exports = { create, tick, replay, metres, splitmix, unpack, MAX_RISE, TICK_RATE, WIDTH, BALL_R, UNITS_PER_METRE };

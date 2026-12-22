@@ -35,7 +35,7 @@ test('the shared vector: the same run as BlockHopTests.swift on the phone, to th
   assert.strictEqual(g.x, 268.64132963455387);
   assert.strictEqual(g.y, 3564.884980050212);
   assert.strictEqual(g.landed, 3377.926646716879);
-  assert.strictEqual(g.floor, 3012.3730049296696);
+  assert.strictEqual(g.floor, 3003.2482460668166);
   assert.strictEqual(runs.length, 135);
 });
 
@@ -59,4 +59,13 @@ test('SplitMix64 matches the published first outputs for seed 0', () => {
   const r = hop.splitmix(0n);
   assert.strictEqual(r.next(), 0xE220A8397B1DCDAFn);
   assert.strictEqual(r.next(), 0x6E789E6AA1B965F4n);
+});
+
+test('runs unpack from the phone\'s bytes', () => {
+  const bytes = Buffer.from([0, 0, 2, 11, 0, 3, 0, 0, 1, 105, 1, 1, 201, 0, 172, 2]).toString('base64');
+  assert.deepStrictEqual(hop.unpack(bytes), [[-1, 2], [10, 3], [-1, 1], [360, 1], [200, 300]]);
+  assert.strictEqual(hop.unpack('not base64!'), null);
+  assert.strictEqual(hop.unpack(Buffer.from([1, 0]).toString('base64')), null, 'a cut-off run');
+  assert.strictEqual(hop.unpack(Buffer.from([1, 0, 0x80]).toString('base64')), null, 'a cut-off count');
+  assert.strictEqual(hop.unpack(bytes, 2), null, 'too many runs');
 });
