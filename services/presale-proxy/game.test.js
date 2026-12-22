@@ -71,7 +71,7 @@ test('a solve is checked by replaying the taps, and stars follow the number of t
 
 test('points turn into coins at a fixed rate', () => {
   assert.strictEqual(g.coinsFor(100, 100), 1 * U);
-  assert.strictEqual(g.coinsFor(410, 100), 4.1 * U);
+  assert.strictEqual(g.coinsFor(410, 100), 4_100_000);
   assert.strictEqual(g.coinsFor(0, 100), 0);
   assert.strictEqual(g.coinsFor(50, 0), 0);
 });
