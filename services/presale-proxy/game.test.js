@@ -66,7 +66,7 @@ test('a solve is checked by replaying the taps, and stars follow the number of t
   assert.strictEqual(g.starsFor(11, 2), 1);
   assert.deepStrictEqual(g.starLimits(99), { three: 149, two: 198 });
   assert.strictEqual(g.pointsFor(level, 3, 0), Math.round(10 * level.tiles.length * 1.5));
-  assert.strictEqual(g.pointsFor(level, 1, 20), Math.round(10 * 36 * 1.2));
+  assert.strictEqual(g.pointsFor(level, 1, 20), Math.round(10 * level.tiles.length * 1.2));
 });
 
 test('the pot is split by points with a cap per wallet', () => {
