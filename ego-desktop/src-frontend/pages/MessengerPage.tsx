@@ -1048,7 +1048,6 @@ useEffect(() => {
 
   function closePendingAction() {
     setPendingAction(null);
-    setActionName('');
     setActioning(false);
     setActionDone(false);
   }
@@ -1091,7 +1090,7 @@ useEffect(() => {
           </div>
           <div className="flex gap-1.5">
             <button
-              onClick={() => { setShowMyCard(true); setMyCard(''); setMyCardName(''); setRevokeConfirm(false); }}
+              onClick={() => { setShowMyCard(true); setMyCard(''); setRevokeConfirm(false); }}
               className="w-7 h-7 bg-gray-600 hover:bg-gray-500 rounded-lg flex items-center justify-center text-sm transition-colors"
               title="Share my contact card"
             >
@@ -1159,7 +1158,6 @@ useEffect(() => {
                     <button
                       onClick={() => {
                         setPendingAction({ contact: c, action: 'approve' });
-                        setActionName(localStorage.getItem('ego-my-display-name') ?? '');
                         setActionDone(false);
                       }}
                       className="flex-1 py-1 bg-green-600 hover:bg-green-500 rounded-lg text-xs font-medium transition-colors"
@@ -1169,7 +1167,6 @@ useEffect(() => {
                     <button
                       onClick={() => {
                         setPendingAction({ contact: c, action: 'decline' });
-                        setActionName('');
                         setActionDone(false);
                       }}
                       className="flex-1 py-1 bg-red-700/80 hover:bg-red-600 rounded-lg text-xs font-medium transition-colors"
@@ -1831,7 +1828,7 @@ useEffect(() => {
               </div>
               <div className="flex gap-2 mt-6 justify-center">
                 <button
-                  onClick={() => { setShowMyCard(true); setMyCard(''); setMyCardName(''); setRevokeConfirm(false); }}
+                  onClick={() => { setShowMyCard(true); setMyCard(''); setRevokeConfirm(false); }}
                   className="px-4 py-2.5 bg-gray-700 hover:bg-gray-600 text-white rounded-xl text-sm font-medium transition-colors"
                 >
                   📤 My Card
