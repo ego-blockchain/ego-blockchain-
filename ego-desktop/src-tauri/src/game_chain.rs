@@ -8,14 +8,14 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
 pub const TX_GAME_CLAIM: &str = "game_claim";
-pub const GAME_POOL_ADDR: &str = sys_addr!("gamepool00000000000000000000000000000000");
+pub const GAME_ADDR: &str = sys_addr!("gamepool00000000000000000000000000000000");
+pub const PAYER: &str = crate::chain_db::ECOSYSTEM_ADDR;
 pub const NODELINK: &str = "nodelink";
 pub const HOP: &str = "hop";
 
 const UEGOC: u64 = 1_000_000;
 pub const DAY_SECS: i64 = 86_400;
 pub const GRACE_SECS: i64 = 600;
-pub const POT_UEGOC: u64 = 1_000 * UEGOC;
 pub const CAP_UEGOC: u64 = 50 * UEGOC;
 pub const POINTS_PER_EGOC: u64 = 100;
 pub const MIN_BALANCE_UEGOC: u64 = 100 * UEGOC;
@@ -285,7 +285,7 @@ pub fn well_formed(tx: &LedgerTx) -> Result<Claim, String> {
     if !is_claim(tx) {
         return Err(format!("{} is not a game claim", tx.tx_type));
     }
-    if tx.to != GAME_POOL_ADDR || tx.amount != 0 {
+    if tx.to != GAME_ADDR || tx.amount != 0 {
         return Err("a game claim is a zero-amount transaction to the game pool".into());
     }
     if tx.call_args.len() > MAX_BODY_BYTES {
@@ -483,7 +483,7 @@ pub fn settle_on(
         return Vec::new();
     }
     let mut out = Vec::new();
-    let mut left = balance(GAME_POOL_ADDR);
+    let mut left = balance(PAYER);
     let mut done = HashSet::new();
     for tx in txs.iter().filter(|t| is_claim(t)) {
         if !done.insert(tx.from.clone()) {
@@ -527,12 +527,12 @@ pub fn settle_on(
         let target = coins_for(p.points()).min(CAP_UEGOC);
         if target > p.owed {
             let spent = pot_spent(ov, day);
-            let due = (target - p.owed).min(POT_UEGOC.saturating_sub(spent)).min(left);
+            let due = (target - p.owed).min(left);
             if due >= MIN_PAYOUT_UEGOC && held_before(&tx.from) >= MIN_BALANCE_UEGOC {
                 p.owed += due;
                 left -= due;
                 ov.put(pot_key(day), (spent + due).to_le_bytes().to_vec());
-                out.push(Payout { from: GAME_POOL_ADDR.to_string(), to: tx.from.clone(), amount: due, grant: tx.hash.clone() });
+                out.push(Payout { from: PAYER.to_string(), to: tx.from.clone(), amount: due, grant: tx.hash.clone() });
             }
         }
         open_day(ov, day);
@@ -570,9 +570,9 @@ pub fn view(ov: &Ov, net: &str, addr: &str, height: u64, now: i64, pool_uegoc: u
         "level_rules": LEVEL_RULES,
         "level_count": (today.solved_to() + LEVELS_AHEAD).max(nodelink::SIZES.len() as u32).min(MAX_LEVELS),
         "hop_rules": HOP_RULES,
-        "pool": GAME_POOL_ADDR,
+        "pool": PAYER,
         "pool_uegoc": pool_uegoc,
-        "pot_uegoc": POT_UEGOC,
+        "pot_uegoc": 0,
         "spent_uegoc": pot_spent(ov, day),
         "cap_uegoc": CAP_UEGOC,
         "points_per_egoc": POINTS_PER_EGOC,
@@ -639,9 +639,10 @@ pub fn day_info(ov: &Ov, net: &str, addr: &str, height: u64, now: i64, pool_uego
         "opens_at": 0,
         "day": day,
         "ends_at": (day as i64 + 1) * DAY_SECS,
-        "game_wallet": GAME_POOL_ADDR,
-        "pot_uegoc": POT_UEGOC,
-        "left_uegoc": POT_UEGOC.saturating_sub(spent).min(pool_uegoc),
+        "game_wallet": PAYER,
+        "pot_uegoc": 0,
+        "left_uegoc": pool_uegoc,
+        "paid_uegoc": spent,
         "cap_uegoc": CAP_UEGOC,
         "points_per_egoc": POINTS_PER_EGOC,
         "min_balance_uegoc": MIN_BALANCE_UEGOC,
@@ -698,8 +699,8 @@ pub fn preview(ov: &mut Ov, net: &str, tx: &LedgerTx, height: u64, now: i64, hel
         None
     } else if after.owed >= CAP_UEGOC {
         Some("cap_reached")
-    } else if POT_UEGOC.saturating_sub(pot_spent(ov, c.claim.day)).min(balance(GAME_POOL_ADDR)) < MIN_PAYOUT_UEGOC {
-        Some("pot_empty")
+    } else if balance(PAYER) < MIN_PAYOUT_UEGOC {
+        Some("pool_empty")
     } else if held_before(&tx.from) < MIN_BALANCE_UEGOC {
         Some("low_balance")
     } else {
@@ -711,7 +712,7 @@ pub fn preview(ov: &mut Ov, net: &str, tx: &LedgerTx, height: u64, now: i64, hel
 pub fn view_now(addr: &str) -> serde_json::Value {
     let ov = Ov::new(crate::chain_db::global_db());
     let height = crate::chain_db::local_chain_height();
-    view(&ov, crate::net::NAME, addr, height, chrono::Utc::now().timestamp(), crate::chain_db::balance_of(GAME_POOL_ADDR))
+    view(&ov, crate::net::NAME, addr, height, chrono::Utc::now().timestamp(), crate::chain_db::balance_of(PAYER))
 }
 
 pub mod nodelink {
@@ -1394,7 +1395,7 @@ mod tests {
         LedgerTx {
             hash: format!("0x{from}{nonce}"),
             from: from.to_string(),
-            to: GAME_POOL_ADDR.to_string(),
+            to: GAME_ADDR.to_string(),
             amount: 0,
             memo: Some(claim_memo(&call_args)),
             nonce,
@@ -1525,7 +1526,7 @@ mod tests {
         let rich = |_: &str| 500 * EGOC;
         let paid = settle_on(&mut ov, NET, &b, &[&tx], &rich, &rich);
         assert_eq!(paid.len(), 1);
-        assert_eq!((paid[0].from.as_str(), paid[0].to.as_str(), paid[0].amount), (GAME_POOL_ADDR, a, 2_400_000));
+        assert_eq!((paid[0].from.as_str(), paid[0].to.as_str(), paid[0].amount), (PAYER, a, 2_400_000));
         assert_eq!(player(&ov, a).owed, 2_400_000);
         assert_eq!(pot_spent(&ov, day), 2_400_000);
         assert_eq!(top(&ov, day), vec![(a.to_string(), 240)]);
@@ -1598,15 +1599,17 @@ mod tests {
         }
         assert_eq!(paid_total, CAP_UEGOC);
         assert_eq!(player(&ov, "egot1frank").owed, CAP_UEGOC);
-        let low_pool = |a: &str| if a == GAME_POOL_ADDR { 1_000_000 } else { 500 * EGOC };
+        let low_pool = |a: &str| if a == PAYER { 1_000_000 } else { 500 * EGOC };
         let tx = claim_tx("egot1gina", &nodelink_claim(day, 9, &solution(NET, day, 9)), 1);
         let paid = settle_on(&mut ov, NET, &block(h, T0), &[&tx], &rich, &low_pool);
-        assert_eq!(paid[0].amount, 1_000_000, "never more than the pool holds");
-        ov.put(pot_key(day), (POT_UEGOC - 200_000).to_le_bytes().to_vec());
+        assert_eq!(paid[0].amount, 1_000_000, "never more than the Ecosystem pool holds");
+        assert_eq!(paid[0].from, PAYER);
+        ov.put(pot_key(day), (1_000_000 * EGOC).to_le_bytes().to_vec());
         let tx = claim_tx("egot1hal", &nodelink_claim(day, 9, &solution(NET, day, 9)), 1);
         let paid = settle_on(&mut ov, NET, &block(h + 1, T0), &[&tx], &rich, &rich);
-        assert_eq!(paid[0].amount, 200_000, "never more than the day's pot");
-        assert_eq!(pot_spent(&ov, day), POT_UEGOC);
+        let level9 = coins_for(player(&ov, "egot1hal").points());
+        assert_eq!(paid[0].amount, level9, "no daily pot: what was paid today does not limit the next win");
+        assert_eq!(pot_spent(&ov, day), 1_000_000 * EGOC + level9);
     }
 
     #[test]
@@ -1689,7 +1692,7 @@ mod tests {
         assert_eq!(v["me"]["owed_uegoc"], 2_400_000);
         assert_eq!(v["top"][0]["address"], "egot1kim");
         assert_eq!(v["seed"]["height"], 10);
-        assert_eq!(v["pool"], GAME_POOL_ADDR);
+        assert_eq!(v["pool"], PAYER);
         assert_eq!(v["day_info"]["mode"], "chain");
         assert_eq!(v["day_info"]["me"]["points"], 240);
         assert_eq!(v["top_info"]["top"][0]["points"], 240);
@@ -1712,8 +1715,8 @@ mod tests {
         assert_eq!((d["players"].as_u64(), d["total_points"].as_u64()), (Some(1), Some(240)));
         assert_eq!(d["me"]["levels"]["0"]["stars"], 3);
         assert_eq!(d["me"]["rank"], 1);
-        assert_eq!(d["left_uegoc"], POT_UEGOC - 2_400_000);
-        assert_eq!(day_info(&ov, NET, a, 10, T0, 900 * EGOC)["left_uegoc"], 900 * EGOC);
+        assert_eq!((d["pot_uegoc"].as_u64(), d["left_uegoc"].as_u64(), d["paid_uegoc"].as_u64()), (Some(0), Some(5_000 * EGOC), Some(2_400_000)));
+        assert_eq!(d["game_wallet"], PAYER);
         assert_eq!(top_info(&ov, day)["top"][0]["points"], 240);
         let again = claim_tx(a, &nodelink_claim(day, 0, &solution(NET, day, 0)), 2);
         let pv = preview(&mut ov, NET, &again, 11, T0, &rich, &rich).unwrap();
@@ -1735,7 +1738,7 @@ mod tests {
 
     #[test]
     fn the_game_pool_is_keyless() {
-        assert!(crate::ledger::is_reserved_system_source(GAME_POOL_ADDR));
-        assert!(crate::ledger::is_known_system_recipient(GAME_POOL_ADDR));
+        assert!(crate::ledger::is_reserved_system_source(GAME_ADDR));
+        assert!(crate::ledger::is_known_system_recipient(GAME_ADDR));
     }
 }

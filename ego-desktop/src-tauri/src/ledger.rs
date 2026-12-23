@@ -1942,7 +1942,7 @@ pub fn is_reserved_system_source(addr: &str) -> bool {
         || addr.starts_with(sys_addr!("safupool"))
         || (crate::pool_chain::active() && crate::pool_chain::is_pool_addr(addr))
         || (crate::claim_chain::active() && addr == crate::claim_chain::CLAIM_POOL_ADDR)
-        || addr == crate::game_chain::GAME_POOL_ADDR
+        || addr == crate::game_chain::GAME_ADDR
 }
 
 pub fn pays_fee_from_amount(tx: &LedgerTx) -> bool {

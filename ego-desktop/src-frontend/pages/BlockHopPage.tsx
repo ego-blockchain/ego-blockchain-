@@ -253,6 +253,7 @@ const BlockHopPage: React.FC = () => {
       if (r.paying === false) note = 'Coins start when the game opens. This run counts for the top list.';
       if (r.coins === 'cap_reached') note = "You reached today's coin limit.";
       if (r.coins === 'pot_empty') note = "Today's coins are all given out. New coins at 00:00 UTC.";
+      if (r.coins === 'pool_empty') note = 'The Ecosystem pool has no coins left.';
       if (r.coins === 'low_balance') note = 'Hold 100 EGOC in this wallet to get coins.';
       if (r.coins === 'too_small') note = 'Climb higher to earn coins: 10 m or more.';
       const uegoc = r.payout?.uegoc || null;
@@ -499,7 +500,7 @@ const BlockHopPage: React.FC = () => {
           { big: `${egoc(capU || 50_000_000, 0)} EGOC`, small: 'most a wallet can win a day, both games' },
           { big: '10 m', small: 'smallest run that pays (0.1 EGOC)' },
         ]}
-        foot={`1 m = 1 point, ${day?.points_per_egoc ?? 100} points = 1 EGOC, sent when the run ends. A 300 m climb pays 3 EGOC. Your wallet needs at least ${egoc(day?.min_balance_uegoc ?? 100_000_000, 0)} EGOC. Same ${egoc(potU || 1_000_000_000, 0)} EGOC daily pot as Node Link.`}
+        foot={`1 m = 1 point, ${day?.points_per_egoc ?? 100} points = 1 EGOC, sent when the run ends. A 300 m climb pays 3 EGOC. Your wallet needs at least ${egoc(day?.min_balance_uegoc ?? 100_000_000, 0)} EGOC. ${day && !potU ? 'Paid from the Ecosystem pool, no daily pot.' : `Same ${egoc(potU || 1_000_000_000, 0)} EGOC daily pot as Node Link.`}`}
       />
     </>
   );
@@ -617,7 +618,7 @@ const BlockHopPage: React.FC = () => {
                 <div className="h-full rounded-full" style={{ width: `${capU ? Math.min(100, (earned / capU) * 100) : 0}%`, background: 'linear-gradient(90deg,#5eead4,#b6f36a)' }} />
               </div>
               <div className="text-[11px] text-[#7d968a] mt-2 leading-snug">
-                1 m = 1 point, 100 points = 1 EGOC after every run · shared with Node Link · {egoc(leftU)} of {egoc(potU, 0)} EGOC left in today's pot
+                1 m = 1 point, 100 points = 1 EGOC after every run · shared with Node Link · {potU ? `${egoc(leftU)} of ${egoc(potU, 0)} EGOC left in today's pot` : 'paid from the Ecosystem pool, no daily pot'}
               </div>
             </div>
             <div className="bh-panel p-4 flex-1 min-h-0 flex flex-col">

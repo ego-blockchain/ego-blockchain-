@@ -226,7 +226,7 @@ fn chain_day() -> serde_json::Value {
         &my_address(),
         crate::chain_db::local_chain_height(),
         chrono::Utc::now().timestamp(),
-        crate::chain_db::balance_of(game_chain::GAME_POOL_ADDR),
+        crate::chain_db::balance_of(game_chain::PAYER),
     )
 }
 
@@ -248,7 +248,7 @@ async fn send_claim(state: &State<'_, AppState>, body: serde_json::Value) -> Res
     let kp = state.get_keypair().ok_or_else(|| wallet_err("Open a wallet first"))?;
     let mut tx = LedgerTx {
         from: ledger.address.clone(),
-        to: game_chain::GAME_POOL_ADDR.to_string(),
+        to: game_chain::GAME_ADDR.to_string(),
         amount: 0,
         memo: Some(game_chain::claim_memo(&call_args)),
         timestamp: chrono::Utc::now().timestamp(),

@@ -6764,7 +6764,7 @@ pub fn holder_label(addr: &str) -> Option<&'static str> {
         a if a == crate::market_chain::MARKET_ESCROW_ADDR => Some("P2P trade escrow"),
         a if crate::pool_chain::pool_label(a).is_some() => crate::pool_chain::pool_label(a),
         a if a == crate::claim_chain::CLAIM_POOL_ADDR => Some("Testnet coins to claim"),
-        a if a == crate::game_chain::GAME_POOL_ADDR => Some("Game pool"),
+        a if a == crate::game_chain::GAME_ADDR => Some("Games"),
         _ => None,
     };
     if named.is_some() {

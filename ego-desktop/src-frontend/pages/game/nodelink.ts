@@ -46,6 +46,7 @@ export interface DayInfo {
   game_wallet: string;
   pot_uegoc: number;
   left_uegoc?: number;
+  paid_uegoc?: number;
   cap_uegoc: number;
   points_per_egoc?: number;
   min_balance_uegoc: number;
