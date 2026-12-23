@@ -4,6 +4,7 @@ import { useWallet } from '../App';
 import Board from './game/Board';
 import Earnings from './game/Earnings';
 import { sound } from './game/sound';
+import { LEVEL_RULES, levelsFor } from './game/levels';
 import {
   DayInfo, Level, Me, Payout, SolveResult, Top,
   turned, litFrom, isSolved, starsFor, starLimits, pointsFor, degree, egoc, shortAddr, earnedOf,
@@ -478,7 +479,12 @@ const GamePage: React.FC = () => {
 
   const load = useCallback(async () => {
     try {
-      const d = await invoke<DayInfo>('game_day');
+      const got = await invoke<DayInfo>('game_day');
+      const d = Array.isArray(got.levels)
+        ? got
+        : got.level_rules === LEVEL_RULES
+          ? { ...got, levels: levelsFor(got.net, got.day, got.level_count ?? 10) }
+          : await invoke<DayInfo>('game_day', { full: true });
       setInfo(d);
       setError('');
       return d;

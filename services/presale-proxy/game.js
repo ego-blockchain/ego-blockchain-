@@ -13,6 +13,7 @@ const SIZES = [[4, 4], [5, 5], [5, 5], [5, 6], [6, 6], [6, 7], [6, 8], [7, 8], [
 const MORE_SIZES = [[6, 8], [7, 8], [6, 7], [7, 9], [7, 8], [6, 8], [7, 9]];
 const MAX_LEVELS = 5000;
 const LEVELS_AHEAD = 5;
+const LEVEL_RULES = 'nodelink/v2';
 const STAR_FACTOR = [0, 1, 1.2, 1.5];
 const BONUS_PER_DAY = 10;
 const MAX_BONUS_DAYS = 5;
@@ -516,7 +517,7 @@ function createGame(opts = {}) {
     };
   }
 
-  function dayInfo(net, address) {
+  function dayInfo(net, address, lite = false) {
     const n = nets[net];
     const now = clock();
     const day = dayOf(now);
@@ -538,7 +539,9 @@ function createGame(opts = {}) {
       players: Object.keys(scores).length,
       total_points: Object.values(scores).reduce((s, lv) => s + pointsOf(lv), 0),
       unlimited: true,
-      levels: levels(net, day, shown(address ? scores[address] : null)).map(publicLevel),
+      level_rules: LEVEL_RULES,
+      level_count: shown(address ? scores[address] : null),
+      ...(lite ? {} : { levels: levels(net, day, shown(address ? scores[address] : null)).map(publicLevel) }),
       me: address ? me(net, address, day) : null,
     };
   }
@@ -905,7 +908,7 @@ function createGame(opts = {}) {
     const ip = String(req.headers['x-real-ip'] || req.socket.remoteAddress || '');
     if (req.method === 'GET' && url === '/game/day') {
       const address = String(q.get('address') || '').trim();
-      return send(res, 200, dayInfo(net, signer.validAddress(address, net) ? address : ''));
+      return send(res, 200, dayInfo(net, signer.validAddress(address, net) ? address : '', q.get('lite') === '1'));
     }
     if (req.method === 'GET' && url === '/game/top') return send(res, 200, top(net));
     if (req.method === 'POST' && url === '/game/solve') {

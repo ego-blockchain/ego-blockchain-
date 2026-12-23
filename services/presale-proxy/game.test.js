@@ -3,6 +3,7 @@ const assert = require('node:assert');
 const os = require('os');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const g = require('./game.js');
 const signer = require('./game-signer.cjs');
 
@@ -299,6 +300,34 @@ test('gateway reads trust the most careful answer and submits go to every gatewa
   await assert.rejects(dead('wallet.getNonce', {}), /down/);
   const empty = g.gatewayRpc('', 1, { post, list: async () => [], wait: async () => {} });
   await assert.rejects(empty('wallet.getNonce', {}), /no gateway/);
+});
+
+test('apps build the levels themselves: lite day has the count and rules, and the shared vector holds', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ego-game-'));
+  const A = wallet('a8');
+  const gameWallet = signer.gameAddress('11'.repeat(32), 'testnet');
+  const chain = fakeChain({ [A]: 500 * U, [gameWallet]: 10_000 * U });
+  const clock = { t: DAY * DAY_MS + 10 * 3600_000 };
+  const game = newGame(dir, chain, clock);
+
+  const full = game.dayInfo('testnet', A);
+  const lite = game.dayInfo('testnet', A, true);
+  assert.strictEqual(lite.levels, undefined);
+  assert.strictEqual(lite.level_rules, 'nodelink/v2');
+  assert.strictEqual(lite.level_count, full.levels.length);
+  assert.strictEqual(full.level_count, full.levels.length);
+
+  const digest = (net, day, n) => {
+    let s = '';
+    for (let i = 0; i < n; i++) {
+      const l = g.levelFor(net, day, i);
+      s += [l.w, l.h, l.hub, l.par, l.tiles.join(',')].join(',') + '\n';
+    }
+    return crypto.createHash('sha256').update(s).digest('hex');
+  };
+  assert.strictEqual(digest('testnet', 20810, 30), 'dc90839e1e4a3bb64de6eda97e3e418a6aba69837a634ac79cf95e7b577c91fe');
+  assert.strictEqual(digest('mainnet', 20820, 30), '24226bd60ff040f87405b8f56a847c5f96aa23a4b3ef6ef51c6a5d2bfdc4ce03');
+  assert.deepStrictEqual(g.publicLevel(g.levelFor('testnet', 20810, 0)), { id: 0, w: 4, h: 4, hub: 10, tiles: [1, 2, 9, 4, 6, 5, 7, 10, 12, 5, 7, 14, 4, 4, 5, 9], par: 26 });
 });
 
 test('levels never run out: every won level opens more, and later levels stay big', () => {

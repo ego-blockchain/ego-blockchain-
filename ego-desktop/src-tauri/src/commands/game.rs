@@ -19,11 +19,12 @@ async fn read(resp: reqwest::Response) -> Result<serde_json::Value, EgoDesktopEr
 }
 
 #[tauri::command]
-pub async fn game_day() -> Result<serde_json::Value, EgoDesktopError> {
+pub async fn game_day(full: Option<bool>) -> Result<serde_json::Value, EgoDesktopError> {
     let address = tokio::task::spawn_blocking(my_address).await.unwrap_or_default();
+    let lite = if full.unwrap_or(false) { "0" } else { "1" };
     let resp = proxy_client()
         .get(format!("{}/game/day", payments_proxy_base()))
-        .query(&[("net", crate::net::NAME), ("address", address.as_str())])
+        .query(&[("net", crate::net::NAME), ("address", address.as_str()), ("lite", lite)])
         .send()
         .await
         .map_err(net_err)?;

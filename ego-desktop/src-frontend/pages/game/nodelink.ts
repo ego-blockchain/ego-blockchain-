@@ -51,6 +51,8 @@ export interface DayInfo {
   min_balance_uegoc: number;
   players: number;
   total_points: number;
+  level_rules?: string;
+  level_count?: number;
   levels: Level[];
   me: Me | null;
 }
