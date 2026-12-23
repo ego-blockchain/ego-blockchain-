@@ -596,6 +596,9 @@ pub fn view(ov: &Ov, net: &str, addr: &str, height: u64, now: i64, pool_uegoc: u
         "yesterday": rows(&top(ov, day.saturating_sub(1))),
         "hop_top": rows(&hop_top(ov, day)),
         "hop_ever": rows(&hop_ever(ov)),
+        "day_info": day_info(ov, net, addr, height, now, pool_uegoc),
+        "top_info": top_info(ov, day),
+        "hop_top_info": hop_top_info(ov, addr, day),
     })
 }
 
@@ -1687,6 +1690,10 @@ mod tests {
         assert_eq!(v["top"][0]["address"], "egot1kim");
         assert_eq!(v["seed"]["height"], 10);
         assert_eq!(v["pool"], GAME_POOL_ADDR);
+        assert_eq!(v["day_info"]["mode"], "chain");
+        assert_eq!(v["day_info"]["me"]["points"], 240);
+        assert_eq!(v["top_info"]["top"][0]["points"], 240);
+        assert!(v["hop_top_info"]["today"].as_array().unwrap().is_empty());
     }
 
     #[test]
@@ -1699,13 +1706,14 @@ mod tests {
         let tx = claim_tx(a, &nodelink_claim(day, 0, &solution(NET, day, 0)), 1);
         let pv = preview(&mut ov, NET, &tx, 10, T0, &rich, &rich).unwrap();
         assert_eq!((pv.paid, pv.improved, pv.coins), (2_400_000, true, None));
-        let d = day_info(&ov, NET, a, 10, T0, 900 * EGOC);
+        let d = day_info(&ov, NET, a, 10, T0, 5_000 * EGOC);
         assert_eq!(d["mode"], "chain");
         assert_eq!(d["open"], true);
         assert_eq!((d["players"].as_u64(), d["total_points"].as_u64()), (Some(1), Some(240)));
         assert_eq!(d["me"]["levels"]["0"]["stars"], 3);
         assert_eq!(d["me"]["rank"], 1);
         assert_eq!(d["left_uegoc"], POT_UEGOC - 2_400_000);
+        assert_eq!(day_info(&ov, NET, a, 10, T0, 900 * EGOC)["left_uegoc"], 900 * EGOC);
         assert_eq!(top_info(&ov, day)["top"][0]["points"], 240);
         let again = claim_tx(a, &nodelink_claim(day, 0, &solution(NET, day, 0)), 2);
         let pv = preview(&mut ov, NET, &again, 11, T0, &rich, &rich).unwrap();
@@ -1715,6 +1723,14 @@ mod tests {
         let other = claim_tx("egot1max", &nodelink_claim(day, 0, &solution(NET, day, 0)), 1);
         assert_eq!(preview(&mut ov, NET, &other, 12, T0, &poor, &rich).unwrap().coins, Some("low_balance"));
         assert_eq!(players_on(&ov, day), 2);
+    }
+
+    #[test]
+    fn the_memo_and_the_climb_seed_match_the_phone() {
+        assert_eq!(claim_memo(r#"{"game":"nodelink","day":20810,"level":0,"moves":"AAEC"}"#), "game:5293af50afb69064cfe7d88a65a9d2a0");
+        assert_eq!(hop_seed("testnet", "egot1ivy", &format!("{:064x}", 50)), 532_408_564_017_047_189);
+        let c: Claim = serde_json::from_str(r#"{"game":"hop","day":20810,"from":50,"packed":"AAAC"}"#).unwrap();
+        assert_eq!((c.game.as_str(), c.from, c.level), (HOP, 50, 0));
     }
 
     #[test]
