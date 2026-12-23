@@ -643,6 +643,11 @@ fn handle_method(req: RpcRequest) -> RpcResponse {
             RpcResponse::ok(req.id, json!({ "stats": crate::beacon_chain::stats(&ov), "terms": terms }))
         }
 
+        "game.view" => {
+            let addr = p["address"].as_str().unwrap_or_default().trim().to_string();
+            RpcResponse::ok(req.id, crate::game_chain::view_now(&addr))
+        }
+
         "chain.getFinalizedHeight" => {
             RpcResponse::ok(req.id, json!({ "height": crate::chain_db::finalized_height() }))
         }

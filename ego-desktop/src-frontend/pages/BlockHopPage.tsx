@@ -253,6 +253,7 @@ const BlockHopPage: React.FC = () => {
       if (r.paying === false) note = 'Coins start when the game opens. This run counts for the top list.';
       if (r.coins === 'cap_reached') note = "You reached today's coin limit.";
       if (r.coins === 'pot_empty') note = "Today's coins are all given out. New coins at 00:00 UTC.";
+      if (r.coins === 'low_balance') note = 'Hold 100 EGOC in this wallet to get coins.';
       if (r.coins === 'too_small') note = 'Climb higher to earn coins: 10 m or more.';
       const uegoc = r.payout?.uegoc || null;
       setCoins({ kind: 'counted', uegoc, note });

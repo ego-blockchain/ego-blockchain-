@@ -196,6 +196,7 @@ impl ShardedMempool {
         }
         crate::claim_chain::admit(&tx)?;
         crate::sale_chain::admit(&tx)?;
+        crate::game_chain::admit(&tx)?;
 
         let balance = if !is_system {
             crate::chain_db::balance_of(&tx.from)

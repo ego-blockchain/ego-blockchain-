@@ -8,8 +8,9 @@ pub struct Switch {
 }
 
 pub const HOSTING_SWITCH: u32 = 1;
+pub const GAME_SWITCH: u32 = 2;
 
-pub const SWITCHES: &[Switch] = &[Switch { id: HOSTING_SWITCH, earliest: u64::MAX }];
+pub const SWITCHES: &[Switch] = &[Switch { id: HOSTING_SWITCH, earliest: u64::MAX }, Switch { id: GAME_SWITCH, earliest: u64::MAX }];
 
 pub const PASS_EPOCHS: u64 = 4;
 pub const LEAD_EPOCHS: u64 = 2;
@@ -358,6 +359,7 @@ mod tests {
     #[test]
     fn hosting_is_listed_but_cannot_start_before_it_is_released() {
         assert!(SWITCHES.iter().any(|s| s.id == HOSTING_SWITCH && s.earliest == u64::MAX));
+        assert!(SWITCHES.iter().any(|s| s.id == GAME_SWITCH && s.earliest == u64::MAX));
         let mut ids: Vec<u32> = SWITCHES.iter().map(|s| s.id).collect();
         ids.sort_unstable();
         ids.dedup();

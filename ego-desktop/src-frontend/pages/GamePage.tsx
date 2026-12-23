@@ -599,7 +599,9 @@ const GamePage: React.FC = () => {
         ? "You reached today's coin limit. Points still count for the top list."
         : r.coins === 'pot_empty'
           ? "Today's coins are all given out. New coins at 00:00 UTC."
-          : null;
+          : r.coins === 'low_balance'
+            ? 'Hold 100 EGOC in this wallet to get coins. Points still count.'
+            : null;
       setResult({ level: l.id, stars: r.stars, points: r.points, improved: r.improved, practice: false, me: r.me, coins, note });
       if (coins) sound.online(5);
       loadTop();

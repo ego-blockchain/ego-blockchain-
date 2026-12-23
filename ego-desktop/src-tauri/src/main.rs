@@ -16,6 +16,7 @@ mod rule_switch;
 mod pool_chain;
 mod claim_chain;
 mod sale_chain;
+mod game_chain;
 mod beacon_chain;
 mod tbls;
 mod scale;
@@ -1813,6 +1814,7 @@ fn main() {
             commands::game::game_hop_start,
             commands::game::game_hop_finish,
             commands::game::game_hop_top,
+            commands::game::game_chain_view,
             commands::wallet::presale_info,
             commands::wallet::presale_stripe_checkout,
             commands::wallet::presale_stripe_verify,

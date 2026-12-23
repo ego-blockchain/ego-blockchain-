@@ -2648,6 +2648,24 @@ fn write_block_batch(db: &DB, block: &LedgerBlock, txs: &[LedgerTx]) -> bool {
         }
     }
 
+    {
+        let paid = {
+            let before = |a: &str| -> u64 { db.get_cf(cf_balances, a.as_bytes()).ok().flatten().map(|v| read_u64_le(&v)).unwrap_or(0) };
+            let held = |a: &str| -> u64 {
+                let cur = db.get_cf(cf_balances, a.as_bytes()).ok().flatten().map(|v| read_u64_le(&v)).unwrap_or(0) as i128;
+                (cur + balance_delta.get(a).copied().unwrap_or(0)).max(0) as u64
+            };
+            crate::game_chain::settle(&mut drs_ov, block, &fresh_txs, &before, &held)
+        };
+        for p in paid {
+            *balance_delta.entry(p.from.clone()).or_insert(0) -= p.amount as i128;
+            *balance_delta.entry(p.to.clone()).or_insert(0) += p.amount as i128;
+            if mine.contains(&p.to) {
+                reward_events.push((p.to.clone(), REWARD_GAME, p.amount, p.grant.clone()));
+            }
+        }
+    }
+
     // Read current balances for affected addresses.
     let mut new_balances: std::collections::HashMap<String, u64> = Default::default();
     for addr in balance_delta.keys() {
@@ -3911,6 +3929,7 @@ pub const REWARD_STAKING: &str = "staking";
 pub const REWARD_GRANT: &str = "grant";
 pub const REWARD_CLAIM: &str = "testnet_claim";
 pub const REWARD_SALE: &str = "buy";
+pub const REWARD_GAME: &str = "game";
 const REWARD_PREFIX: &[u8] = b"rwd:";
 const LOCAL_ADDRESSES_TTL_SECS: i64 = 30;
 
@@ -4638,6 +4657,7 @@ pub fn build_block_proposal(txs: &[LedgerTx], miner: &str, poc_ticket: &str, poc
     let mut hold_plan = crate::hold_chain::Planner::new(height, timestamp);
     let mut claim_plan = crate::claim_chain::Planner::new();
     let mut sale_plan = crate::sale_chain::Planner::new();
+    let mut game_plan = crate::game_chain::Planner::new();
     let pool_pauses = if crate::pool_chain::active() {
         crate::pool_chain::Pauses::read(&dao_ov)
     } else {
@@ -4789,6 +4809,21 @@ pub fn build_block_proposal(txs: &[LedgerTx], miner: &str, poc_ticket: &str, poc
             }
             crate::dao_chain::Fit::Never(e) => {
                 eprintln!("[TX] {:.12} Rejected — {e}", tx.hash);
+                return false;
+            }
+        }
+        match game_plan.fit(&dao_ov, tx, height, timestamp) {
+            crate::dao_chain::Fit::Yes => {}
+            crate::dao_chain::Fit::Later(e) => {
+                eprintln!("[TX] {:.12} held back from this proposal: {e}", tx.hash);
+                if tx.nonce > 0 {
+                    blocked_senders.insert(tx.from.clone());
+                }
+                held_back.push((*tx).clone());
+                return false;
+            }
+            crate::dao_chain::Fit::Never(e) => {
+                eprintln!("[TX] {:.12} Rejected: {e}", tx.hash);
                 return false;
             }
         }
@@ -5677,6 +5712,7 @@ fn validate_peer_block_checked(
         crate::pool_chain::validate(&crate::drs::Ov::new(db), block, txs)?;
         crate::claim_chain::validate(&crate::drs::Ov::new(db), block, txs)?;
         crate::sale_chain::validate(&crate::drs::Ov::new(db), block, txs)?;
+        crate::game_chain::validate(&crate::drs::Ov::new(db), block, txs)?;
         crate::beacon_chain::validate(&crate::drs::Ov::new(db), block, txs)?;
         crate::pq_chain::validate(&crate::drs::Ov::new(db), block, txs)?;
         crate::drs::validate_machine_binds(&crate::drs::Ov::new(db), block, txs)?;
@@ -6728,6 +6764,7 @@ pub fn holder_label(addr: &str) -> Option<&'static str> {
         a if a == crate::market_chain::MARKET_ESCROW_ADDR => Some("P2P trade escrow"),
         a if crate::pool_chain::pool_label(a).is_some() => crate::pool_chain::pool_label(a),
         a if a == crate::claim_chain::CLAIM_POOL_ADDR => Some("Testnet coins to claim"),
+        a if a == crate::game_chain::GAME_POOL_ADDR => Some("Game pool"),
         _ => None,
     };
     if named.is_some() {

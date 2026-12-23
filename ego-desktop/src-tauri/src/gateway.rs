@@ -96,6 +96,7 @@ const PASSTHROUGH: &[&str] = &[
     "market.settleMessage",
     "contract.getState",
     "contract.getActivity",
+    "game.view",
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
