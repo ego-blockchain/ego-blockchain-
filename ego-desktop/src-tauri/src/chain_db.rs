@@ -12329,6 +12329,7 @@ fn install_certified_state_in(
     db.write(batch).map_err(|e| e.to_string())
 }
 const DERIVED_KEYS: &[&[u8]] = &[b"bhf", b"bhx_v1", b"ftotal_v1"];
+const NOT_REPLAYED_PREFIXES: &[&[u8]] = &[b"n2bc:", b"n2claim:", b"n2game:", b"n2pool:", b"n2rule:", b"n2sale:"];
 
 pub(crate) fn rebuild_derived_state(db: &DB) -> bool {
     let tip = local_chain_height_in(db);
@@ -12342,6 +12343,9 @@ pub(crate) fn rebuild_derived_state(db: &DB) -> bool {
             let Ok((k, _)) = item else { break };
             if !k.starts_with(prefix) {
                 break;
+            }
+            if NOT_REPLAYED_PREFIXES.iter().any(|p| k.starts_with(p)) {
+                continue;
             }
             batch.delete_cf(cf_meta, &k);
         }
@@ -13301,6 +13305,26 @@ mod history_tests {
         assert!(!rec.pop_key.is_empty(), "a registration with a proof of possession carries its key");
         assert!(rebuild_derived_state(&db), "a complete history before check-ins can be rebuilt");
         assert_eq!(derived(&db), live, "replaying the history gives exactly what the live blocks built");
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rebuilding_keeps_state_the_history_replay_does_not_make() {
+        let (db, dir) = scratch_db("rebuild-keeps");
+        commit(&db, 1, &[]);
+        let cf = db.cf_handle(CF_META).unwrap();
+        let kept: Vec<Vec<u8>> = NOT_REPLAYED_PREFIXES.iter().map(|p| [*p, b"x".as_slice()].concat()).collect();
+        for k in &kept {
+            db.put_cf(cf, k, b"1").unwrap();
+        }
+        db.put_cf(cf, b"n2rec:gone", b"1").unwrap();
+        assert!(rebuild_derived_state(&db));
+        let cf = db.cf_handle(CF_META).unwrap();
+        for k in &kept {
+            assert!(db.get_cf(cf, k).unwrap().is_some(), "{} is kept", String::from_utf8_lossy(k));
+        }
+        assert!(db.get_cf(cf, b"n2rec:gone").unwrap().is_none(), "node records are rebuilt from history");
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }
