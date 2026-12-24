@@ -7000,6 +7000,7 @@ fn circulating_supply_inner(db: &DB) -> u64 {
         .saturating_sub(faucet)
         .saturating_sub(read(crate::pool_chain::WARRANT_ADDR))
         .saturating_sub(read(crate::claim_chain::CLAIM_POOL_ADDR))
+        .saturating_sub(read(crate::game_chain::GAME_ADDR))
 }
 
 pub fn get_total_circulating_supply() -> u64 {

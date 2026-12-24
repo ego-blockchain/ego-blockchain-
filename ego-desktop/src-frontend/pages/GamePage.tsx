@@ -207,7 +207,7 @@ function Intro({ onClose, info }: { onClose: () => void; info: DayInfo }) {
               { big: `${egoc(info.cap_uegoc, 0)} EGOC`, small: 'most a wallet can win a day, both games' },
               { big: '+50%', small: 'after 5 days in a row (+10% a day)' },
             ]}
-            foot={`${rate} points = 1 EGOC, sent seconds after each win. Levels never run out. Your wallet needs at least ${egoc(info.min_balance_uegoc, 0)} EGOC. ${info.pot_uegoc ? `${egoc(info.pot_uegoc, 0)} EGOC a day for all players, first come first served.` : 'Paid from the Ecosystem pool, no daily pot.'}`}
+            foot={`${rate} points = 1 EGOC, sent seconds after each win. Levels never run out. Your wallet needs at least ${egoc(info.min_balance_uegoc, 0)} EGOC. ${info.pot_uegoc ? `${egoc(info.pot_uegoc, 0)} EGOC a day for all players, first come first served.` : `Paid from the game pool, up to ${egoc(info.ceiling_uegoc ?? 0, 0)} EGOC a day for all players.`}`}
           />
         </div>
         <button className="nl-btn w-full mt-6 py-3" onClick={onClose}>Let's play</button>
@@ -390,10 +390,10 @@ function SidePanel({ info, top }: { info: DayInfo; top: Top | null }) {
             <div className="text-[11px] tracking-[.2em] text-[#7d968a] font-semibold">PAID TODAY</div>
             <div className="mt-1 flex items-baseline gap-2">
               <span className="text-2xl font-black text-white tabular-nums">{egoc(info.paid_uegoc ?? 0)}</span>
-              <span className="text-sm font-bold text-lime-300">EGOC to all players</span>
+              <span className="text-sm font-bold text-lime-300">{info.ceiling_uegoc ? `of ${egoc(info.ceiling_uegoc, 0)} EGOC for all players` : 'EGOC to all players'}</span>
             </div>
             <div className="text-[11px] text-[#7d968a] mt-2 leading-snug">
-              {rate} points = 1 EGOC, sent after every win · max {egoc(info.cap_uegoc, 0)} EGOC per wallet a day · paid from the Ecosystem pool, no daily pot
+              {rate} points = 1 EGOC, sent after every win · max {egoc(info.cap_uegoc, 0)} EGOC per wallet a day · paid from the game pool set aside from the Ecosystem
             </div>
           </>
         )}
@@ -615,8 +615,10 @@ const GamePage: React.FC = () => {
         : r.coins === 'pot_empty'
           ? "Today's coins are all given out. New coins at 00:00 UTC."
           : r.coins === 'pool_empty'
-            ? 'The Ecosystem pool has no coins left.'
-            : r.coins === 'low_balance'
+            ? 'The game pool has no coins left.'
+            : r.coins === 'day_limit'
+              ? "Today's limit for all players is reached. New coins at 00:00 UTC."
+              : r.coins === 'low_balance'
               ? 'Hold 100 EGOC in this wallet to get coins. Points still count.'
               : null;
       setResult({ level: l.id, stars: r.stars, points: r.points, improved: r.improved, practice: false, me: r.me, coins, note });

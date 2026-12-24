@@ -226,7 +226,7 @@ fn chain_day() -> serde_json::Value {
         &my_address(),
         crate::chain_db::local_chain_height(),
         chrono::Utc::now().timestamp(),
-        crate::chain_db::balance_of(game_chain::PAYER),
+        crate::chain_db::balance_of(game_chain::payer()),
     )
 }
 

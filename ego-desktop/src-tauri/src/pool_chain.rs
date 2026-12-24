@@ -182,10 +182,12 @@ pub fn pool_size(pool: &str) -> u64 {
 
 pub fn genesis_balances_for(keys: &Keys) -> Vec<(String, u64)> {
     let float = crate::sale_chain::float_for(&keys.sale_key);
+    let game = crate::game_chain::reserve_uegoc();
     let mut out: Vec<(String, u64)> = POOLS
         .iter()
-        .filter_map(|p| pool_addr(p).map(|a| (a.to_string(), if *p == ECOSYSTEM { pool_size(p).saturating_sub(float) } else { pool_size(p) })))
+        .filter_map(|p| pool_addr(p).map(|a| (a.to_string(), if *p == ECOSYSTEM { pool_size(p).saturating_sub(float).saturating_sub(game) } else { pool_size(p) })))
         .collect();
+    out.push((crate::game_chain::GAME_ADDR.to_string(), game));
     if float > 0 {
         out.push((keys.sale_key.clone(), float));
     }
@@ -1049,12 +1051,12 @@ mod tests {
     fn a_sale_wallet_takes_its_float_out_of_the_ecosystem_pool_and_into_the_genesis_hash() {
         let mut keys = Keys::default();
         let before = genesis_hash_with(0, T0, &keys, &[], "d");
-        assert_eq!(genesis_balances_for(&keys).len(), POOLS.len());
+        assert_eq!(genesis_balances_for(&keys).len(), POOLS.len() + 1);
         keys.sale_key = ego_core::KeyPair::from_bytes(&[41u8; 32]).unwrap().derive_bech32_address(crate::net::CHAIN_ID as u32, ego_core::AddressType::EOA, crate::net::HRP).unwrap();
         let with = genesis_balances_for(&keys);
         let float = crate::sale_chain::FLOAT_EGOC * EGOC;
         assert!(with.contains(&(keys.sale_key.clone(), float)));
-        assert!(with.contains(&(crate::chain_db::ECOSYSTEM_ADDR.to_string(), pool_size(ECOSYSTEM) - float)));
+        assert!(with.contains(&(crate::chain_db::ECOSYSTEM_ADDR.to_string(), pool_size(ECOSYSTEM) - float - crate::game_chain::reserve_uegoc())));
         assert_eq!(with.iter().map(|(_, a)| *a).sum::<u64>(), genesis_balances_for(&Keys::default()).iter().map(|(_, a)| *a).sum::<u64>());
         assert_ne!(genesis_hash_with(0, T0, &keys, &[], "d"), before);
         assert_eq!(serde_json::to_string(&Keys::default()).unwrap().contains("sale_key"), false, "an empty sale key leaves old genesis hashes unchanged");

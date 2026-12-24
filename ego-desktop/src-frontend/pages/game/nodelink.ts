@@ -47,6 +47,8 @@ export interface DayInfo {
   pot_uegoc: number;
   left_uegoc?: number;
   paid_uegoc?: number;
+  ceiling_uegoc?: number;
+  players_ever?: number;
   cap_uegoc: number;
   points_per_egoc?: number;
   min_balance_uegoc: number;
