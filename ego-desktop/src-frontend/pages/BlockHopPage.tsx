@@ -96,6 +96,18 @@ function message(e: any): string {
   return String(e?.message || e || 'Something went wrong');
 }
 
+function chainHeight(run: string): number | null {
+  const m = /^chain:(\d+)/.exec(run);
+  return m ? Number(m[1]) : null;
+}
+
+function follows(run: string, last: string | null): boolean {
+  if (!last) return true;
+  const from = chainHeight(run);
+  const before = chainHeight(last);
+  return from !== null && before !== null ? from > before : run !== last;
+}
+
 function fallTitle(g: H.Game): string {
   const missed = g.y < g.landed - H.BALL_R - 60;
   if (g.y < g.floor - H.BALL_R) return missed ? 'Missed a block and fell into the red line' : 'The red line caught up with you';
@@ -197,6 +209,9 @@ const BlockHopPage: React.FC = () => {
   const runRef = useRef<HopRun | null>(null);
   const spareRef = useRef<{ run: HopRun; address: string; at: number } | null>(null);
   const fetchingRef = useRef(false);
+  const lastRunRef = useRef<{ run: string; address: string } | null>(null);
+  const attemptRef = useRef(0);
+  const [waiting, setWaiting] = useState(false);
   const mouseRef = useRef<number | null>(null);
   const keysRef = useRef({ left: false, right: false });
   const heldRef = useRef<number | null>(null);
@@ -370,6 +385,7 @@ const BlockHopPage: React.FC = () => {
     const t = setInterval(() => { loadTop(); loadDay(); }, 60_000);
     return () => {
       clearInterval(t);
+      attemptRef.current += 1;
       timers.current.forEach(x => clearTimeout(x));
       const run = runRef.current;
       if (run && gRef.current.ticks > 0) {
@@ -395,6 +411,8 @@ const BlockHopPage: React.FC = () => {
     if (phaseRef.current === 'starting') return;
     if (phaseRef.current === 'paused' && runRef.current) finishRun();
     setPhase('starting');
+    const mine = ++attemptRef.current;
+    setWaiting(false);
     setCoins(null);
     setRanks(null);
     setPracticeNote(null);
@@ -406,17 +424,35 @@ const BlockHopPage: React.FC = () => {
     spareRef.current = null;
     if (address) {
       try {
-        const fresh = spare && spare.address === address && Date.now() - spare.at < 3_600_000;
-        const r = fresh ? spare.run : await invoke<HopRun>('game_hop_start');
-        seed = BigInt(r.seed);
-        run = r;
+        const last = lastRunRef.current?.address === address ? lastRunRef.current.run : null;
+        const fresh = spare && spare.address === address && Date.now() - spare.at < 3_600_000 && follows(spare.run.run, last);
+        let r: HopRun | null = fresh ? spare.run : null;
+        for (let i = 0; !r && i < 15; i++) {
+          if (i > 0) {
+            setWaiting(true);
+            await new Promise(done => setTimeout(done, 1000));
+            if (attemptRef.current !== mine) return;
+          }
+          const next = await invoke<HopRun>('game_hop_start');
+          if (attemptRef.current !== mine) return;
+          if (follows(next.run, last)) r = next;
+        }
+        if (r) {
+          seed = BigInt(r.seed);
+          run = r;
+          lastRunRef.current = { run: r.run, address };
+        } else {
+          setPracticeNote('the network has no new block yet. Try again in a moment.');
+        }
       } catch (e) {
+        if (attemptRef.current !== mine) return;
         const why = message(e);
         setPracticeNote(/not found/i.test(why) ? "the game server doesn't run Block Hop yet." : why);
       }
     } else {
       setPracticeNote('open a wallet to earn coins.');
     }
+    setWaiting(false);
     runRef.current = run;
     setEarning(!!run);
     gRef.current = H.create(seed);
@@ -434,6 +470,12 @@ const BlockHopPage: React.FC = () => {
   }, [address, fetchSpare, finishRun, viewH]);
 
   const pause = useCallback(() => {
+    if (phaseRef.current === 'starting') {
+      attemptRef.current += 1;
+      setWaiting(false);
+      setPhase('ready');
+      return;
+    }
     if (phaseRef.current !== 'playing') return;
     keysRef.current = { left: false, right: false };
     setPhase('paused');
@@ -455,7 +497,7 @@ const BlockHopPage: React.FC = () => {
       else if (k === 'escape' || k === 'p') {
         if (topOpen) setTopOpen(false);
         else if (guideOpen) setGuideOpen(false);
-        else if (phaseRef.current === 'playing') pause();
+        else if (phaseRef.current === 'playing' || phaseRef.current === 'starting') pause();
         else if (phaseRef.current === 'paused') resume();
       } else if (k === ' ' || k === 'enter') {
         e.preventDefault();
@@ -597,7 +639,7 @@ const BlockHopPage: React.FC = () => {
                   <div className="text-[11px] text-[#5f786c]">Space to start · Esc to pause</div>
                 </>
               )}
-              {phase === 'starting' && card(<div className="py-4 text-[#9fb8ab]">Starting…</div>)}
+              {phase === 'starting' && card(<div className="py-4 text-[#9fb8ab]">{waiting ? 'Waiting for the next block…' : 'Starting…'}</div>)}
               {phase === 'paused' && card(
                 <>
                   <div className="text-2xl font-black text-white">Paused</div>
