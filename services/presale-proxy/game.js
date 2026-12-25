@@ -9,6 +9,7 @@ const DAY_MS = 86_400_000;
 const GRACE_MS = 120_000;
 const RESEND_MS = 2 * 60_000;
 const BALANCE_TTL_MS = 60_000;
+const ANSWER_WAIT_MS = 2_500;
 const HOLD_CHECK_MS = 30 * 60_000;
 const HOLD_RECHECK_MS = 5 * 60_000;
 const HOLD_IDLE_DAYS = 7;
@@ -394,6 +395,8 @@ function createGame(opts = {}) {
     ? crypto.createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.from(passSeed, 'hex')]), format: 'der', type: 'pkcs8' })
     : null;
   const balances = new Map();
+  const asking = new Map();
+  const answerWaitMs = opts.answerWaitMs || ANSWER_WAIT_MS;
   const nets = {};
   for (const net of NETS) {
     const c = cfg[net];
@@ -782,6 +785,7 @@ function createGame(opts = {}) {
     touch(net);
     return {
       code: 200,
+      win: paid.payout,
       body: {
         solved: true,
         taps,
@@ -885,6 +889,7 @@ function createGame(opts = {}) {
     const board = hopTop(net, address);
     return {
       code: 200,
+      win: paid.payout,
       body: {
         metres,
         points: paying ? points : 0,
@@ -956,11 +961,50 @@ function createGame(opts = {}) {
     const hit = balances.get(key);
     const now = clock();
     if (hit && now - hit.at < BALANCE_TTL_MS) return hit.uegoc;
-    const uegoc = Number((await nets[net].rpc('wallet.getBalance', { address })).uegoc) || 0;
-    balances.set(key, { uegoc, at: now });
-    observe(nets[net], address, uegoc, now);
-    if (balances.size > 50_000) balances.clear();
-    return uegoc;
+    if (asking.has(key)) return asking.get(key);
+    const ask = (async () => {
+      const uegoc = Number((await nets[net].rpc('wallet.getBalance', { address })).uegoc) || 0;
+      balances.set(key, { uegoc, at: now });
+      observe(nets[net], address, uegoc, now);
+      if (balances.size > 50_000) balances.clear();
+      return uegoc;
+    })();
+    asking.set(key, ask);
+    try {
+      return await ask;
+    } finally {
+      asking.delete(key);
+    }
+  }
+
+  function judge(n, p, uegoc) {
+    const rich = uegoc >= n.minBalanceUegoc;
+    const counts = rich && held(n, p.address, clock());
+    if (counts && starters(n)[p.address]) starters(n)[p.address].grown = true;
+    if (counts || p.starter) return true;
+    refund(n, p, rich ? 'holding' : 'low_balance');
+    if (rich) n.state.payouts = n.state.payouts.filter(x => x === p || x.status !== 'holding' || x.address !== p.address || x.day !== p.day);
+    return false;
+  }
+
+  async function answered(net, r) {
+    const p = r.win;
+    if (!p) return r;
+    const n = nets[net];
+    let timer;
+    try {
+      const late = new Promise(resolve => { timer = setTimeout(() => resolve(null), answerWaitMs); });
+      const uegoc = await Promise.race([balanceOf(net, p.address), late]);
+      if (uegoc !== null && p.status === 'queued') judge(n, p, uegoc);
+    } catch (e) {
+      console.error(`Game ${net}: balance not known before the answer: ${e.message || e}`);
+    } finally {
+      clearTimeout(timer);
+    }
+    touch(net);
+    const coins = { holding: 'holding', low_balance: 'low_balance', unfunded: 'pot_empty' }[p.status];
+    if (coins) return { code: r.code, body: { ...r.body, payout: null, coins, me: me(net, p.address, p.day) } };
+    return { code: r.code, body: { ...r.body, payout: { uegoc: p.uegoc, status: p.status }, me: me(net, p.address, p.day) } };
   }
 
   async function submit(n, p) {
@@ -1004,15 +1048,8 @@ function createGame(opts = {}) {
       let room = wallet - n.state.payouts.filter(p => p.status === 'sent').reduce((s, p) => s + p.uegoc + fee, 0);
       let next = Math.max(Number(info.next) || 1, (n.state.last_nonce || 0) + 1);
       for (const p of queued) {
-        const rich = (await balanceOf(net, p.address)) >= n.minBalanceUegoc;
-        if (p.status !== 'queued') continue;
-        const counts = rich && held(n, p.address, clock());
-        if (counts && starters(n)[p.address]) starters(n)[p.address].grown = true;
-        if (!counts && !p.starter) {
-          refund(n, p, rich ? 'holding' : 'low_balance');
-          if (rich) n.state.payouts = n.state.payouts.filter(x => x === p || x.status !== 'holding' || x.address !== p.address || x.day !== p.day);
-          continue;
-        }
+        const uegoc = await balanceOf(net, p.address);
+        if (p.status !== 'queued' || !judge(n, p, uegoc)) continue;
         if (p.uegoc + fee > room) {
           refund(n, p, 'unfunded');
           continue;
@@ -1086,6 +1123,10 @@ function createGame(opts = {}) {
     }
   }
 
+  function netOf(body) {
+    return NETS.includes(body.net) ? body.net : 'testnet';
+  }
+
   function send(res, code, body) {
     res.writeHead(code);
     res.end(JSON.stringify(body));
@@ -1103,7 +1144,8 @@ function createGame(opts = {}) {
     }
     if (req.method === 'GET' && url === '/game/top') return send(res, 200, top(net));
     if (req.method === 'POST' && url === '/game/solve') {
-      const r = solve(await parseBody(req), ip);
+      const body = await parseBody(req);
+      const r = await answered(netOf(body), solve(body, ip));
       return send(res, r.code, r.body);
     }
     if (req.method === 'POST' && url === '/game/start') {
@@ -1119,7 +1161,8 @@ function createGame(opts = {}) {
       return send(res, r.code, r.body);
     }
     if (req.method === 'POST' && url === '/game/hop/finish') {
-      const r = hopFinish(await parseBody(req), ip);
+      const body = await parseBody(req);
+      const r = await answered(netOf(body), hopFinish(body, ip));
       return send(res, r.code, r.body);
     }
     return send(res, 404, { error: 'Not found' });
@@ -1137,7 +1180,7 @@ function createGame(opts = {}) {
     flush();
   }
 
-  return { handle, tick, start, stop, flush, dayInfo, solve, startWallet, hopStart, hopFinish, hopTop, top, nets };
+  return { handle, tick, start, stop, flush, dayInfo, solve, startWallet, hopStart, hopFinish, answered, hopTop, top, nets };
 }
 
 module.exports = { createGame, gatewayRpc, starLimits, makeLevel, publicLevel, levelsFor, levelFor, sizeAt, MAX_LEVELS, LEVELS_AHEAD, replay, solved, lit, rotate, starsFor, pointsFor, coinsFor, dayOf, tapsBetween, SIZES };

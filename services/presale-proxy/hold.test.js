@@ -12,7 +12,7 @@ const U = 1_000_000;
 const wallet = (byte) => signer.gameAddress(byte.repeat(32), 'testnet');
 const GAME = signer.gameAddress('11'.repeat(32), 'testnet');
 
-function setup(balances, state) {
+function setup(balances, state, extra = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ego-hold-'));
   if (state) fs.writeFileSync(path.join(dir, 'testnet.json'), JSON.stringify(state));
   const chain = { balances: { [GAME]: 100_000 * U, ...balances }, confirmed: 0, sent: new Map() };
@@ -33,6 +33,7 @@ function setup(balances, state) {
     random: () => 0.5,
     autoSend: false,
     devices: { ready: false },
+    ...extra,
   });
   const pass = async (hours) => {
     for (let m = 0; m < hours * 12; m++) {
@@ -117,4 +118,75 @@ test('players who were already paid before this rule keep getting paid at once',
   win(game, A, DAY, 0);
   await game.tick();
   assert.ok(chain.paid(A) > 0);
+});
+
+async function post(game, address, day, i) {
+  const level = g.levelFor('testnet', day, i);
+  const moves = [];
+  level.tiles.forEach((m, k) => { for (let c = g.tapsBetween(m, level.answer[k]); c > 0; c--) moves.push(k); });
+  let out = null;
+  const res = { writeHead: (code) => { out = { code }; }, end: (text) => { out.body = JSON.parse(text); } };
+  await game.handle({ method: 'POST', url: '/game/solve', headers: { 'x-real-ip': address } }, res, '/game/solve', async () => ({ net: 'testnet', address, day, level: i, moves }));
+  assert.strictEqual(out.code, 200, JSON.stringify(out.body));
+  return out.body;
+}
+
+test('the answer names coins only when they are really sent', async () => {
+  const poor = wallet('e1');
+  const fresh = wallet('e2');
+  const old = wallet('e3');
+  const state = { days: {}, players: { [old]: { played: [DAY - 1] } }, payouts: [{ id: 'x', address: old, day: DAY - 1, level: 0, points: 100, uegoc: U, status: 'paid', nonce: 0 }] };
+  const { game, chain, clock } = setup({ [poor]: 99 * U, [fresh]: 100 * U, [old]: 100 * U }, state);
+  const a = await post(game, poor, DAY, 0);
+  assert.strictEqual(a.payout, null);
+  assert.strictEqual(a.coins, 'low_balance');
+  assert.strictEqual(a.me.earned_uegoc, 0);
+  assert.ok(a.points > 0 && a.me.points === a.points, 'the points stay');
+  const b = await post(game, fresh, DAY, 0);
+  assert.strictEqual(b.payout, null);
+  assert.strictEqual(b.coins, 'holding');
+  assert.strictEqual(b.me.hold_until, (clock.t + 24 * HOUR) / 1000);
+  const c = await post(game, old, DAY, 0);
+  assert.strictEqual(c.payout.uegoc, g.coinsFor(c.points, 100));
+  assert.strictEqual(c.coins, null);
+  await game.tick();
+  assert.strictEqual(chain.paid(poor) + chain.paid(fresh), 0);
+  assert.strictEqual(chain.paid(old), c.payout.uegoc);
+});
+
+test('a slow or failing balance check does not hold the answer or lose the win', async () => {
+  const A = wallet('f1');
+  const state = { days: {}, players: { [A]: { played: [DAY - 1] } }, payouts: [{ id: 'x', address: A, day: DAY - 1, level: 0, points: 100, uegoc: U, status: 'paid', nonce: 0 }] };
+  const { game, chain } = setup({ [A]: 100 * U }, state, { answerWaitMs: 30 });
+  let mode = 'fail';
+  const real = game.nets.testnet.rpc;
+  let release;
+  game.nets.testnet.rpc = (method, params) => {
+    if (method !== 'wallet.getBalance' || params.address !== A || mode === 'ok') return real(method, params);
+    if (mode === 'fail') return Promise.reject(new Error('down'));
+    return new Promise(resolve => { release = () => resolve(real(method, params)); });
+  };
+  const a = await post(game, A, DAY, 0);
+  assert.strictEqual(a.payout.status, 'queued');
+  mode = 'slow';
+  const b = await post(game, A, DAY, 1);
+  assert.strictEqual(b.payout.status, 'queued');
+  mode = 'ok';
+  release();
+  await game.tick();
+  assert.strictEqual(chain.paid(A), a.payout.uegoc + b.payout.uegoc);
+});
+
+test('the answer and the payout share one balance check', async () => {
+  const A = wallet('f2');
+  const { game } = setup({ [A]: 100 * U });
+  let asked = 0;
+  const real = game.nets.testnet.rpc;
+  game.nets.testnet.rpc = async (method, params) => {
+    if (method === 'wallet.getBalance' && params.address === A) asked += 1;
+    await new Promise(r => setImmediate(r));
+    return real(method, params);
+  };
+  await Promise.all([post(game, A, DAY, 0), post(game, A, DAY, 1)]);
+  assert.strictEqual(asked, 1);
 });
