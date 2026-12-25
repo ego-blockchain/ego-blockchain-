@@ -355,6 +355,8 @@ function payoutLabel(h: Payout, info: DayInfo) {
       return <span className="text-[#5eead4]">Sending {egoc(h.uegoc)}…</span>;
     case 'low_balance':
       return <span className="text-amber-300 text-xs">Under {egoc(info.min_balance_uegoc, 0)} EGOC</span>;
+    case 'holding':
+      return <span className="text-amber-300 text-xs">Waits for the 24 hours</span>;
     case 'unfunded':
       return <span className="text-amber-300 text-xs">Game wallet empty</span>;
     default:
@@ -610,7 +612,9 @@ const GamePage: React.FC = () => {
       const r = await invoke<SolveResult>('game_solve', { day: info.day, level: l.id, moves });
       setInfo(prev => (prev ? { ...prev, me: r.me } : prev));
       const coins = r.payout?.uegoc || null;
-      const note = r.coins === 'cap_reached'
+      const note = r.coins === 'holding'
+        ? 'Your coins are sent once this wallet has held 100 EGOC for 24 hours.'
+        : r.coins === 'cap_reached'
         ? "You reached today's coin limit. Points still count for the top list."
         : r.coins === 'pot_empty'
           ? "Today's coins are all given out. New coins at 00:00 UTC."
@@ -837,6 +841,10 @@ const GamePage: React.FC = () => {
                     </div>
                   ) : !info.open ? (
                     <div className="text-center text-xs text-amber-200">Practice: points and coins are not open on {info.net} yet.</div>
+                  ) : me?.hold_until ? (
+                    <div className="text-center text-xs text-amber-200">
+                      Your wallet has to hold {egoc(info.min_balance_uegoc, 0)} EGOC for 24 hours. Keep winning: your coins are sent {new Date(me.hold_until * 1000).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' })}.
+                    </div>
                   ) : waiting ? (
                     <div className="text-center text-xs text-amber-200">
                       Coins need {egoc(info.min_balance_uegoc, 0)} EGOC in your wallet. They are paid on your next win once you have it.

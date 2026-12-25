@@ -697,6 +697,7 @@ function createGame(opts = {}) {
     const owed = dd.owed[address] || 0;
     const most = capFor(n, address);
     const s = starting(n, address);
+    if (!s && n.holdMs > 0 && holds(n)[address] && !held(n, address, now)) return { payout: null, coins: 'holding' };
     const target = Math.min(most, coinsFor(pointsOf(dd.scores[address]), n.pointsPerEgoc));
     if (target <= owed) return { payout: null, coins: owed >= most ? 'cap_reached' : null };
     const left = Math.max(0, n.potUegoc - dd.spent);

@@ -279,6 +279,7 @@ const BlockHopPage: React.FC = () => {
       if (r.coins === 'pool_empty') note = 'The game pool has no coins left.';
       if (r.coins === 'day_limit') note = "Today's limit for all players is reached. New coins at 00:00 UTC.";
       if (r.coins === 'low_balance') note = 'Hold 100 EGOC in this wallet to get coins.';
+      if (r.coins === 'holding') note = 'Your coins are sent once this wallet has held 100 EGOC for 24 hours.';
       if (r.coins === 'too_small') note = 'Climb higher to earn coins: 10 m or more.';
       const uegoc = r.payout?.uegoc || null;
       setCoins({ kind: 'counted', uegoc, note });
