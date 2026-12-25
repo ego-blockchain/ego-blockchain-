@@ -492,6 +492,7 @@ const GamePage: React.FC = () => {
   const [practiceDone, setPracticeDone] = useState<Record<number, number>>({});
   const [boxRef, box] = useBox();
   const onlineRef = useRef(0);
+  const attempt = useRef(0);
   const reloading = useRef(false);
   const timers = useRef<number[]>([]);
   const chips = useRef<Record<number, HTMLButtonElement | null>>({});
@@ -561,7 +562,7 @@ const GamePage: React.FC = () => {
   useEffect(() => {
     if (info && now >= info.ends_at + 2 && !reloading.current) {
       reloading.current = true;
-      setResult(null);
+      leaveResult();
       load().then(d => {
         if (d && d.day !== info.day) setIdx(0);
         setTimeout(() => { reloading.current = false; }, 30_000);
@@ -594,23 +595,30 @@ const GamePage: React.FC = () => {
   const doneStars = (i: number) => Math.max(scores[String(i)]?.stars || 0, practiceDone[i] || 0);
   const unlocked = (i: number) => i === 0 || doneStars(i - 1) > 0;
 
+  function leaveResult() {
+    attempt.current += 1;
+    setSending(false);
+    setResult(null);
+  }
+
   function later(fn: () => void, ms: number) {
     timers.current.push(window.setTimeout(fn, ms));
   }
 
-  async function finish(l: Level, moves: number[]) {
+  async function finish(l: Level, moves: number[], mine: number) {
     if (!info) return;
+    const show = (r: Result) => { if (attempt.current === mine) setResult(r); };
     const stars = starsFor(moves.length, l.par);
     const next = { ...practiceDone, [l.id]: Math.max(practiceDone[l.id] || 0, stars) };
     setPracticeDone(next);
     localStorage.setItem(practiceKey(info.net, info.day), JSON.stringify(next));
     if (!info.open) {
       const pts = pointsFor(l, stars, 0);
-      setResult({ level: l.id, stars, points: pts, improved: true, practice: true, me: null });
+      show({ level: l.id, stars, points: pts, improved: true, practice: true, me: null });
       return;
     }
-    setResult({ level: l.id, stars, points: 0, improved: false, practice: false, me: null });
-    setSending(true);
+    show({ level: l.id, stars, points: 0, improved: false, practice: false, me: null });
+    if (attempt.current === mine) setSending(true);
     try {
       const r = await invoke<SolveResult>('game_solve', { day: info.day, level: l.id, moves });
       setInfo(prev => (prev ? { ...prev, me: r.me } : prev));
@@ -628,8 +636,8 @@ const GamePage: React.FC = () => {
               : r.coins === 'low_balance'
               ? 'Hold 100 EGOC in this wallet to get coins. Points still count.'
               : null;
-      setResult({ level: l.id, stars: r.stars, points: r.points, improved: r.improved, practice: false, me: r.me, coins, note, saved: r.payout?.status === 'saved' });
-      if (coins) sound.online(5);
+      show({ level: l.id, stars: r.stars, points: r.points, improved: r.improved, practice: false, me: r.me, coins, note, saved: r.payout?.status === 'saved' });
+      if (coins && attempt.current === mine) sound.online(5);
       loadTop();
       load();
       if (coins) {
@@ -639,12 +647,12 @@ const GamePage: React.FC = () => {
       const msg = String(e?.message || e);
       if (/network|timed out|connect|error sending/i.test(msg)) {
         setPending(pendingList().concat({ net: info.net, day: info.day, level: l.id, moves }));
-        setResult({ level: l.id, stars, points: 0, improved: false, practice: false, me: null, error: 'No connection. Your solve is saved and is sent when the connection is back.' });
+        show({ level: l.id, stars, points: 0, improved: false, practice: false, me: null, error: 'No connection. Your solve is saved and is sent when the connection is back.' });
       } else {
-        setResult({ level: l.id, stars, points: 0, improved: false, practice: false, me: null, error: msg });
+        show({ level: l.id, stars, points: 0, improved: false, practice: false, me: null, error: msg });
       }
     } finally {
-      setSending(false);
+      if (attempt.current === mine) setSending(false);
     }
   }
 
@@ -664,7 +672,8 @@ const GamePage: React.FC = () => {
       sound.solved();
       setWave(w => w + 1);
       const l = level;
-      setTimeout(() => finish(l, next.moves), 750);
+      const mine = attempt.current;
+      setTimeout(() => finish(l, next.moves, mine), 750);
     }
   }
 
@@ -679,6 +688,7 @@ const GamePage: React.FC = () => {
 
   function restart() {
     if (!info || !level) return;
+    leaveResult();
     const fresh = { turns: new Array(level.tiles.length).fill(0), moves: [] };
     setProg(fresh);
     setWave(0);
@@ -688,7 +698,7 @@ const GamePage: React.FC = () => {
 
   function go(i: number) {
     if (!info || i < 0 || i >= info.levels.length || !unlocked(i)) return;
-    setResult(null);
+    leaveResult();
     setIdx(i);
   }
 
@@ -831,8 +841,8 @@ const GamePage: React.FC = () => {
                       sending={sending}
                       last={idx === info.levels.length - 1}
                       onNext={() => go(idx + 1)}
-                      onRetry={() => { setResult(null); restart(); }}
-                      onClose={() => setResult(null)}
+                      onRetry={restart}
+                      onClose={leaveResult}
                     />
                   )}
                 </div>
