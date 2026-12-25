@@ -122,7 +122,7 @@ mod tests {
     const A: &str = "egot1kim";
     const T0: i64 = 20_810 * DAY_SECS + 10 * 3_600;
 
-    fn chain() -> Ov {
+    fn chain() -> Ov<'static> {
         let mut ov = Ov::memory();
         ov.put(b"n2rule:on:0000000002".to_vec(), 1u64.to_le_bytes().to_vec());
         ov.put(format!("n2game:hold:{A}").into_bytes(), 1u64.to_le_bytes().to_vec());
