@@ -879,4 +879,11 @@ const GamePage: React.FC = () => {
   );
 };
 
-export default GamePage;
+const GamePageForWallet: React.FC = () => {
+  const address = useWallet().wallet?.address || '';
+  const last = useRef(address);
+  if (address) last.current = address;
+  return <GamePage key={last.current} />;
+};
+
+export default GamePageForWallet;

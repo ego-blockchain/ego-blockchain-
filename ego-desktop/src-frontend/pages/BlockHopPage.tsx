@@ -726,4 +726,11 @@ const BlockHopPage: React.FC = () => {
   );
 };
 
-export default BlockHopPage;
+const BlockHopPageForWallet: React.FC = () => {
+  const address = useWallet().wallet?.address || '';
+  const last = useRef(address);
+  if (address) last.current = address;
+  return <BlockHopPage key={last.current} />;
+};
+
+export default BlockHopPageForWallet;
