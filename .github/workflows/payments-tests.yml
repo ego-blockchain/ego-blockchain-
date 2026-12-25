@@ -18,4 +18,4 @@ jobs:
           node-version: '22'
       - name: Payments server tests (Buy and Node Link)
         working-directory: services/presale-proxy
-        run: node --test buy.test.js game.test.js
+        run: node --test buy.test.js game.test.js start.test.js

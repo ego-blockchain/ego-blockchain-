@@ -364,6 +364,9 @@ function settings(env) {
       capPct: Number(env[`GAME_CAP_PCT_${up}`] || 5),
       pointsPerEgoc: Number(env[`GAME_POINTS_PER_EGOC_${up}`] || 100),
       minBalanceUegoc: Math.round(Number(env[`GAME_MIN_BALANCE_EGOC_${up}`] || 100) * UEGOC),
+      startEarlyUegoc: Math.round(Number(env[`GAME_START_EARLY_EGOC_${up}`] || 30) * UEGOC),
+      startLaterUegoc: Math.round(Number(env[`GAME_START_LATER_EGOC_${up}`] || 15) * UEGOC),
+      startEarlyPlayers: Number(env[`GAME_START_EARLY_PLAYERS_${up}`] || 100),
       rpcUrl: String(env[`GAME_RPC_${up}`] || ''),
       gatewaysUrl: String(env[`GAME_GATEWAYS_${up}`] || (net === 'testnet' ? 'https://rpc.egoblockchain.com/gateways' : 'https://rpc-mainnet.egoblockchain.com/gateways')),
       opensAt: Number(env[`GAME_OPENS_AT_${up}`] || 0) * 1000,
@@ -378,6 +381,7 @@ function createGame(opts = {}) {
   const signer = opts.signer || require('./game-signer.cjs');
   const clock = opts.now || (() => Date.now());
   const cfg = settings(env);
+  const devices = opts.devices || require('./device-check.js').createDeviceCheck({ env });
   const autoSend = opts.autoSend !== false;
   const balances = new Map();
   const nets = {};
@@ -398,6 +402,7 @@ function createGame(opts = {}) {
     if (on) console.log(`Game ${net}: wallet ${nets[net].address}, ${c.potUegoc / UEGOC} EGOC a day, ${c.pointsPerEgoc} points = 1 EGOC, paid per level`);
   }
   const recent = new Map();
+  const claiming = new Set();
   let dirty = new Set();
   let flushTimer = null;
 
@@ -461,6 +466,57 @@ function createGame(opts = {}) {
     return Math.floor(n.potUegoc * n.capPct / 100);
   }
 
+  function starters(n) {
+    n.state.starters = n.state.starters || {};
+    return n.state.starters;
+  }
+
+  function starting(n, address) {
+    const s = starters(n)[address];
+    return s && !s.grown && s.left >= MIN_PAYOUT ? s : null;
+  }
+
+  function capFor(n, address) {
+    const s = starting(n, address);
+    return s ? Math.min(s.cap, cap(n)) : cap(n);
+  }
+
+  function startCap(n) {
+    return Object.keys(starters(n)).length < n.startEarlyPlayers ? n.startEarlyUegoc : n.startLaterUegoc;
+  }
+
+  async function startWallet(body, ip) {
+    const net = NETS.includes(body.net) ? body.net : 'testnet';
+    const n = nets[net];
+    const now = clock();
+    if (!n.on || now < n.opensAt || !devices.ready) return { code: 403, body: { error: 'Coins for new wallets are not open yet' } };
+    const address = String(body.address || '').trim();
+    if (!signer.validAddress(address, net)) return { code: 400, body: { error: 'That is not a wallet address on this network' } };
+    if (body.os !== 'ios') return { code: 400, body: { error: 'This phone cannot be checked yet' } };
+    const answer = (start) => ({ code: 200, body: { start, me: me(net, address, dayOf(clock())) } });
+    if (starters(n)[address]) return answer('ok');
+    if (limited(ip, now)) return { code: 429, body: { error: 'Too fast, wait a minute' } };
+    if (claiming.has(`${net}:${address}`)) return { code: 409, body: { error: 'This wallet is being checked, wait a moment' } };
+    claiming.add(`${net}:${address}`);
+    try {
+      const verdict = await devices.claim(body.token);
+      if (verdict === 'ok') {
+        starters(n)[address] = { cap: startCap(n), left: n.minBalanceUegoc, at: clock(), os: 'ios' };
+        const day = dayOf(clock());
+        const waiting = pointsOf((dayState(n, day).scores || {})[address]);
+        if (waiting > 0) grant(net, address, day, null, waiting, clock(), 'start');
+        touch(net);
+        flush();
+      }
+      return answer(verdict);
+    } catch (e) {
+      console.error(`Game ${net}: phone check failed: ${e.message || e}`);
+      return { code: 503, body: { error: 'The phone check did not answer. Try again in a minute.' } };
+    } finally {
+      claiming.delete(`${net}:${address}`);
+    }
+  }
+
   function dayState(n, day) {
     const dd = n.state.days[day] || {};
     dd.scores = dd.scores || {};
@@ -511,7 +567,10 @@ function createGame(opts = {}) {
       bonus_pct: bonusPct(n, address, day),
       est_uegoc: earned,
       earned_uegoc: earned,
-      cap_left_uegoc: Math.max(0, cap(n) - earned),
+      cap_uegoc: capFor(n, address),
+      cap_left_uegoc: Math.max(0, capFor(n, address) - earned),
+      start: starting(n, address) ? { cap_uegoc: starting(n, address).cap, left_uegoc: starting(n, address).left } : null,
+      started: Boolean(starters(n)[address]),
       levels: scores,
       history: history(n, address),
     };
@@ -536,6 +595,7 @@ function createGame(opts = {}) {
       cap_uegoc: cap(n),
       points_per_egoc: n.pointsPerEgoc,
       min_balance_uegoc: n.minBalanceUegoc,
+      start: { on: devices.ready, cap_uegoc: startCap(n), early_left: Math.max(0, n.startEarlyPlayers - Object.keys(starters(n)).length) },
       players: Object.keys(scores).length,
       total_points: Object.values(scores).reduce((s, lv) => s + pointsOf(lv), 0),
       unlimited: true,
@@ -559,12 +619,18 @@ function createGame(opts = {}) {
     const n = nets[net];
     const dd = dayState(n, day);
     const owed = dd.owed[address] || 0;
-    const target = Math.min(cap(n), coinsFor(pointsOf(dd.scores[address]), n.pointsPerEgoc));
-    if (target <= owed) return { payout: null, coins: owed >= cap(n) ? 'cap_reached' : null };
+    const most = capFor(n, address);
+    const s = starting(n, address);
+    const target = Math.min(most, coinsFor(pointsOf(dd.scores[address]), n.pointsPerEgoc));
+    if (target <= owed) return { payout: null, coins: owed >= most ? 'cap_reached' : null };
     const left = Math.max(0, n.potUegoc - dd.spent);
-    const due = Math.min(target - owed, left);
+    const due = Math.min(target - owed, left, s ? s.left : Infinity);
     if (due < MIN_PAYOUT) return { payout: null, coins: left < MIN_PAYOUT ? 'pot_empty' : 'too_small' };
     const p = { id: crypto.randomBytes(8).toString('hex'), address, day, level, game, points, uegoc: due, status: 'queued', tries: 0, created: now };
+    if (s) {
+      p.starter = true;
+      s.left -= due;
+    }
     n.state.payouts.push(p);
     dd.owed[address] = owed + due;
     dd.spent += due;
@@ -758,6 +824,7 @@ function createGame(opts = {}) {
   }
 
   function memo(p) {
+    if (p.game === 'start') return `Games: ${p.points} points`;
     if (p.game === 'hop') return `Block Hop: ${p.points} m`;
     return `Node Link level ${p.level + 1}: ${p.points} points`;
   }
@@ -768,6 +835,7 @@ function createGame(opts = {}) {
       dd.owed[p.address] = Math.max(0, (dd.owed[p.address] || 0) - p.uegoc);
       dd.spent = Math.max(0, (dd.spent || 0) - p.uegoc);
     }
+    if (p.starter && starters(n)[p.address]) starters(n)[p.address].left += p.uegoc;
     p.status = why;
   }
 
@@ -823,7 +891,9 @@ function createGame(opts = {}) {
       let room = wallet - n.state.payouts.filter(p => p.status === 'sent').reduce((s, p) => s + p.uegoc + fee, 0);
       let next = Math.max(Number(info.next) || 1, (n.state.last_nonce || 0) + 1);
       for (const p of queued) {
-        if ((await balanceOf(net, p.address)) < n.minBalanceUegoc) {
+        if ((await balanceOf(net, p.address)) >= n.minBalanceUegoc) {
+          if (starters(n)[p.address]) starters(n)[p.address].grown = true;
+        } else if (!p.starter) {
           refund(n, p, 'low_balance');
           continue;
         }
@@ -915,6 +985,10 @@ function createGame(opts = {}) {
       const r = solve(await parseBody(req), ip);
       return send(res, r.code, r.body);
     }
+    if (req.method === 'POST' && url === '/game/start') {
+      const r = await startWallet(await parseBody(req), ip);
+      return send(res, r.code, r.body);
+    }
     if (req.method === 'GET' && url === '/game/hop/top') {
       const address = String(q.get('address') || '').trim();
       return send(res, 200, hopTop(net, signer.validAddress(address, net) ? address : ''));
@@ -942,7 +1016,7 @@ function createGame(opts = {}) {
     flush();
   }
 
-  return { handle, tick, start, stop, flush, dayInfo, solve, hopStart, hopFinish, hopTop, top, nets };
+  return { handle, tick, start, stop, flush, dayInfo, solve, startWallet, hopStart, hopFinish, hopTop, top, nets };
 }
 
 module.exports = { createGame, gatewayRpc, starLimits, makeLevel, publicLevel, levelsFor, levelFor, sizeAt, MAX_LEVELS, LEVELS_AHEAD, replay, solved, lit, rotate, starsFor, pointsFor, coinsFor, dayOf, tapsBetween, SIZES };
