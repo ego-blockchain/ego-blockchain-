@@ -3,9 +3,12 @@ use crate::commands::wallet::{payments_proxy_base, proxy_client, proxy_error};
 use crate::drs::Ov;
 use crate::error::EgoDesktopError;
 use crate::game_chain;
+use crate::game_wins;
 use crate::ledger::{Ledger, LedgerTx};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use tauri::State;
+use tauri::{Manager, State};
+
+static WINS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn net_err(e: impl ToString) -> EgoDesktopError {
     EgoDesktopError::NetworkError(e.to_string())
@@ -50,25 +53,18 @@ pub async fn game_solve(day: u64, level: u32, moves: Vec<u32>, state: State<'_, 
             return Err(wallet_err("Those moves are not on this board"));
         }
         let bytes: Vec<u8> = moves.iter().map(|m| *m as u8).collect();
-        let body = serde_json::json!({ "game": game_chain::NODELINK, "day": day, "level": level, "moves": STANDARD.encode(bytes) });
-        let (tx, pv) = send_claim(&state, body).await?;
-        let par = game_chain::nodelink::level(crate::net::NAME, day, level).par;
-        return blocking(move || {
-            let ov = Ov::new(crate::chain_db::global_db());
-            serde_json::json!({
-                "solved": true,
-                "taps": pv.checked.taps,
-                "par": par,
-                "stars": pv.checked.stars,
-                "points": pv.checked.points,
-                "improved": pv.improved,
-                "payout": granted(&pv),
-                "coins": pv.coins,
-                "tx_hash": tx.hash,
-                "me": game_chain::me_info(&ov, &tx.from, day, chrono::Utc::now().timestamp()),
-            })
-        })
-        .await;
+        let answer = {
+            let _guard = WINS.lock().await;
+            let moves = STANDARD.encode(bytes);
+            blocking(move || save_win(&address, day, level, moves)).await??
+        };
+        let sent = send_wins(&state, false).await.unwrap_or(false);
+        let status = if sent { "sent" } else { "saved" };
+        let mut answer = answer;
+        if answer["payout"].is_object() {
+            answer["payout"]["status"] = serde_json::json!(status);
+        }
+        return Ok(answer);
     }
     let resp = proxy_client()
         .post(format!("{}/game/solve", payments_proxy_base()))
@@ -154,6 +150,8 @@ pub async fn game_hop_finish(run: String, packed: String, state: State<'_, AppSt
                 game_chain::hop::Death::Fell => "fell",
             });
             let board = game_chain::hop_top_info(&ov, &tx.from, day);
+            let mut ov = ov;
+            lay_saved_over(&mut ov, &tx.from);
             serde_json::json!({
                 "metres": pv.checked.metres,
                 "points": pv.checked.points,
@@ -219,11 +217,13 @@ async fn on_chain() -> bool {
 }
 
 fn chain_day() -> serde_json::Value {
-    let ov = Ov::new(crate::chain_db::global_db());
+    let mut ov = Ov::new(crate::chain_db::global_db());
+    let address = my_address();
+    lay_saved_over(&mut ov, &address);
     game_chain::day_info(
         &ov,
         crate::net::NAME,
-        &my_address(),
+        &address,
         crate::chain_db::local_chain_height(),
         chrono::Utc::now().timestamp(),
         crate::chain_db::balance_of(game_chain::payer()),
@@ -266,6 +266,9 @@ async fn send_claim(state: &State<'_, AppState>, body: serde_json::Value) -> Res
     let pv = blocking(move || {
         let mut ov = Ov::new(crate::chain_db::global_db());
         let bal = |a: &str| crate::chain_db::balance_of(a);
+        if game_chain::well_formed(&probe).map_or(false, |c| c.game == game_chain::HOP) {
+            lay_saved_over(&mut ov, &probe.from);
+        }
         game_chain::preview(
             &mut ov,
             crate::net::NAME,
@@ -288,6 +291,105 @@ async fn send_claim(state: &State<'_, AppState>, body: serde_json::Value) -> Res
         crate::p2p::broadcast_pending_tx(gossip).await;
     });
     Ok((tx, pv))
+}
+
+fn saved_wins(address: &str, now: i64) -> Vec<game_wins::Saved> {
+    let mut wins = game_wins::load(address);
+    game_wins::prune(&Ov::new(crate::chain_db::global_db()), address, &mut wins, now);
+    wins
+}
+
+fn lay_saved_over(ov: &mut Ov, address: &str) {
+    if address.is_empty() {
+        return;
+    }
+    let now = chrono::Utc::now().timestamp();
+    let wins = saved_wins(address, now);
+    let next = crate::chain_db::local_chain_height().saturating_add(1);
+    game_wins::lay_over(ov, crate::net::NAME, address, &wins, next, now, &|a: &str| crate::chain_db::balance_of(a));
+}
+
+fn save_win(address: &str, day: u64, level: u32, moves: String) -> Result<serde_json::Value, EgoDesktopError> {
+    let now = chrono::Utc::now().timestamp();
+    let mut wins = saved_wins(address, now);
+    let mut ov = Ov::new(crate::chain_db::global_db());
+    let next = crate::chain_db::local_chain_height().saturating_add(1);
+    let bal = |a: &str| crate::chain_db::balance_of(a);
+    game_wins::lay_over(&mut ov, crate::net::NAME, address, &wins, next, now, &bal);
+    let claim = game_chain::Claim { game: game_chain::NODELINK.into(), day, level, moves: moves.clone(), ..Default::default() };
+    let pv = game_chain::preview(&mut ov, crate::net::NAME, &game_wins::draft(address, &claim), next, now, &bal, &bal).map_err(wallet_err)?;
+    game_wins::add(&mut wins, game_wins::Saved { day, level, moves, points: pv.checked.points, at: now, sent_at: 0 });
+    game_wins::save(address, &wins).map_err(wallet_err)?;
+    Ok(serde_json::json!({
+        "solved": true,
+        "taps": pv.checked.taps,
+        "par": game_chain::nodelink::level(crate::net::NAME, day, level).par,
+        "stars": pv.checked.stars,
+        "points": pv.checked.points,
+        "improved": pv.improved,
+        "payout": granted(&pv),
+        "coins": pv.coins,
+        "me": game_chain::me_info(&ov, address, day, now),
+    }))
+}
+
+pub async fn send_wins(state: &State<'_, AppState>, all: bool) -> Result<bool, EgoDesktopError> {
+    let _guard = WINS.lock().await;
+    let now = chrono::Utc::now().timestamp();
+    let ready = blocking(move || {
+        let address = my_address();
+        if address.is_empty() {
+            return None;
+        }
+        let wins = saved_wins(&address, now);
+        let running = game_chain::hold_since(&Ov::new(crate::chain_db::global_db()), &address) > 0
+            || crate::chain_db::balance_of(&address) < game_chain::MIN_BALANCE_UEGOC;
+        if !all && !game_wins::due(&wins, running, now) {
+            return None;
+        }
+        game_wins::next_claim(&wins, now).map(|c| (address, c))
+    })
+    .await?;
+    let Some((address, claim)) = ready else { return Ok(false) };
+    let body = serde_json::to_value(&claim).map_err(wallet_err)?;
+    let (tx, _) = send_claim(state, body).await?;
+    blocking(move || {
+        if tx.from != address {
+            return Ok(());
+        }
+        let mut wins = game_wins::load(&address);
+        game_wins::mark_sent(&mut wins, &claim, now);
+        game_wins::save(&address, &wins)
+    })
+    .await?
+    .map_err(wallet_err)?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn game_send_wins(state: State<'_, AppState>) -> Result<bool, EgoDesktopError> {
+    if !on_chain().await {
+        return Ok(false);
+    }
+    send_wins(&state, true).await
+}
+
+pub async fn run_wins_loop(app: tauri::AppHandle) {
+    let mut said = String::new();
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+        if !on_chain().await {
+            continue;
+        }
+        match send_wins(&app.state::<AppState>(), false).await {
+            Ok(_) => said.clear(),
+            Err(e) if e.to_string() != said => {
+                said = e.to_string();
+                eprintln!("[Game] saved wins could not be sent yet: {said}");
+            }
+            Err(_) => {}
+        }
+    }
 }
 
 #[tauri::command]

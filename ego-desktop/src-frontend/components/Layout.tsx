@@ -178,6 +178,7 @@ const WalletSwitcher: React.FC = () => {
     setBusy(true);
     setError('');
     try {
+      await invoke('game_send_wins').catch(() => {});
       await invoke('switch_wallet', { walletId: id });
       await reload();
       await reloadRegistry();

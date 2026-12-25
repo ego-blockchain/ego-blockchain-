@@ -11,6 +11,7 @@ pub const TX_GAME_CLAIM: &str = "game_claim";
 pub const GAME_ADDR: &str = sys_addr!("gamepool00000000000000000000000000000000");
 pub const NODELINK: &str = "nodelink";
 pub const HOP: &str = "hop";
+pub const BATCH: &str = "batch";
 
 const UEGOC: u64 = 1_000_000;
 pub const DAY_SECS: i64 = 86_400;
@@ -27,7 +28,7 @@ pub const MIN_PAYOUT_UEGOC: u64 = 100_000;
 pub const CLAIMS_PER_DAY: u32 = 300;
 pub const MAX_BODY_BYTES: usize = 48 * 1024;
 pub const MAX_CLAIMS_PER_BLOCK: usize = 400;
-pub const MAX_HOP_CLAIMS_PER_BLOCK: usize = 40;
+pub const MAX_WINS_PER_CLAIM: usize = 20;
 pub const LEVEL_RULES: &str = "nodelink/v2";
 pub const MAX_LEVELS: u32 = 5_000;
 pub const LEVELS_AHEAD: u32 = 5;
@@ -35,6 +36,7 @@ const BONUS_PER_DAY: u64 = 10;
 const MAX_BONUS_DAYS: u64 = 5;
 pub const HOP_RULES: &str = "blockhop/v1";
 pub const HOP_MAX_TICKS: u64 = 120 * 60 * 20;
+pub const MAX_HOP_TICKS_PER_BLOCK: u64 = 40 * HOP_MAX_TICKS;
 pub const HOP_SLACK_TICKS: u64 = 120 * 10;
 pub const HOP_WINDOW_SECS: i64 = 30 * 60;
 pub const SEED_RING: u64 = 4_096;
@@ -56,6 +58,12 @@ const PLAYER_PREFIX: &[u8] = b"n2game:p:";
 const HOP_EVER_KEY: &[u8] = b"n2game:hopever";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Win {
+    pub level: u32,
+    pub moves: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Claim {
     pub game: String,
     pub day: u64,
@@ -67,8 +75,28 @@ pub struct Claim {
     pub from: u64,
     #[serde(default)]
     pub packed: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wins: Vec<Win>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pass: String,
+}
+
+impl Claim {
+    pub fn links(&self) -> Vec<Win> {
+        match self.game.as_str() {
+            NODELINK => vec![Win { level: self.level, moves: self.moves.clone() }],
+            BATCH => self.wins.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn games(&self) -> u32 {
+        if self.game == BATCH {
+            self.wins.len() as u32
+        } else {
+            1
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,6 +241,8 @@ pub struct Checked {
     pub stars: u8,
     pub taps: u32,
     pub metres: u64,
+    pub ticks: u64,
+    pub solves: Vec<Solve>,
 }
 
 pub fn active_at(ov: &Ov, height: u64) -> bool {
@@ -473,8 +503,18 @@ pub fn well_formed(tx: &LedgerTx) -> Result<Claim, String> {
     }
     let c: Claim = serde_json::from_str(&tx.call_args).map_err(|e| format!("the game claim cannot be read: {e}"))?;
     match c.game.as_str() {
-        NODELINK if c.from == 0 && c.packed.is_empty() => Ok(c),
-        HOP if c.level == 0 && c.moves.is_empty() => Ok(c),
+        NODELINK if c.from == 0 && c.packed.is_empty() && c.wins.is_empty() => Ok(c),
+        HOP if c.level == 0 && c.moves.is_empty() && c.wins.is_empty() => Ok(c),
+        BATCH if c.level == 0 && c.moves.is_empty() && c.from == 0 && c.packed.is_empty() => {
+            let mut seen = HashSet::new();
+            if c.wins.is_empty() || c.wins.len() > MAX_WINS_PER_CLAIM {
+                return Err(format!("a claim carries 1 to {MAX_WINS_PER_CLAIM} wins"));
+            }
+            if !c.wins.iter().all(|w| seen.insert(w.level)) {
+                return Err("a claim carries each level once".into());
+            }
+            Ok(c)
+        }
         _ => Err(format!("{} is not a game here", c.game)),
     }
 }
@@ -495,19 +535,32 @@ fn check_game(ov: &Ov, net: &str, tx: &LedgerTx, height: u64, at: i64) -> Result
         return Err("that day is over for this wallet".into());
     }
     let today = p.on(claim.day);
-    if today.claims >= CLAIMS_PER_DAY {
-        return Err(format!("a wallet makes at most {CLAIMS_PER_DAY} game claims a day"));
+    if today.claims.saturating_add(claim.games()) > CLAIMS_PER_DAY {
+        return Err(format!("a wallet counts at most {CLAIMS_PER_DAY} games a day"));
     }
-    if claim.game == NODELINK {
-        if claim.level >= MAX_LEVELS {
-            return Err("no such level".into());
+    if claim.game != HOP {
+        let bonus = today.bonus_pct(claim.day);
+        let mut solves = Vec::new();
+        for w in claim.links() {
+            if w.level >= MAX_LEVELS {
+                return Err("no such level".into());
+            }
+            let level = nodelink::level(net, claim.day, w.level);
+            let moves = STANDARD.decode(&w.moves).map_err(|_| "the moves are not base64")?;
+            let taps = nodelink::replay(&level, &moves).ok_or("those moves do not connect every node")?;
+            let stars = nodelink::stars_for(taps, level.par);
+            let points = nodelink::points_for(level.tiles.len() as u64, stars, bonus);
+            solves.push(Solve { level: w.level, points, stars, taps });
         }
-        let level = nodelink::level(net, claim.day, claim.level);
-        let moves = STANDARD.decode(&claim.moves).map_err(|_| "the moves are not base64")?;
-        let taps = nodelink::replay(&level, &moves).ok_or("those moves do not connect every node")?;
-        let stars = nodelink::stars_for(taps, level.par);
-        let points = nodelink::points_for(level.tiles.len() as u64, stars, today.bonus_pct(claim.day));
-        return Ok(Checked { claim, points, stars, taps, metres: 0 });
+        return Ok(Checked {
+            points: solves.iter().map(|s| s.points).sum(),
+            stars: solves.iter().map(|s| s.stars).max().unwrap_or(0),
+            taps: solves.iter().map(|s| s.taps).sum(),
+            metres: 0,
+            ticks: 0,
+            solves,
+            claim,
+        });
     }
     if claim.from >= height {
         return Err("the run starts at a block that is not there yet".into());
@@ -532,7 +585,7 @@ fn check_game(ov: &Ov, net: &str, tx: &LedgerTx, height: u64, at: i64) -> Result
     if metres == 0 {
         return Err("that run climbed nothing".into());
     }
-    Ok(Checked { claim, points: metres, stars: 0, taps: 0, metres })
+    Ok(Checked { claim, points: metres, stars: 0, taps: 0, metres, ticks, solves: Vec::new() })
 }
 
 pub fn admit(tx: &LedgerTx) -> Result<(), String> {
@@ -549,12 +602,12 @@ pub fn admit(tx: &LedgerTx) -> Result<(), String> {
 
 pub struct Planner {
     senders: HashSet<String>,
-    hops: usize,
+    hop_ticks: u64,
 }
 
 impl Planner {
     pub fn new() -> Self {
-        Self { senders: HashSet::new(), hops: 0 }
+        Self { senders: HashSet::new(), hop_ticks: 0 }
     }
 
     pub fn fit(&mut self, ov: &Ov, tx: &LedgerTx, height: u64, at: i64) -> Fit {
@@ -578,12 +631,10 @@ impl Planner {
             Ok(c) => c,
             Err(e) => return Fit::Never(e),
         };
-        if c.claim.game == HOP {
-            if self.hops >= MAX_HOP_CLAIMS_PER_BLOCK {
-                return Fit::Later("the block is full of Block Hop runs".into());
-            }
-            self.hops += 1;
+        if self.hop_ticks.saturating_add(c.ticks) > MAX_HOP_TICKS_PER_BLOCK {
+            return Fit::Later("the block is full of Block Hop runs".into());
         }
+        self.hop_ticks += c.ticks;
         self.senders.insert(tx.from.clone());
         Fit::Yes
     }
@@ -603,17 +654,15 @@ pub fn validate_on(ov: &Ov, net: &str, block: &LedgerBlock, txs: &[LedgerTx]) ->
         return Err(format!("block {} carries more than {MAX_CLAIMS_PER_BLOCK} game claims", block.height));
     }
     let mut senders = HashSet::new();
-    let mut hops = 0usize;
+    let mut hop_ticks = 0u64;
     for tx in claims {
         if !senders.insert(tx.from.as_str()) {
             return Err(format!("block {} carries two game claims from {}", block.height, tx.from));
         }
         let c = check(ov, net, tx, block.height, block.timestamp).map_err(|e| format!("game claim {} refused: {e}", tx.hash))?;
-        if c.claim.game == HOP {
-            hops += 1;
-            if hops > MAX_HOP_CLAIMS_PER_BLOCK {
-                return Err(format!("block {} carries more than {MAX_HOP_CLAIMS_PER_BLOCK} Block Hop runs", block.height));
-            }
+        hop_ticks = hop_ticks.saturating_add(c.ticks);
+        if hop_ticks > MAX_HOP_TICKS_PER_BLOCK {
+            return Err(format!("block {} carries more Block Hop play than a block may", block.height));
         }
     }
     Ok(())
@@ -729,15 +778,16 @@ pub fn settle_on(
         if p.mask == 0 {
             add_u64(ov, PLAYERS_EVER_KEY.to_vec(), 1);
         }
-        p.claims += 1;
+        p.claims += c.claim.games();
         p.mark(day);
-        if c.claim.game == NODELINK {
-            let better = p.best_of(c.claim.level).map_or(true, |b| c.points > b.points);
-            if better {
-                p.levels.retain(|s| s.level != c.claim.level);
-                p.levels.push(Solve { level: c.claim.level, points: c.points, stars: c.stars, taps: c.taps });
-                p.levels.sort_by_key(|s| s.level);
+        if c.claim.game != HOP {
+            for won in &c.solves {
+                if p.best_of(won.level).map_or(true, |b| won.points > b.points) {
+                    p.levels.retain(|s| s.level != won.level);
+                    p.levels.push(won.clone());
+                }
             }
+            p.levels.sort_by_key(|s| s.level);
         } else {
             p.hop_points = p.hop_points.saturating_add(c.metres);
             p.hop_runs += 1;
@@ -818,6 +868,7 @@ pub fn view(ov: &Ov, net: &str, addr: &str, height: u64, now: i64, pool_uegoc: u
         "min_balance_uegoc": MIN_BALANCE_UEGOC,
         "min_payout_uegoc": MIN_PAYOUT_UEGOC,
         "claims_per_day": CLAIMS_PER_DAY,
+        "wins_per_claim": MAX_WINS_PER_CLAIM,
         "hop_max_ticks": HOP_MAX_TICKS,
         "seed": seed,
         "me": {
@@ -947,7 +998,7 @@ pub struct Preview {
 pub fn preview(ov: &mut Ov, net: &str, tx: &LedgerTx, height: u64, now: i64, held_before: &dyn Fn(&str) -> u64, balance: &dyn Fn(&str) -> u64) -> Result<Preview, String> {
     let c = check(ov, net, tx, height, now)?;
     let prior = player(ov, &tx.from).on(c.claim.day);
-    let improved = c.claim.game == HOP || prior.best_of(c.claim.level).map_or(true, |b| c.points > b.points);
+    let improved = c.claim.game == HOP || c.solves.iter().any(|s| prior.best_of(s.level).map_or(true, |b| s.points > b.points));
     let block = LedgerBlock { height, timestamp: now, ..LedgerBlock::default() };
     let paid: u64 = settle_on(ov, net, &block, &[tx], held_before, balance).iter().map(|p| p.amount).sum();
     let after = player(ov, &tx.from).on(c.claim.day);
@@ -1785,6 +1836,105 @@ mod tests {
         assert_eq!(hop::unpack(&bytes, 2), None);
         assert_eq!(hop::ticks_of(&[(361, 1)]), None);
         assert_eq!(hop::ticks_of(&[(5, 0)]), None);
+    }
+
+    fn batch(day: u64, levels: impl Iterator<Item = u32>) -> Claim {
+        let wins = levels.map(|i| Win { level: i, moves: STANDARD.encode(solution(NET, day, i)) }).collect();
+        Claim { game: BATCH.into(), day, wins, ..Claim::default() }
+    }
+
+    #[test]
+    fn many_wins_in_one_claim_pay_like_one_claim_each() {
+        let day = day_of(T0);
+        let rich = |_: &str| 500_000 * EGOC;
+        let mut one = Ov::memory();
+        switched_on(&mut one);
+        let mut single = 0;
+        for i in 0..8 {
+            single += settle_on(&mut one, NET, &block(10 + i as u64, T0), &[&win("egot1alice", day, i, i as u64 + 1, "")], &rich, &rich).iter().map(|p| p.amount).sum::<u64>();
+        }
+        let mut many = Ov::memory();
+        switched_on(&mut many);
+        let tx = claim_tx("egot1alice", &batch(day, 0..8), 1);
+        let b = block(10, T0);
+        validate_on(&many, NET, &b, &[tx.clone()]).unwrap();
+        let paid = settle_on(&mut many, NET, &b, &[&tx], &rich, &rich);
+        assert_eq!(paid.len(), 1);
+        assert_eq!(paid[0].amount, single);
+        assert_eq!(player(&many, "egot1alice"), player(&one, "egot1alice"));
+        assert_eq!((points_on(&many, day), players_on(&many, day)), (points_on(&one, day), 1));
+        assert_eq!(top(&many, day), top(&one, day));
+        let again = claim_tx("egot1alice", &batch(day, 0..8), 2);
+        assert!(settle_on(&mut many, NET, &block(11, T0), &[&again], &rich, &rich).is_empty(), "the same wins pay once");
+    }
+
+    #[test]
+    fn a_claim_with_too_many_or_repeated_or_false_wins_is_refused() {
+        let mut ov = Ov::memory();
+        switched_on(&mut ov);
+        let day = day_of(T0);
+        let try_it = |ov: &Ov, c: &Claim| check(ov, NET, &claim_tx("egot1kim", c, 1), 10, T0).map(|c| c.solves.len());
+        assert_eq!(try_it(&ov, &batch(day, 0..MAX_WINS_PER_CLAIM as u32)), Ok(MAX_WINS_PER_CLAIM));
+        assert!(try_it(&ov, &batch(day, 0..MAX_WINS_PER_CLAIM as u32 + 1)).unwrap_err().contains("1 to 20"));
+        assert!(try_it(&ov, &batch(day, 0..0)).unwrap_err().contains("1 to 20"));
+        assert!(try_it(&ov, &batch(day, [3, 3].into_iter())).unwrap_err().contains("once"));
+        let mut bad = batch(day, 0..3);
+        bad.wins[1].moves = STANDARD.encode([0u8]);
+        assert!(try_it(&ov, &bad).unwrap_err().contains("connect"));
+        let mixed = Claim { wins: batch(day, 0..1).wins, ..nodelink_claim(day, 0, &solution(NET, day, 0)) };
+        assert!(try_it(&ov, &mixed).is_err());
+        let p = Player { day, claims: CLAIMS_PER_DAY - 2, ..Player::default() };
+        ov.put(player_key("egot1kim"), serde_json::to_vec(&p).unwrap());
+        assert!(try_it(&ov, &batch(day, 0..2)).is_ok());
+        assert!(try_it(&ov, &batch(day, 0..3)).unwrap_err().contains("300"), "every win in a claim counts for the day");
+    }
+
+    #[test]
+    fn a_new_wallet_can_start_with_many_wins_in_its_first_claim() {
+        let mut ov = Ov::memory();
+        switched_on(&mut ov);
+        let day = day_of(T0);
+        let poor = |_: &str| 0;
+        let pool = |_: &str| 500_000 * EGOC;
+        let body = Claim { pass: pass_for("egot1newbie"), ..batch(day, 0..20) };
+        let paid = settle_on(&mut ov, NET, &block(10, T0), &[&claim_tx("egot1newbie", &body, 1)], &poor, &pool);
+        assert_eq!(paid[0].amount, START_EARLY_UEGOC);
+    }
+
+    #[test]
+    fn block_hop_runs_share_a_block_by_their_play_time() {
+        let mut ov = Ov::memory();
+        switched_on(&mut ov);
+        let start = block(9, T0);
+        record_seed(&mut ov, &start);
+        let run = |who: &str| {
+            let (g, runs) = bot_run(hop_seed(NET, who, &start.hash), 120 * 4);
+            assert!(g.metres() > 0);
+            claim_tx(who, &Claim { game: HOP.into(), day: day_of(T0), from: 9, packed: hop::pack(&runs), ..Claim::default() }, 1)
+        };
+        let txs: Vec<LedgerTx> = (0..60).map(|i| run(&format!("egot1p{i}"))).collect();
+        let mut plan = Planner::new();
+        for tx in &txs {
+            assert!(matches!(plan.fit_on(&ov, NET, tx, 10, T0 + 60), Fit::Yes), "short runs are not limited to 40");
+        }
+        validate_on(&ov, NET, &block(10, T0 + 60), &txs).unwrap();
+        plan.hop_ticks = MAX_HOP_TICKS_PER_BLOCK - 1;
+        assert!(matches!(plan.fit_on(&ov, NET, &run("egot1late"), 10, T0 + 60), Fit::Later(_)));
+    }
+
+    #[test]
+    fn a_full_block_of_wins_is_checked_in_time() {
+        let mut ov = Ov::memory();
+        switched_on(&mut ov);
+        let day = day_of(T0);
+        let tx = claim_tx("egot1kim", &batch(day, 20..40), 1);
+        let t = std::time::Instant::now();
+        for _ in 0..20 {
+            check(&ov, NET, &tx, 10, T0).unwrap();
+        }
+        let full = t.elapsed() * (MAX_CLAIMS_PER_BLOCK as u32 / 20);
+        println!("a full block of {} wins is checked in {full:?}, one claim has {} bytes", MAX_CLAIMS_PER_BLOCK * MAX_WINS_PER_CLAIM, tx.call_args.len());
+        assert!(full < std::time::Duration::from_secs(if cfg!(debug_assertions) { 20 } else { 2 }));
     }
 
     #[test]

@@ -17,6 +17,7 @@ mod pool_chain;
 mod claim_chain;
 mod sale_chain;
 mod game_chain;
+mod game_wins;
 mod beacon_chain;
 mod tbls;
 mod scale;
@@ -1816,6 +1817,7 @@ fn main() {
             commands::game::game_hop_finish,
             commands::game::game_hop_top,
             commands::game::game_chain_view,
+            commands::game::game_send_wins,
             commands::wallet::presale_info,
             commands::wallet::presale_stripe_checkout,
             commands::wallet::presale_stripe_verify,
@@ -1976,6 +1978,7 @@ fn main() {
 
             crate::ui::set_handle(app.handle());
             start_node_services();
+            tauri::async_runtime::spawn(crate::commands::game::run_wins_loop(app.handle()));
 
 
             let window = app.get_window("main").unwrap();

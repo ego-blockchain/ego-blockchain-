@@ -33,6 +33,7 @@ interface Result {
   practice: boolean;
   me: Me | null;
   coins?: number | null;
+  saved?: boolean;
   note?: string | null;
   error?: string;
 }
@@ -242,9 +243,10 @@ function ResultCard({ r, level, last, onNext, onRetry, onClose, sending }: {
             {!!r.coins && (
               <div className="nl-coin nl-pop mt-4 mx-auto inline-flex items-center gap-2 rounded-full px-4 py-2" style={{ animationDelay: '700ms' }}>
                 <span className="h-6 w-6 rounded-full flex items-center justify-center text-xs font-black text-[#0a1206]" style={{ background: 'linear-gradient(180deg,#f9e7a6,#f5d76e)' }}>E</span>
-                <span className="font-bold text-lime-200 tabular-nums">+{egoc(r.coins)} EGOC to your wallet</span>
+                <span className="font-bold text-lime-200 tabular-nums">+{egoc(r.coins)} EGOC {r.saved ? 'won' : 'to your wallet'}</span>
               </div>
             )}
+            {!!r.coins && r.saved && <div className="mt-3 text-xs text-[#9fb8ab]">Sent together with your next wins, or a minute after your last one.</div>}
             {r.note && <div className="mt-3 text-xs text-amber-200/90">{r.note}</div>}
             {r.me && (
               <div className="mt-4 grid grid-cols-2 gap-2 text-left">
@@ -395,7 +397,7 @@ function SidePanel({ info, top }: { info: DayInfo; top: Top | null }) {
               <span className="text-sm font-bold text-lime-300">{info.ceiling_uegoc ? `of ${egoc(info.ceiling_uegoc, 0)} EGOC for all players` : 'EGOC to all players'}</span>
             </div>
             <div className="text-[11px] text-[#7d968a] mt-2 leading-snug">
-              {rate} points = 1 EGOC, sent after every win · max {egoc(info.cap_uegoc, 0)} EGOC per wallet a day · paid from the game pool set aside from the Ecosystem
+              {rate} points = 1 EGOC, {info.mode === 'chain' ? 'sent a few wins at a time' : 'sent after every win'} · max {egoc(info.cap_uegoc, 0)} EGOC per wallet a day · paid from the game pool set aside from the Ecosystem
             </div>
           </>
         )}
@@ -453,7 +455,7 @@ function SidePanel({ info, top }: { info: DayInfo; top: Top | null }) {
               <div className="tabular-nums text-right">{payoutLabel(h, info)}</div>
             </div>
           ))}
-          {!me?.history?.length && <div className="text-sm text-[#5f786c]">Win a level and its coins reach your wallet in seconds.</div>}
+          {!me?.history?.length && <div className="text-sm text-[#5f786c]">{info.mode === 'chain' ? 'Win levels and their coins are sent together to your wallet.' : 'Win a level and its coins reach your wallet in seconds.'}</div>}
         </div>
       </div>
     </>
@@ -549,6 +551,7 @@ const GamePage: React.FC = () => {
     const t = setInterval(() => setNow(Date.now() / 1000), 1000);
     const tt = setInterval(() => { load(); loadTop(); flushPending(); }, 60_000);
     return () => {
+      invoke('game_send_wins').catch(() => {});
       clearInterval(t);
       clearInterval(tt);
       timers.current.forEach(x => clearTimeout(x));
@@ -625,7 +628,7 @@ const GamePage: React.FC = () => {
               : r.coins === 'low_balance'
               ? 'Hold 100 EGOC in this wallet to get coins. Points still count.'
               : null;
-      setResult({ level: l.id, stars: r.stars, points: r.points, improved: r.improved, practice: false, me: r.me, coins, note });
+      setResult({ level: l.id, stars: r.stars, points: r.points, improved: r.improved, practice: false, me: r.me, coins, note, saved: r.payout?.status === 'saved' });
       if (coins) sound.online(5);
       loadTop();
       load();
