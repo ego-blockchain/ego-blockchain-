@@ -2664,6 +2664,11 @@ fn write_block_batch(db: &DB, block: &LedgerBlock, txs: &[LedgerTx]) -> bool {
                 reward_events.push((p.to.clone(), REWARD_GAME, p.amount, p.grant.clone()));
             }
         }
+        let held = |a: &str| -> u64 {
+            let cur = db.get_cf(cf_balances, a.as_bytes()).ok().flatten().map(|v| read_u64_le(&v)).unwrap_or(0) as i128;
+            (cur + balance_delta.get(a).copied().unwrap_or(0)).max(0) as u64
+        };
+        crate::game_chain::watch(&mut drs_ov, block.height, balance_delta.keys(), &held);
     }
 
     // Read current balances for affected addresses.
@@ -11882,7 +11887,8 @@ pub fn is_free_housekeeping(tx: &LedgerTx) -> bool {
             || crate::drs::parse_machine_bind(tx).is_some()
             || crate::storage_pay::is_storage_claim(tx)
             || crate::claim_chain::is_claim(tx)
-            || crate::sale_chain::is_sale_claim(tx))
+            || crate::sale_chain::is_sale_claim(tx)
+            || crate::game_chain::is_start_claim(tx))
 }
 
 pub const STATE_CHECKPOINT_EVERY: u64 = 10_000;

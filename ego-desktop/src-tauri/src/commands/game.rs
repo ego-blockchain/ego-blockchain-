@@ -65,7 +65,7 @@ pub async fn game_solve(day: u64, level: u32, moves: Vec<u32>, state: State<'_, 
                 "payout": granted(&pv),
                 "coins": pv.coins,
                 "tx_hash": tx.hash,
-                "me": game_chain::me_info(&ov, &tx.from, day),
+                "me": game_chain::me_info(&ov, &tx.from, day, chrono::Utc::now().timestamp()),
             })
         })
         .await;
@@ -164,7 +164,7 @@ pub async fn game_hop_finish(run: String, packed: String, state: State<'_, AppSt
                 "coins": pv.coins,
                 "tx_hash": tx.hash,
                 "rank": board["me"],
-                "me": game_chain::me_info(&ov, &tx.from, day),
+                "me": game_chain::me_info(&ov, &tx.from, day, chrono::Utc::now().timestamp()),
             })
         })
         .await;
@@ -212,7 +212,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 
 async fn on_chain() -> bool {
     tokio::task::spawn_blocking(|| {
-        crate::chain_db::rule_switch_active(crate::rule_switch::GAME_SWITCH, crate::chain_db::local_chain_height().saturating_add(1))
+        game_chain::active_at(&Ov::new(crate::chain_db::global_db()), crate::chain_db::local_chain_height().saturating_add(1))
     })
     .await
     .unwrap_or(false)

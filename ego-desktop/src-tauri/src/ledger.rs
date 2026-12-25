@@ -1898,6 +1898,9 @@ pub fn fee_exempt(tx: &LedgerTx) -> bool {
     if crate::sale_chain::active() && crate::sale_chain::is_sale_claim(tx) {
         return true;
     }
+    if crate::game_chain::is_start_claim(tx) {
+        return true;
+    }
     if tx.tx_type == "validator_register" && tx.from == tx.to && tx.amount == 0 {
         return true;
     }

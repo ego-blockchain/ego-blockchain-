@@ -389,6 +389,10 @@ function createGame(opts = {}) {
   const devices = opts.devices || require('./device-check.js').createDeviceCheck({ env });
   const autoSend = opts.autoSend !== false;
   const random = opts.random || Math.random;
+  const passSeed = String(env.GAME_PASS_SEED_MAINNET || '').trim();
+  const passKey = /^[0-9a-f]{64}$/.test(passSeed)
+    ? crypto.createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.from(passSeed, 'hex')]), format: 'der', type: 'pkcs8' })
+    : null;
   const balances = new Map();
   const nets = {};
   for (const net of NETS) {
@@ -517,7 +521,7 @@ function createGame(opts = {}) {
       return;
     }
     const s = starters(n)[address];
-    const x = h || (all[address] = { since: s && s.left < MIN_PAYOUT ? now - n.holdMs : now, settled: false });
+    const x = h || (all[address] = { since: s && !s.grown && s.left < MIN_PAYOUT ? now - n.holdMs : now, settled: false });
     x.low = 0;
     x.next = now + HOLD_CHECK_MS * (1 + 2 * random());
     const due = x.since + n.holdMs;
@@ -555,8 +559,38 @@ function createGame(opts = {}) {
     return Object.keys(starters(n)).length < n.startEarlyPlayers ? n.startEarlyUegoc : n.startLaterUegoc;
   }
 
+  async function passWallet(body, ip) {
+    const n = nets.mainnet;
+    const now = clock();
+    if (!passKey || !devices.ready) return { code: 403, body: { error: 'Coins for new wallets are not open yet' } };
+    const address = String(body.address || '').trim();
+    if (!signer.validAddress(address, 'mainnet')) return { code: 400, body: { error: 'That is not a wallet address on this network' } };
+    if (body.os !== 'ios') return { code: 400, body: { error: 'This phone cannot be checked yet' } };
+    n.state.passes = n.state.passes || {};
+    const signed = () => ({ code: 200, body: { start: 'ok', pass: crypto.sign(null, Buffer.from(`ego/game-start/v1:mainnet:${address}`), passKey).toString('hex') } });
+    if (n.state.passes[address]) return signed();
+    if (limited(ip, now)) return { code: 429, body: { error: 'Too fast, wait a minute' } };
+    const key = `mainnet:${address}`;
+    if (claiming.has(key)) return { code: 409, body: { error: 'This wallet is being checked, wait a moment' } };
+    claiming.add(key);
+    try {
+      const verdict = await devices.claim(body.token);
+      if (verdict !== 'ok') return { code: 200, body: { start: verdict } };
+      n.state.passes[address] = clock();
+      touch('mainnet');
+      flush();
+      return signed();
+    } catch (e) {
+      console.error(`Game mainnet: phone check failed: ${e.message || e}`);
+      return { code: 503, body: { error: 'The phone check did not answer. Try again in a minute.' } };
+    } finally {
+      claiming.delete(key);
+    }
+  }
+
   async function startWallet(body, ip) {
-    const net = NETS.includes(body.net) ? body.net : 'testnet';
+    if (body.net === 'mainnet') return passWallet(body, ip);
+    const net = 'testnet';
     const n = nets[net];
     const now = clock();
     if (!n.on || now < n.opensAt || !devices.ready) return { code: 403, body: { error: 'Coins for new wallets are not open yet' } };
@@ -701,7 +735,8 @@ function createGame(opts = {}) {
     const target = Math.min(most, coinsFor(pointsOf(dd.scores[address]), n.pointsPerEgoc));
     if (target <= owed) return { payout: null, coins: owed >= most ? 'cap_reached' : null };
     const left = Math.max(0, n.potUegoc - dd.spent);
-    const due = Math.min(target - owed, left, s ? s.left : Infinity);
+    let due = Math.min(target - owed, left, s ? s.left : Infinity);
+    if (s && s.left - due < MIN_PAYOUT && s.left <= left) due = s.left;
     if (due < MIN_PAYOUT) return { payout: null, coins: left < MIN_PAYOUT ? 'pot_empty' : 'too_small' };
     const p = { id: crypto.randomBytes(8).toString('hex'), address, day, level, game, points, uegoc: due, status: 'queued', tries: 0, created: now };
     if (s) {

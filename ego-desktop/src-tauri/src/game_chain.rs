@@ -40,6 +40,16 @@ pub const HOP_WINDOW_SECS: i64 = 30 * 60;
 pub const SEED_RING: u64 = 4_096;
 const TOP_KEEP: usize = 10;
 const KEEP_DAYS: u64 = 8;
+pub const HOLD_SECS: i64 = DAY_SECS;
+pub const START_EARLY_UEGOC: u64 = 30 * UEGOC;
+pub const START_LATER_UEGOC: u64 = 15 * UEGOC;
+pub const START_EARLY_PLAYERS: u64 = 100;
+pub const START_TOTAL_UEGOC: u64 = 105 * UEGOC;
+pub const STARTS_PER_DAY: u64 = 500;
+pub const START_KEY_MAINNET: &str = "6624b49bcc241330b0b0f6afbb8f72f817b7c946abca1262cd745677ca398023";
+const START_DOMAIN: &str = "ego/game-start/v1";
+const STARTS_EVER_KEY: &[u8] = b"n2game:start:ever";
+const HOLD_PREFIX: &[u8] = b"n2game:hold:";
 const MEMO_DOMAIN: &[u8] = b"ego/game-claim/v1:";
 
 const PLAYER_PREFIX: &[u8] = b"n2game:p:";
@@ -57,6 +67,8 @@ pub struct Claim {
     pub from: u64,
     #[serde(default)]
     pub packed: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pass: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +105,18 @@ pub struct Player {
     pub hop_ever: u64,
     #[serde(default)]
     pub hop_ever_day: u64,
+    #[serde(default)]
+    pub start_cap: u64,
+    #[serde(default)]
+    pub start_left: u64,
+    #[serde(default)]
+    pub grown: bool,
+    #[serde(default)]
+    pub wait_since: i64,
+    #[serde(default)]
+    pub wait_today: u64,
+    #[serde(default)]
+    pub wait_before: u64,
 }
 
 impl Player {
@@ -107,8 +131,29 @@ impl Player {
             hop_used: self.hop_used.clone(),
             hop_ever: self.hop_ever,
             hop_ever_day: self.hop_ever_day,
+            start_cap: self.start_cap,
+            start_left: self.start_left,
+            grown: self.grown,
+            wait_since: self.wait_since,
+            wait_before: self.wait_before.saturating_add(self.wait_today),
             ..Player::default()
         }
+    }
+
+    pub fn starting(&self) -> bool {
+        self.start_cap > 0 && !self.grown && self.start_left >= MIN_PAYOUT_UEGOC
+    }
+
+    pub fn cap(&self) -> u64 {
+        if self.starting() {
+            self.start_cap.min(CAP_UEGOC)
+        } else {
+            CAP_UEGOC
+        }
+    }
+
+    pub fn waiting(&self) -> u64 {
+        self.wait_before.saturating_add(self.wait_today)
     }
 
     pub fn points(&self) -> u64 {
@@ -278,6 +323,102 @@ pub fn hop_players_ever(ov: &Ov) -> u64 {
     read_u64(ov, HOP_PLAYERS_EVER_KEY)
 }
 
+fn hold_key(addr: &str) -> Vec<u8> {
+    [HOLD_PREFIX, addr.as_bytes()].concat()
+}
+
+pub fn hold_since(ov: &Ov, addr: &str) -> i64 {
+    read_u64(ov, &hold_key(addr)) as i64
+}
+
+pub fn held_long(ov: &Ov, addr: &str, at: i64) -> bool {
+    let since = hold_since(ov, addr);
+    since > 0 && at.saturating_sub(since) >= HOLD_SECS
+}
+
+pub fn watch<'a>(ov: &mut Ov, height: u64, touched: impl Iterator<Item = &'a String>, balance: &dyn Fn(&str) -> u64) {
+    if !active_at(ov, height) {
+        return;
+    }
+    for addr in touched {
+        let key = hold_key(addr);
+        if ov.get(&key).is_some() && balance(addr) < MIN_BALANCE_UEGOC {
+            ov.del(key);
+        }
+    }
+}
+
+fn start_key() -> &'static str {
+    #[cfg(test)]
+    {
+        tests::START_KEY_TEST
+    }
+    #[cfg(not(test))]
+    {
+        if crate::net::is_mainnet() {
+            START_KEY_MAINNET
+        } else {
+            ""
+        }
+    }
+}
+
+pub fn start_message(net: &str, addr: &str) -> String {
+    format!("{START_DOMAIN}:{net}:{addr}")
+}
+
+pub fn pass_ok(net: &str, addr: &str, pass: &str) -> bool {
+    use ed25519_dalek::{Signature, VerifyingKey};
+    let Some(key) = hex::decode(start_key()).ok().and_then(|k| <[u8; 32]>::try_from(k).ok()) else { return false };
+    let Some(sig) = hex::decode(pass).ok().and_then(|s| <[u8; 64]>::try_from(s).ok()) else { return false };
+    VerifyingKey::from_bytes(&key)
+        .map(|k| k.verify_strict(start_message(net, addr).as_bytes(), &Signature::from_bytes(&sig)).is_ok())
+        .unwrap_or(false)
+}
+
+pub fn is_start_claim(tx: &LedgerTx) -> bool {
+    is_start_claim_on(crate::net::NAME, tx)
+}
+
+fn is_start_claim_on(net: &str, tx: &LedgerTx) -> bool {
+    is_claim(tx) && well_formed(tx).map_or(false, |c| !c.pass.is_empty() && pass_ok(net, &tx.from, &c.pass))
+}
+
+pub fn starts_ever(ov: &Ov) -> u64 {
+    read_u64(ov, STARTS_EVER_KEY)
+}
+
+pub fn starts_on(ov: &Ov, day: u64) -> u64 {
+    read_u64(ov, &count_key("starts", day))
+}
+
+pub fn start_cap(ov: &Ov) -> u64 {
+    if starts_ever(ov) < START_EARLY_PLAYERS {
+        START_EARLY_UEGOC
+    } else {
+        START_LATER_UEGOC
+    }
+}
+
+fn start_fits(ov: &Ov, net: &str, addr: &str, p: &Player, c: &Checked) -> Result<(), String> {
+    if c.claim.pass.is_empty() {
+        return Ok(());
+    }
+    if !pass_ok(net, addr, &c.claim.pass) {
+        return Err("the new-wallet pass is not valid for this wallet".into());
+    }
+    if p.start_cap > 0 {
+        return Err("this wallet already used its new-wallet pass".into());
+    }
+    if starts_on(ov, c.claim.day) >= STARTS_PER_DAY {
+        return Err("no more new wallets can start today".into());
+    }
+    if coins_for(c.points) < MIN_PAYOUT_UEGOC || ceiling_left(ov, c.claim.day) < MIN_PAYOUT_UEGOC {
+        return Err("a new wallet starts with a win that pays coins".into());
+    }
+    Ok(())
+}
+
 fn seed_key(height: u64) -> Vec<u8> {
     format!("n2game:seed:{:05}", height % SEED_RING).into_bytes()
 }
@@ -339,6 +480,12 @@ pub fn well_formed(tx: &LedgerTx) -> Result<Claim, String> {
 }
 
 pub fn check(ov: &Ov, net: &str, tx: &LedgerTx, height: u64, at: i64) -> Result<Checked, String> {
+    let c = check_game(ov, net, tx, height, at)?;
+    start_fits(ov, net, &tx.from, &player(ov, &tx.from), &c)?;
+    Ok(c)
+}
+
+fn check_game(ov: &Ov, net: &str, tx: &LedgerTx, height: u64, at: i64) -> Result<Checked, String> {
     let claim = well_formed(tx)?;
     if !day_ok(claim.day, at) {
         return Err("that day is over".into());
@@ -493,7 +640,7 @@ fn open_day(ov: &mut Ov, day: u64) {
     ov.del(top_key(old));
     ov.del(hop_top_key(old));
     ov.del(pot_key(old));
-    for what in ["n", "pts", "hopn"] {
+    for what in ["n", "pts", "hopn", "starts"] {
         ov.del(count_key(what, old));
     }
 }
@@ -505,6 +652,53 @@ pub fn record_seed(ov: &mut Ov, block: &LedgerBlock) {
 
 pub fn settle(ov: &mut Ov, block: &LedgerBlock, txs: &[&LedgerTx], held_before: &dyn Fn(&str) -> u64, balance: &dyn Fn(&str) -> u64) -> Vec<Payout> {
     settle_on(ov, crate::net::NAME, block, txs, held_before, balance)
+}
+
+fn pay(ov: &mut Ov, addr: &str, p: &mut Player, at: i64, rich: bool, room: u64) -> u64 {
+    let mut since = hold_since(ov, addr);
+    if rich && since <= 0 {
+        let won_it = p.start_cap > 0 && !p.grown && p.start_left < MIN_PAYOUT_UEGOC;
+        since = if won_it { at.saturating_sub(HOLD_SECS) } else { at }.max(1);
+        ov.put(hold_key(addr), (since as u64).to_le_bytes().to_vec());
+    }
+    if p.waiting() > 0 && p.wait_since != since {
+        p.owed = p.owed.saturating_sub(p.wait_today);
+        p.wait_today = 0;
+        p.wait_before = 0;
+        p.wait_since = 0;
+    }
+    let aged = rich && at.saturating_sub(since) >= HOLD_SECS;
+    if aged && p.start_cap > 0 {
+        p.grown = true;
+    }
+    let due = coins_for(p.points()).min(p.cap()).saturating_sub(p.owed);
+    if aged {
+        let paid = due.saturating_add(p.waiting()).min(room);
+        if paid < MIN_PAYOUT_UEGOC {
+            return 0;
+        }
+        let before = paid.min(p.wait_before);
+        let today = (paid - before).min(p.wait_today);
+        p.wait_before -= before;
+        p.wait_today -= today;
+        p.owed += paid - before - today;
+        return paid;
+    }
+    if p.starting() {
+        let paid = due.min(p.start_left).min(room);
+        if paid < MIN_PAYOUT_UEGOC {
+            return 0;
+        }
+        p.owed += paid;
+        p.start_left -= paid;
+        return paid;
+    }
+    if rich && due >= MIN_PAYOUT_UEGOC {
+        p.owed += due;
+        p.wait_today += due;
+        p.wait_since = since;
+    }
+    0
 }
 
 pub fn settle_on(
@@ -563,16 +757,19 @@ pub fn settle_on(
         if ever_before == 0 && p.hop_ever > 0 {
             add_u64(ov, HOP_PLAYERS_EVER_KEY.to_vec(), 1);
         }
-        let target = coins_for(p.points()).min(CAP_UEGOC);
-        if target > p.owed {
-            let spent = pot_spent(ov, day);
-            let due = (target - p.owed).min(left).min(ceiling(ov).saturating_sub(spent));
-            if due >= MIN_PAYOUT_UEGOC && held_before(&tx.from) >= MIN_BALANCE_UEGOC {
-                p.owed += due;
-                left -= due;
-                ov.put(pot_key(day), (spent + due).to_le_bytes().to_vec());
-                out.push(Payout { from: payer().to_string(), to: tx.from.clone(), amount: due, grant: tx.hash.clone() });
-            }
+        if !c.claim.pass.is_empty() {
+            p.start_cap = start_cap(ov);
+            p.start_left = START_TOTAL_UEGOC;
+            add_u64(ov, STARTS_EVER_KEY.to_vec(), 1);
+            add_u64(ov, count_key("starts", day), 1);
+        }
+        let spent = pot_spent(ov, day);
+        let room = left.min(ceiling(ov).saturating_sub(spent));
+        let paid = pay(ov, &tx.from, &mut p, block.timestamp, held_before(&tx.from) >= MIN_BALANCE_UEGOC, room);
+        if paid > 0 {
+            left -= paid;
+            ov.put(pot_key(day), (spent + paid).to_le_bytes().to_vec());
+            out.push(Payout { from: payer().to_string(), to: tx.from.clone(), amount: paid, grant: tx.hash.clone() });
         }
         open_day(ov, day);
         let mut t = top(ov, day);
@@ -627,7 +824,7 @@ pub fn view(ov: &Ov, net: &str, addr: &str, height: u64, now: i64, pool_uegoc: u
             "address": addr,
             "points": today.points(),
             "owed_uegoc": today.owed,
-            "cap_left_uegoc": CAP_UEGOC.saturating_sub(today.owed),
+            "cap_left_uegoc": today.cap().saturating_sub(today.owed),
             "claims": today.claims,
             "streak": p.streak(day),
             "bonus_pct": p.bonus_pct(day),
@@ -648,9 +845,11 @@ pub fn level_count(p: &Player) -> u32 {
     (p.solved_to() + LEVELS_AHEAD).max(nodelink::SIZES.len() as u32).min(MAX_LEVELS)
 }
 
-pub fn me_info(ov: &Ov, addr: &str, day: u64) -> serde_json::Value {
+pub fn me_info(ov: &Ov, addr: &str, day: u64, now: i64) -> serde_json::Value {
     let p = player(ov, addr);
     let t = p.on(day);
+    let since = hold_since(ov, addr);
+    let held = held_long(ov, addr, now);
     let rank = top(ov, day).iter().position(|(a, _)| a == addr).map(|i| i + 1);
     let levels: serde_json::Map<String, serde_json::Value> = t
         .levels
@@ -665,7 +864,13 @@ pub fn me_info(ov: &Ov, addr: &str, day: u64) -> serde_json::Value {
         "bonus_pct": p.bonus_pct(day),
         "est_uegoc": t.owed,
         "earned_uegoc": t.owed,
-        "cap_left_uegoc": CAP_UEGOC.saturating_sub(t.owed),
+        "cap_uegoc": t.cap(),
+        "cap_left_uegoc": t.cap().saturating_sub(t.owed),
+        "start": if t.starting() { serde_json::json!({ "cap_uegoc": t.start_cap, "left_uegoc": t.start_left }) } else { serde_json::Value::Null },
+        "started": t.start_cap > 0,
+        "held": held,
+        "hold_until": if since > 0 && !held { serde_json::json!(since + HOLD_SECS) } else { serde_json::Value::Null },
+        "waiting_uegoc": if t.wait_since == since { t.waiting() } else { 0 },
         "levels": levels,
         "history": [],
     })
@@ -691,12 +896,18 @@ pub fn day_info(ov: &Ov, net: &str, addr: &str, height: u64, now: i64, pool_uego
         "cap_uegoc": CAP_UEGOC,
         "points_per_egoc": POINTS_PER_EGOC,
         "min_balance_uegoc": MIN_BALANCE_UEGOC,
+        "hold_hours": HOLD_SECS / 3_600,
+        "start": {
+            "on": !start_key().is_empty() && starts_on(ov, day) < STARTS_PER_DAY,
+            "cap_uegoc": start_cap(ov),
+            "early_left": START_EARLY_PLAYERS.saturating_sub(starts_ever(ov)),
+        },
         "players": players_on(ov, day),
         "total_points": points_on(ov, day),
         "unlimited": true,
         "level_rules": LEVEL_RULES,
         "level_count": level_count(&player(ov, addr).on(day)),
-        "me": if addr.is_empty() { serde_json::Value::Null } else { me_info(ov, addr, day) },
+        "me": if addr.is_empty() { serde_json::Value::Null } else { me_info(ov, addr, day, now) },
     })
 }
 
@@ -742,7 +953,9 @@ pub fn preview(ov: &mut Ov, net: &str, tx: &LedgerTx, height: u64, now: i64, hel
     let after = player(ov, &tx.from).on(c.claim.day);
     let coins = if paid > 0 {
         None
-    } else if after.owed >= CAP_UEGOC {
+    } else if after.waiting() > 0 && !held_long(ov, &tx.from, now) {
+        Some("holding")
+    } else if after.owed >= after.cap() {
         Some("cap_reached")
     } else if balance(payer()) < MIN_PAYOUT_UEGOC {
         Some("pool_empty")
@@ -1431,6 +1644,9 @@ mod tests {
 
     fn switched_on(ov: &mut Ov) {
         ov.put(b"n2rule:on:0000000002".to_vec(), 1u64.to_le_bytes().to_vec());
+        for name in ["alice", "erin", "frank", "gina", "hal", "ivy", "jay", "kim", "lou", "mae", "lee", "max", "jo"] {
+            ov.put(hold_key(&format!("egot1{name}")), 1u64.to_le_bytes().to_vec());
+        }
     }
 
     fn block(height: u64, ts: i64) -> LedgerBlock {
@@ -1462,6 +1678,19 @@ mod tests {
             }
         }
         moves
+    }
+
+    pub const START_KEY_TEST: &str = "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c";
+
+    fn pass_for(addr: &str) -> String {
+        use ed25519_dalek::Signer;
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        hex::encode(key.sign(start_message(NET, addr).as_bytes()).to_bytes())
+    }
+
+    fn win(addr: &str, day: u64, level: u32, nonce: u64, pass: &str) -> LedgerTx {
+        let body = Claim { pass: pass.into(), ..nodelink_claim(day, level, &solution(NET, day, level)) };
+        claim_tx(addr, &body, nonce)
     }
 
     fn nodelink_claim(day: u64, level: u32, moves: &[u8]) -> Claim {
@@ -1556,6 +1785,115 @@ mod tests {
         assert_eq!(hop::unpack(&bytes, 2), None);
         assert_eq!(hop::ticks_of(&[(361, 1)]), None);
         assert_eq!(hop::ticks_of(&[(5, 0)]), None);
+    }
+
+    #[test]
+    fn wins_wait_until_100_egoc_are_held_for_24_hours() {
+        let mut ov = Ov::memory();
+        switched_on(&mut ov);
+        let day = day_of(T0);
+        let a = "egot1wait";
+        let rich = |_: &str| 100 * EGOC;
+        let pool = |_: &str| 500_000 * EGOC;
+        let first = win(a, day, 0, 1, "");
+        let mut trial = Ov::memory();
+        switched_on(&mut trial);
+        let pv = preview(&mut trial, NET, &first, 10, T0, &rich, &pool).unwrap();
+        assert_eq!((pv.paid, pv.coins), (0, Some("holding")));
+        assert!(settle_on(&mut ov, NET, &block(10, T0), &[&first], &rich, &pool).is_empty());
+        assert_eq!(pot_spent(&ov, day), 0, "waiting coins do not use the day's limit");
+        let me = me_info(&ov, a, day, T0 + 60);
+        assert_eq!((me["hold_until"].as_i64(), me["held"].as_bool(), me["waiting_uegoc"].as_u64()), (Some(T0 + HOLD_SECS), Some(false), Some(2_400_000)));
+        let early = win(a, day + 1, 0, 2, "");
+        let t1 = (day + 1) as i64 * DAY_SECS + 5;
+        assert!(t1 < T0 + HOLD_SECS);
+        assert!(settle_on(&mut ov, NET, &block(11, t1), &[&early], &rich, &pool).is_empty());
+        let waiting = player(&ov, a).waiting();
+        assert!(waiting > 2_400_000);
+        let later = win(a, day + 1, 1, 3, "");
+        let paid = settle_on(&mut ov, NET, &block(12, T0 + HOLD_SECS), &[&later], &rich, &pool);
+        let p = player(&ov, a);
+        assert_eq!(paid[0].amount, waiting + coins_for(p.best_of(1).unwrap().points), "both days are paid with the first win after 24 hours");
+        assert_eq!((p.waiting(), p.owed), (0, coins_for(p.points())));
+        assert_eq!(pot_spent(&ov, day + 1), paid[0].amount);
+    }
+
+    #[test]
+    fn going_under_100_egoc_starts_the_24_hours_again() {
+        let mut ov = Ov::memory();
+        switched_on(&mut ov);
+        let day = day_of(T0);
+        let a = "egot1move".to_string();
+        let rich = |_: &str| 100 * EGOC;
+        let pool = |_: &str| 500_000 * EGOC;
+        settle_on(&mut ov, NET, &block(10, T0), &[&win(&a, day, 0, 1, "")], &rich, &pool);
+        watch(&mut ov, 11, [a.clone()].iter(), &rich);
+        assert_eq!(hold_since(&ov, &a), T0);
+        watch(&mut ov, 12, [a.clone()].iter(), &|_| 100 * EGOC - 1);
+        assert_eq!(hold_since(&ov, &a), 0);
+        let t1 = T0 + HOLD_SECS;
+        let next = day_of(t1);
+        assert!(settle_on(&mut ov, NET, &block(13, t1), &[&win(&a, next, 0, 2, "")], &rich, &pool).is_empty());
+        assert_eq!(hold_since(&ov, &a), t1);
+        let p = player(&ov, &a);
+        assert_eq!(p.waiting(), coins_for(p.points()), "wins from before the coins left are not carried over");
+        watch(&mut ov, 14, ["egot1other".to_string()].iter(), &|_| 0);
+        assert_eq!(hold_since(&ov, &a), t1);
+    }
+
+    #[test]
+    fn a_new_wallet_starts_with_a_pass_and_without_coins() {
+        let mut ov = Ov::memory();
+        switched_on(&mut ov);
+        let mut day = day_of(T0);
+        let a = "egot1newbie";
+        let none = |_: &str| 0u64;
+        let pool = |_: &str| 500_000 * EGOC;
+        let pass = pass_for(a);
+        let first = win(a, day, 9, 1, &pass);
+        assert!(is_start_claim_on(NET, &first), "the first claim is free");
+        assert!(!is_start_claim_on(NET, &win(a, day, 9, 1, "")));
+        assert!(!is_start_claim_on(NET, &win("egot1thief", day, 9, 1, &pass)), "a pass is for one wallet");
+        assert!(check(&ov, NET, &win("egot1thief", day, 9, 1, &pass), 10, T0).is_err());
+        assert_eq!(settle_on(&mut ov, NET, &block(10, T0), &[&first], &none, &pool).len(), 1);
+        assert!(check(&ov, NET, &win(a, day, 8, 2, &pass), 11, T0).unwrap_err().contains("already used"));
+        let (mut h, mut nonce, mut total) = (11, 2, player(&ov, a).owed);
+        for d in 0..6u64 {
+            let at = T0 + d as i64 * DAY_SECS;
+            day = day_of(at);
+            for level in 10..22 {
+                let tx = win(a, day, level, nonce, "");
+                total += settle_on(&mut ov, NET, &block(h, at), &[&tx], &none, &pool).iter().map(|p| p.amount).sum::<u64>();
+                h += 1;
+                nonce += 1;
+            }
+            assert!(player(&ov, a).owed <= START_EARLY_UEGOC);
+        }
+        assert!(total <= START_TOTAL_UEGOC && total > START_TOTAL_UEGOC - MIN_PAYOUT_UEGOC, "{total}");
+        let at = T0 + 6 * DAY_SECS;
+        day = day_of(at);
+        let rich = |_: &str| 104 * EGOC;
+        let paid = settle_on(&mut ov, NET, &block(h, at), &[&win(a, day, 0, nonce, "")], &rich, &pool);
+        assert_eq!(paid.len(), 1, "coins won here count at once");
+        assert!(player(&ov, a).grown);
+        assert_eq!(player(&ov, a).cap(), CAP_UEGOC);
+        watch(&mut ov, h, [a.to_string()].iter(), &|_| 0);
+        assert!(settle_on(&mut ov, NET, &block(h + 1, at + 9), &[&win(a, day, 1, nonce + 1, "")], &rich, &pool).is_empty(), "only once: after that the 24 hours count");
+    }
+
+    #[test]
+    fn new_wallets_get_30_then_15_a_day_and_500_start_a_day() {
+        let mut ov = Ov::memory();
+        switched_on(&mut ov);
+        let day = day_of(T0);
+        assert_eq!(start_cap(&ov), START_EARLY_UEGOC);
+        ov.put(STARTS_EVER_KEY.to_vec(), START_EARLY_PLAYERS.to_le_bytes().to_vec());
+        assert_eq!(start_cap(&ov), START_LATER_UEGOC);
+        let a = "egot1late";
+        let tx = win(a, day, 9, 1, &pass_for(a));
+        assert!(check(&ov, NET, &tx, 10, T0).is_ok());
+        ov.put(count_key("starts", day), STARTS_PER_DAY.to_le_bytes().to_vec());
+        assert!(check(&ov, NET, &tx, 10, T0).unwrap_err().contains("today"));
     }
 
     #[test]
@@ -1833,6 +2171,13 @@ mod tests {
         assert_eq!(hop_seed("testnet", "egot1ivy", &format!("{:064x}", 50)), 532_408_564_017_047_189);
         let c: Claim = serde_json::from_str(r#"{"game":"hop","day":20810,"from":50,"packed":"AAAC"}"#).unwrap();
         assert_eq!((c.game.as_str(), c.from, c.level), (HOP, 50, 0));
+    }
+
+    #[test]
+    fn the_mainnet_pass_key_is_a_real_key() {
+        let key: [u8; 32] = hex::decode(START_KEY_MAINNET).unwrap().try_into().unwrap();
+        assert!(ed25519_dalek::VerifyingKey::from_bytes(&key).is_ok());
+        assert_ne!(START_KEY_MAINNET, START_KEY_TEST);
     }
 
     #[test]

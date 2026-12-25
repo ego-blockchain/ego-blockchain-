@@ -128,6 +128,26 @@ test('the first players get 30 a day and later ones 15, and earlier players keep
   assert.deepStrictEqual(game.dayInfo('testnet', '').start, { on: true, cap_uegoc: 15 * U, early_left: 0 });
 });
 
+test('a mainnet wallet gets a signed pass once per phone check and the same one again', async () => {
+  const A = signer.gameAddress('e1'.repeat(32), 'mainnet');
+  let calls = 0;
+  let verdict = 'ok';
+  const { game } = setup({}, { ready: true, claim: async () => { calls += 1; return verdict; } }, { GAME_PASS_SEED_MAINNET: '07'.repeat(32) });
+  const body = { net: 'mainnet', address: A, os: 'ios', token: 't' };
+  const r = await game.startWallet(body, 'ip');
+  assert.strictEqual(r.body.start, 'ok');
+  const pub = crypto.createPublicKey({ key: Buffer.from('302a300506032b6570032100ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c', 'hex'), format: 'der', type: 'spki' });
+  assert.ok(crypto.verify(null, Buffer.from(`ego/game-start/v1:mainnet:${A}`), pub, Buffer.from(r.body.pass, 'hex')));
+  assert.strictEqual((await game.startWallet(body, 'ip')).body.pass, r.body.pass);
+  assert.strictEqual(calls, 1);
+  verdict = 'device_used';
+  const other = await game.startWallet({ ...body, address: signer.gameAddress('e2'.repeat(32), 'mainnet') }, 'ip');
+  assert.deepStrictEqual(other.body, { start: 'device_used' });
+  assert.strictEqual((await game.startWallet({ ...body, address: wallet('e3') }, 'ip')).code, 400);
+  const closed = setup({}, open);
+  assert.strictEqual((await closed.game.startWallet(body, 'ip')).code, 403);
+});
+
 test('a used phone, an unknown phone system or a closed check gives no start', async () => {
   const A = wallet('c1');
   let calls = 0;

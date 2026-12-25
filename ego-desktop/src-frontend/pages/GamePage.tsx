@@ -843,7 +843,7 @@ const GamePage: React.FC = () => {
                     <div className="text-center text-xs text-amber-200">Practice: points and coins are not open on {info.net} yet.</div>
                   ) : me?.hold_until ? (
                     <div className="text-center text-xs text-amber-200">
-                      Your wallet has to hold {egoc(info.min_balance_uegoc, 0)} EGOC for 24 hours. Keep winning: your coins are sent {new Date(me.hold_until * 1000).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' })}.
+                      Your wallet has to hold {egoc(info.min_balance_uegoc, 0)} EGOC for 24 hours. Keep winning: your coins are sent {info.mode === 'chain' ? 'with your first win after ' : ''}{new Date(me.hold_until * 1000).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' })}.
                     </div>
                   ) : waiting ? (
                     <div className="text-center text-xs text-amber-200">
