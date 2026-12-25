@@ -138,48 +138,7 @@ const CITY_COORDS: Record<string, [number, number]> = {
   'Bangkok': [13.8, 100.5], 'Jakarta': [-6.2, 106.8], 'Kuala Lumpur': [3.1, 101.7],
 };
 
-interface PhoneCell {
-  cell: [number, number];
-  lat: number;
-  lon: number;
-  net: string;
-  dbm: number | null;
-  phones: number;
-  android: boolean;
-  ios: boolean;
-  day: number;
-}
-
-function phoneCellLabel(c: PhoneCell): string {
-  const signal = c.dbm === null ? '' : ` · ${c.dbm} dBm`;
-  const kinds = [c.android && 'Android', c.ios && 'iPhone'].filter(Boolean).join(' + ');
-  return `${c.net.toUpperCase()}${signal} · ${c.phones} phone${c.phones === 1 ? '' : 's'} (${kinds})`;
-}
-
-function drawPhoneIcon(c: CanvasRenderingContext2D, x: number, y: number, color: string) {
-  c.fillStyle = color;
-  c.beginPath();
-  (c as any).roundRect ? (c as any).roundRect(x - 4, y - 7, 8, 14, 2) : c.rect(x - 4, y - 7, 8, 14);
-  c.fill();
-  c.fillStyle = 'rgba(4,20,14,0.85)';
-  c.fillRect(x - 2.6, y - 5, 5.2, 8.4);
-  c.beginPath(); c.arc(x, y + 5.1, 0.9, 0, Math.PI * 2); c.fill();
-}
-
-function drawComputerIcon(c: CanvasRenderingContext2D, x: number, y: number, color: string) {
-  c.fillStyle = color;
-  c.beginPath();
-  (c as any).roundRect ? (c as any).roundRect(x - 7.5, y - 6, 15, 10, 1.6) : c.rect(x - 7.5, y - 6, 15, 10);
-  c.fill();
-  c.fillStyle = 'rgba(10,14,30,0.85)';
-  c.fillRect(x - 6, y - 4.6, 12, 7.2);
-  c.fillStyle = color;
-  c.fillRect(x - 1.2, y + 4, 2.4, 2);
-  c.fillRect(x - 4, y + 5.6, 8, 1.4);
-}
-
 interface MapNode {
-  phone?: boolean;
   id: string;
   lat: number;
   lon: number;
@@ -205,7 +164,6 @@ const LAND_DOTS = decodeLandDots();
 const BORDER_LINES = decodeBorders();
 
 interface Cluster {
-  phone: boolean;
   x: number;
   y: number;
   count: number;
@@ -425,23 +383,22 @@ const WorldNetworkMap: React.FC<{ myNode: MapNode | null; peers: MapNode[] }> = 
       const nodes = nodesRef.current;
 
       const CELL = 34;
-      const cellMap = new Map<string, { phone: boolean; sx: number; sy: number; count: number; hasMe: boolean; label: string; id: string }>();
+      const cellMap = new Map<string, { sx: number; sy: number; count: number; hasMe: boolean; label: string; id: string }>();
       for (const node of nodes) {
         const [px, py] = project(node.lon, node.lat, w, h);
         if (px < -60 || px > w + 60 || py < -60 || py > h + 60) continue;
-        const key = `${node.phone ? 'p' : 'n'}${Math.round(px / CELL)},${Math.round(py / CELL)}`;
+        const key = `${Math.round(px / CELL)},${Math.round(py / CELL)}`;
         const c = cellMap.get(key);
         if (c) {
           c.sx += px; c.sy += py; c.count++;
           c.hasMe = c.hasMe || node.isMe;
         } else {
-          cellMap.set(key, { phone: Boolean(node.phone), sx: px, sy: py, count: 1, hasMe: node.isMe, label: node.label, id: node.id });
+          cellMap.set(key, { sx: px, sy: py, count: 1, hasMe: node.isMe, label: node.label, id: node.id });
         }
       }
       const clusters: Cluster[] = [];
       for (const c of cellMap.values()) {
         clusters.push({
-          phone: c.phone,
           x: c.sx / c.count,
           y: c.sy / c.count,
           count: c.count,
@@ -459,7 +416,7 @@ const WorldNetworkMap: React.FC<{ myNode: MapNode | null; peers: MapNode[] }> = 
         const { x: mx, y: my } = meCluster;
         let ai = 0;
         for (const c of clusters) {
-          if (c.hasMe || c.phone || ai >= 60) continue;
+          if (c.hasMe || ai >= 60) continue;
           const dx = c.x - mx, dy = c.y - my;
           if (Math.hypot(dx, dy) < 10) continue;
           const cpx = (mx + c.x) / 2 - dy * 0.18;
@@ -491,23 +448,8 @@ const WorldNetworkMap: React.FC<{ myNode: MapNode | null; peers: MapNode[] }> = 
       let pi = 0;
       for (const c of clusters) {
         if (c.hasMe) continue;
-        if (c.phone) {
-          const glow = ctx.createRadialGradient(c.x, c.y, 2, c.x, c.y, 18);
-          glow.addColorStop(0, 'rgba(52,211,153,0.35)');
-          glow.addColorStop(1, 'rgba(52,211,153,0)');
-          ctx.fillStyle = glow;
-          ctx.beginPath(); ctx.arc(c.x, c.y, 18, 0, Math.PI * 2); ctx.fill();
-          drawPhoneIcon(ctx, c.x, c.y, '#34d399');
-          if (c.count > 1) {
-            ctx.font = 'bold 10px sans-serif';
-            ctx.fillStyle = '#34d399';
-            ctx.fillText(String(c.count), c.x + 7, c.y + 3);
-          }
-          continue;
-        }
         if (c.count === 1) {
           drawNodeMarker(ctx, c.x, c.y, t, [248, 113, 113], pi * 0.23, false);
-          drawComputerIcon(ctx, c.x, c.y, '#f87171');
           if (vs.scale >= 1.8 && c.label && c.label !== '—') {
             ctx.font = '10px sans-serif';
             ctx.fillStyle = 'rgba(252,165,165,0.85)';
@@ -545,7 +487,6 @@ const WorldNetworkMap: React.FC<{ myNode: MapNode | null; peers: MapNode[] }> = 
       if (meCluster) {
         const { x: mx, y: my } = meCluster;
         drawNodeMarker(ctx, mx, my, t, [56, 189, 248], 0, true);
-        drawComputerIcon(ctx, mx, my, '#38bdf8');
 
         const label = meCluster.count > 1 ? `YOU +${meCluster.count - 1}` : 'YOU';
         ctx.font = 'bold 10px sans-serif';
@@ -657,8 +598,7 @@ const WorldNetworkMap: React.FC<{ myNode: MapNode | null; peers: MapNode[] }> = 
         light ? 'bg-white/80 border-slate-300' : 'bg-black/50 border-gray-700/40'
       }`}>
         <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-sky-400 inline-block"/>You</span>
-        <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-red-400 inline-block"/>Computers</span>
-        <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-emerald-400 inline-block"/>Phones</span>
+        <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-red-400 inline-block"/>Peers</span>
         <span className="text-gray-600 hidden sm:inline">Scroll=zoom · Drag=pan</span>
       </div>
       {tooltip && (
@@ -668,17 +608,15 @@ const WorldNetworkMap: React.FC<{ myNode: MapNode | null; peers: MapNode[] }> = 
           }`}
           style={{ left: Math.min(tooltip.x + 14, 320), top: tooltip.y - 14, zIndex: 20 }}
         >
-          <div className={`font-bold mb-1 ${tooltip.cluster.hasMe ? 'text-sky-300' : tooltip.cluster.phone ? 'text-emerald-400' : 'text-red-300'}`}>
-            {tooltip.cluster.phone
-              ? (tooltip.cluster.count > 1 ? `${tooltip.cluster.count} areas mapped by phones` : 'Mapped by phones')
-              : tooltip.cluster.count > 1
+          <div className={`font-bold mb-1 ${tooltip.cluster.hasMe ? 'text-sky-300' : 'text-red-300'}`}>
+            {tooltip.cluster.count > 1
               ? `◉ ${tooltip.cluster.count} nodes${tooltip.cluster.hasMe ? ' (incl. you)' : ''}`
               : tooltip.cluster.hasMe ? '◉ Your Node' : '● Peer Node'}
           </div>
           <div className="text-gray-200">{tooltip.cluster.label}</div>
           {tooltip.cluster.count > 1 ? (
             <div className="text-gray-500 mt-0.5 text-[10px]">Click to zoom in</div>
-          ) : !tooltip.cluster.hasMe && !tooltip.cluster.phone && (
+          ) : !tooltip.cluster.hasMe && (
             <div className="text-gray-500 font-mono mt-0.5 text-[10px]">{shortPeerId(tooltip.cluster.id)}</div>
           )}
         </div>
@@ -692,7 +630,6 @@ const CoveragePage: React.FC = () => {
   const [coverage,   setCoverage]   = useState<CoverageStatus | null>(null);
   const [events,     setEvents]     = useState<PocEvent[]>([]);
   const [peers,      setPeers]      = useState<PeerInfo[]>([]);
-  const [phoneCells, setPhoneCells] = useState<PhoneCell[]>([]);
   const eventLogRef = useRef<HTMLDivElement>(null);
   const [p2pStatus,  setP2pStatus]  = useState<P2pStatus | null>(null);
   const [loading,    setLoading]    = useState(true);
@@ -744,14 +681,6 @@ const CoveragePage: React.FC = () => {
 
     void loadInitial();
 
-    const loadPhones = () => {
-      withTimeout(invoke<PhoneCell[]>('get_phone_coverage'), [])
-        .then(list => { if (active) setPhoneCells(list); })
-        .catch(() => {});
-    };
-    loadPhones();
-    const tPhones = setInterval(loadPhones, 60_000);
-
     const unlistenCoverage = listen('ego://coverage-updated', refreshCoverage);
     const unlistenVpn      = listen('ego://vpn-status-changed', refreshCoverage);
     const tPeers = setInterval(() => {
@@ -763,7 +692,6 @@ const CoveragePage: React.FC = () => {
     return () => {
       active = false;
       clearInterval(tPeers);
-      clearInterval(tPhones);
       unlistenCoverage.then(fn => fn());
       unlistenVpn.then(fn => fn());
     };
@@ -842,14 +770,6 @@ const CoveragePage: React.FC = () => {
   }
 
   const peersOnMap = mapNodes.filter(n => !n.isMe).length;
-  const phoneNodes: MapNode[] = phoneCells.map(c => ({
-    phone: true,
-    id: `${c.cell[0]},${c.cell[1]}`,
-    lat: c.lat,
-    lon: c.lon,
-    label: phoneCellLabel(c),
-    isMe: false,
-  }));
 
   return (
     <div className="p-6 space-y-5 max-w-4xl mx-auto">
@@ -926,7 +846,6 @@ const CoveragePage: React.FC = () => {
             <p className="text-xs text-gray-500 mt-0.5">
               {peersOnMap} node{peersOnMap !== 1 ? 's' : ''} mapped
               {peersNoLocation > 0 && ` · ${peersNoLocation} without location`}
-              {phoneNodes.length > 0 && ` · ${phoneNodes.length} area${phoneNodes.length !== 1 ? 's' : ''} mapped by phones`}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -939,7 +858,7 @@ const CoveragePage: React.FC = () => {
           </div>
         </div>
         <div className="p-3">
-          <WorldNetworkMap myNode={mapNodes.find(n => n.isMe) ?? null} peers={[...mapNodes.filter(n => !n.isMe), ...phoneNodes]} />
+          <WorldNetworkMap myNode={mapNodes.find(n => n.isMe) ?? null} peers={mapNodes.filter(n => !n.isMe)} />
         </div>
       </div>
 

@@ -8297,9 +8297,6 @@ pub async fn start_p2p_server(app: Option<tauri::AppHandle<tauri::Wry>>) {
     let gateways_topic = gossipsub::IdentTopic::new(crate::net::wire_topic(crate::gateway::GOSSIP_TOPIC));
     swarm.behaviour_mut().gossipsub.subscribe(&gateways_topic).ok();
 
-    let phone_coverage_topic = gossipsub::IdentTopic::new(crate::net::wire_topic(crate::coverage_map::TOPIC));
-    swarm.behaviour_mut().gossipsub.subscribe(&phone_coverage_topic).ok();
-
     let drs_topic = gossipsub::IdentTopic::new(crate::net::wire_topic(DRS_TOPIC));
     swarm.behaviour_mut().gossipsub.subscribe(&drs_topic).ok();
 
@@ -9682,9 +9679,6 @@ async fn handle_event(
             } else if topic == crate::gateway::GOSSIP_TOPIC {
                 let data = message.data.clone();
                 tokio::spawn(crate::gateway::receive_gossip(data));
-            } else if topic == crate::coverage_map::TOPIC {
-                let source = message.source.unwrap_or(propagation_source).to_string();
-                crate::coverage_map::receive_gossip(&message.data, &source);
             } else if topic == DRS_TOPIC {
                 if let Ok(msg @ (P2PMessage::DrsCheckin { .. } | P2PMessage::DrsReady { .. } | P2PMessage::DrsReadyTm { .. } | P2PMessage::DrsCoverage { .. } | P2PMessage::DrsStateVote { .. } | P2PMessage::HoldVote { .. } | P2PMessage::BeaconPartial { .. } | P2PMessage::BeaconDeal { .. } | P2PMessage::BeaconComplaint { .. } | P2PMessage::BeaconAnswer { .. })) =
                     serde_json::from_slice::<P2PMessage>(&message.data)
