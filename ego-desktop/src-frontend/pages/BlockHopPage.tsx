@@ -267,10 +267,18 @@ const BlockHopPage: React.FC = () => {
   }, []);
 
   const sendRun = useCallback(async (run: HopRun, packed: string, quiet: boolean) => {
+    const mine = attemptRef.current;
     if (!quiet) setCoins({ kind: 'sending' });
     try {
       const r = await invoke<HopResult>('game_hop_finish', { run: run.run, packed });
       if (quiet) return;
+      const uegoc = r.payout?.uegoc || null;
+      if (uegoc) {
+        for (const s of [6, 15, 30]) timers.current.push(window.setTimeout(() => { reload(); loadDay(); }, s * 1000));
+      }
+      loadTop();
+      loadDay();
+      if (attemptRef.current !== mine) return;
       setRanks(r.rank || null);
       let note: string | null = null;
       if (r.paying === false) note = 'Coins start when the game opens. This run counts for the top list.';
@@ -281,16 +289,10 @@ const BlockHopPage: React.FC = () => {
       if (r.coins === 'low_balance') note = 'Hold 100 EGOC in this wallet to get coins.';
       if (r.coins === 'holding') note = 'Your coins are sent once this wallet has held 100 EGOC for 24 hours.';
       if (r.coins === 'too_small') note = 'Climb higher to earn coins: 10 m or more.';
-      const uegoc = r.payout?.uegoc || null;
       setCoins({ kind: 'counted', uegoc, note });
-      if (uegoc) {
-        sound.solved();
-        for (const s of [6, 15, 30]) timers.current.push(window.setTimeout(() => { reload(); loadDay(); }, s * 1000));
-      }
-      loadTop();
-      loadDay();
+      if (uegoc) sound.solved();
     } catch (e) {
-      if (!quiet) setCoins({ kind: 'failed', why: message(e) });
+      if (!quiet && attemptRef.current === mine) setCoins({ kind: 'failed', why: message(e) });
     }
   }, [loadDay, loadTop, reload]);
 
