@@ -603,6 +603,11 @@ pub async fn get_network_peers(
     Ok(state.get_active_peers(600))
 }
 
+#[tauri::command]
+pub fn get_phone_coverage() -> Vec<crate::coverage_map::CellSummary> {
+    crate::coverage_map::everywhere()
+}
+
 // ── IP geolocation — called on startup and re-checked every 5 min ─────────────
 
 /// Returns (location, vpn_detected, vpn_reason, public_ip).

@@ -77,6 +77,7 @@ mod proof;
 mod public_sites;
 mod site_mirror;
 mod site_copies;
+mod coverage_map;
 mod site_db;
 mod ego_browser;
 mod eo_names;
@@ -1141,6 +1142,7 @@ fn start_node_services() {
     });
 
     tauri::async_runtime::spawn(crate::gateway::supervise());
+    tauri::async_runtime::spawn(crate::coverage_map::run());
     tauri::async_runtime::spawn(crate::public_sites::run());
     tauri::async_runtime::spawn(crate::eo_web::start());
     tauri::async_runtime::spawn(crate::account_record::run());
@@ -1711,6 +1713,7 @@ fn main() {
             commands::coverage::get_coverage_status,
             commands::coverage::get_poc_events,
             commands::coverage::get_network_peers,
+            commands::coverage::get_phone_coverage,
             commands::earnings::get_earnings_data,
             commands::earnings::get_earn_guide,
             commands::earnings::get_hosted_storage,
