@@ -89,6 +89,18 @@ test('a new wallet is paid what it already won, up to its daily limit, and reach
   assert.strictEqual(game.dayInfo('testnet', A).me.start, null);
 });
 
+test('a win still waiting to be sent when the phone check passes is paid once, inside the start limits', async () => {
+  const A = wallet('a3');
+  const { game, chain } = setup({}, open);
+  for (let i = 0; i < 8; i++) win(game, A, DAY, i);
+  const r = await game.startWallet({ net: 'testnet', address: A, os: 'ios', token: 't' }, 'ip');
+  assert.strictEqual(r.body.me.earned_uegoc, 30 * U);
+  assert.strictEqual(r.body.me.start.left_uegoc, 70 * U);
+  await game.tick();
+  chain.land();
+  assert.strictEqual(chain.balances[A], 30 * U);
+});
+
 test('a new wallet that keeps sending its coins away gets 100 EGOC in total and no more', async () => {
   const A = wallet('a2');
   const { game, chain, clock } = setup({}, open);

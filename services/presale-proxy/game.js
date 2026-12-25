@@ -502,6 +502,10 @@ function createGame(opts = {}) {
       const verdict = await devices.claim(body.token);
       if (verdict === 'ok') {
         starters(n)[address] = { cap: startCap(n), left: n.minBalanceUegoc, at: clock(), os: 'ios' };
+        for (const p of n.state.payouts) {
+          if (p.address === address && p.status === 'queued') refund(n, p, 'moved');
+        }
+        n.state.payouts = n.state.payouts.filter(p => p.status !== 'moved');
         const day = dayOf(clock());
         const waiting = pointsOf((dayState(n, day).scores || {})[address]);
         if (waiting > 0) grant(net, address, day, null, waiting, clock(), 'start');
@@ -891,7 +895,9 @@ function createGame(opts = {}) {
       let room = wallet - n.state.payouts.filter(p => p.status === 'sent').reduce((s, p) => s + p.uegoc + fee, 0);
       let next = Math.max(Number(info.next) || 1, (n.state.last_nonce || 0) + 1);
       for (const p of queued) {
-        if ((await balanceOf(net, p.address)) >= n.minBalanceUegoc) {
+        const rich = (await balanceOf(net, p.address)) >= n.minBalanceUegoc;
+        if (p.status !== 'queued') continue;
+        if (rich) {
           if (starters(n)[p.address]) starters(n)[p.address].grown = true;
         } else if (!p.starter) {
           refund(n, p, 'low_balance');
