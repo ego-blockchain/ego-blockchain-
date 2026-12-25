@@ -687,6 +687,96 @@ function DbLine({ name }: { name: string }) {
   );
 }
 
+interface CopyHolder {
+  address: string;
+  plan: boolean;
+  state: 'full' | 'partial' | 'older' | 'missing' | 'no_answer';
+  have: number;
+  total: number;
+}
+
+interface SiteCopies {
+  files: number;
+  plan_active: boolean;
+  full: number;
+  holders: CopyHolder[];
+  checked_at: number;
+}
+
+function CopiesLine({ name, updatedAt }: { name: string; updatedAt: number }) {
+  const [c, setC] = useState<SiteCopies | null>(null);
+  const [busy, setBusy] = useState(true);
+  const [err, setErr] = useState('');
+  const [open, setOpen] = useState(false);
+  const run = useRef(0);
+
+  function check(refresh: boolean) {
+    const mine = ++run.current;
+    setBusy(true);
+    setErr('');
+    invoke<SiteCopies>('site_copies', { name, refresh })
+      .then(r => { if (run.current === mine) setC(r); })
+      .catch(e => { if (run.current === mine) setErr(String(e)); })
+      .finally(() => { if (run.current === mine) setBusy(false); });
+  }
+
+  useEffect(() => {
+    check(false);
+    return () => { run.current++; };
+  }, [name, updatedAt]);
+
+  const hosts = c ? c.holders.filter(h => h.plan) : [];
+  const hostsFull = hosts.filter(h => h.state === 'full').length;
+  const visitors = c ? c.holders.length - hosts.length : 0;
+  const text = !c
+    ? err || 'checking other computers…'
+    : c.plan_active
+      ? hosts.length
+        ? `${hostsFull} of ${hosts.length} plan computers have all ${c.files} files`
+        : 'your plan has no computers assigned yet'
+      : c.full
+        ? `${c.full} visitor${c.full !== 1 ? 's have' : ' has'} all ${c.files} files, no hosting plan`
+        : 'only this computer has the whole site';
+  const tone = !c ? 'text-gray-500' : c.full ? 'text-green-300' : 'text-yellow-300';
+  const describe = (h: CopyHolder) =>
+    h.state === 'full' ? 'all files'
+      : h.state === 'partial' ? `${h.have} of ${h.total} files`
+        : h.state === 'older' ? 'has an older version'
+          : h.state === 'missing' ? 'no files yet'
+            : 'no answer: offline or an older app';
+
+  return (
+    <div className="text-[11px] text-gray-400 space-y-1">
+      <div className="flex items-center gap-2 flex-wrap">
+        <span className="text-gray-500">Copies</span>
+        <span className={tone}>{text}</span>
+        {c && c.plan_active && visitors > 0 && <span className="text-gray-500">+ {visitors} visitor{visitors !== 1 ? 's' : ''}</span>}
+        {c && c.holders.length > 0 && (
+          <button onClick={() => setOpen(!open)} className="text-gray-400 hover:text-white">{open ? 'Hide' : 'Details'}</button>
+        )}
+        <button onClick={() => check(true)} disabled={busy} className="text-gray-400 hover:text-white disabled:text-gray-600">
+          {busy ? 'Checking…' : 'Check again'}
+        </button>
+      </div>
+      {c && err && <div className="text-red-400">{err}</div>}
+      {c && !c.full && (
+        <div className="text-gray-500">
+          {c.plan_active
+            ? 'Keep Ego Desktop open until a plan computer has every file.'
+            : 'It may not open while this computer is off. A hosting plan keeps full copies on other computers.'}
+        </div>
+      )}
+      {open && c && c.holders.map(h => (
+        <div key={h.address} className="flex items-center gap-2">
+          <span className="font-mono text-gray-500">{h.address.slice(0, 10)}…{h.address.slice(-6)}</span>
+          <span className="text-gray-600">{h.plan ? 'plan' : 'visitor'}</span>
+          <span className={h.state === 'full' ? 'text-green-300' : 'text-yellow-300'}>{describe(h)}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function useMyEoNames() {
   const [names, setNames] = useState<EoNameRecord[] | null>(null);
   const [err, setErr] = useState('');
@@ -860,6 +950,7 @@ function SiteCard({ site, record, dns, focus, onChanged, onPublish, onPreview, o
           </div>
           {nameLine && <div className="text-xs">{nameLine}</div>}
           {site && !custom && <DbLine name={name} />}
+          {site && (custom || record) && <CopiesLine name={name} updatedAt={site.updated_at} />}
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
           {site ? (

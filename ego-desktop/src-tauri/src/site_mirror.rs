@@ -360,6 +360,14 @@ pub fn held_manifest(owner: &str, name: &str) -> Option<SiteManifest> {
     load(owner, name).filter(complete)
 }
 
+pub fn kept_manifest(owner: &str, name: &str) -> Option<SiteManifest> {
+    load(owner, name)
+}
+
+pub fn keeps_file(owner: &str, cid: &str) -> bool {
+    file_path(owner, cid).is_some_and(|p| p.exists())
+}
+
 pub fn own_manifest(owner: &str, name: &str) -> Option<SiteManifest> {
     own_manifests(owner).into_iter().find(|m| m.name == name)
 }

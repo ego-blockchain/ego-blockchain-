@@ -4382,6 +4382,16 @@ pub enum P2PMessage {
     EoNameAnswer {
         answer: crate::eo_names::PeerAnswer,
     },
+    SiteCopiesQuery {
+        id: String,
+        owner: String,
+        name: String,
+        requester_addr: String,
+        requester_endpoint: String,
+    },
+    SiteCopiesAnswer {
+        answer: crate::site_copies::CopyAnswer,
+    },
     FileRequest {
         cid: String,
         requester_addr: String,
@@ -11847,6 +11857,24 @@ P2PMessage::FileRequest { cid, requester_addr, requester_endpoint } => {
 
         P2PMessage::SiteDbData { site, records } => {
             tokio::task::spawn_blocking(move || crate::site_db::on_data(site, records)).await.ok();
+        }
+
+        P2PMessage::SiteCopiesQuery { id, owner, name, requester_addr, requester_endpoint } => {
+            if requester_addr.is_empty() || !crate::site_mirror::may_answer(&requester_addr, Utc::now().timestamp()) {
+                return;
+            }
+            let found = tokio::task::spawn_blocking(move || crate::site_copies::answer(&id, &owner, &name)).await.ok().flatten();
+            if let Some(answer) = found {
+                let me = answer.holder.clone();
+                let msg = P2PMessage::SiteCopiesAnswer { answer };
+                if requester_endpoint.is_empty() || send_message_any(&[requester_endpoint], &msg).await.is_err() {
+                    crate::commands::messenger::deposit_in_relay_inbox(&me, &requester_addr, &msg).await;
+                }
+            }
+        }
+
+        P2PMessage::SiteCopiesAnswer { answer } => {
+            tokio::task::spawn_blocking(move || crate::site_copies::on_answer(answer)).await.ok();
         }
 
         P2PMessage::EoNameQuery { name, requester_addr, requester_endpoint } => {

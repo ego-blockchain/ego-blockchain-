@@ -76,6 +76,7 @@ mod poc;
 mod proof;
 mod public_sites;
 mod site_mirror;
+mod site_copies;
 mod site_db;
 mod ego_browser;
 mod eo_names;
@@ -1903,6 +1904,7 @@ fn main() {
             commands::eo_name::eo_name_info,
             commands::eo_name::my_eo_names,
             commands::eo_name::eo_db_usage,
+            commands::eo_name::site_copies,
             commands::eo_name::eo_site_url,
             commands::eo_name::eo_sharing,
             commands::eo_name::set_eo_sharing,
