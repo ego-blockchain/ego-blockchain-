@@ -97,7 +97,7 @@ function fakeChain(balances) {
 function newGame(dir, chain, clock, extra = {}) {
   return g.createGame({
     dataDir: dir,
-    env: { GAME_SEED_TESTNET: '11'.repeat(32), GAME_POT_EGOC_TESTNET: '1000', GAME_CAP_PCT_TESTNET: '100', GAME_MIN_BALANCE_EGOC_TESTNET: '100', ...extra },
+    env: { GAME_SEED_TESTNET: '11'.repeat(32), GAME_POT_EGOC_TESTNET: '1000', GAME_CAP_PCT_TESTNET: '100', GAME_MIN_BALANCE_EGOC_TESTNET: '100', GAME_HOLD_HOURS_TESTNET: '0', ...extra },
     rpc: { testnet: chain.rpc },
     now: () => clock.t,
     autoSend: false,

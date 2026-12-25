@@ -9,6 +9,10 @@ const DAY_MS = 86_400_000;
 const GRACE_MS = 120_000;
 const RESEND_MS = 2 * 60_000;
 const BALANCE_TTL_MS = 60_000;
+const HOLD_CHECK_MS = 30 * 60_000;
+const HOLD_RECHECK_MS = 5 * 60_000;
+const HOLD_IDLE_DAYS = 7;
+const HOLD_CHECKS_PER_TICK = 20;
 const SIZES = [[4, 4], [5, 5], [5, 5], [5, 6], [6, 6], [6, 7], [6, 8], [7, 8], [7, 8], [7, 9]];
 const MORE_SIZES = [[6, 8], [7, 8], [6, 7], [7, 9], [7, 8], [6, 8], [7, 9]];
 const MAX_LEVELS = 5000;
@@ -364,6 +368,7 @@ function settings(env) {
       capPct: Number(env[`GAME_CAP_PCT_${up}`] || 5),
       pointsPerEgoc: Number(env[`GAME_POINTS_PER_EGOC_${up}`] || 100),
       minBalanceUegoc: Math.round(Number(env[`GAME_MIN_BALANCE_EGOC_${up}`] || 100) * UEGOC),
+      holdMs: Math.round(Number(env[`GAME_HOLD_HOURS_${up}`] || 24) * 3_600_000),
       startEarlyUegoc: Math.round(Number(env[`GAME_START_EARLY_EGOC_${up}`] || 30) * UEGOC),
       startLaterUegoc: Math.round(Number(env[`GAME_START_LATER_EGOC_${up}`] || 15) * UEGOC),
       startEarlyPlayers: Number(env[`GAME_START_EARLY_PLAYERS_${up}`] || 100),
@@ -383,6 +388,7 @@ function createGame(opts = {}) {
   const cfg = settings(env);
   const devices = opts.devices || require('./device-check.js').createDeviceCheck({ env });
   const autoSend = opts.autoSend !== false;
+  const random = opts.random || Math.random;
   const balances = new Map();
   const nets = {};
   for (const net of NETS) {
@@ -481,6 +487,70 @@ function createGame(opts = {}) {
     return s ? Math.min(s.cap, cap(n)) : cap(n);
   }
 
+  function holds(n) {
+    if (!n.state.holds) {
+      const now = clock();
+      n.state.holds = {};
+      for (const p of n.state.payouts) {
+        if (p.status !== 'paid' && p.status !== 'sent') continue;
+        n.state.holds[p.address] = { since: now - n.holdMs, next: now + HOLD_CHECK_MS * (1 + 2 * random()), low: 0, settled: true };
+      }
+    }
+    return n.state.holds;
+  }
+
+  function held(n, address, now) {
+    if (n.holdMs <= 0) return true;
+    const h = holds(n)[address];
+    return Boolean(h && now - h.since >= n.holdMs);
+  }
+
+  function observe(n, address, uegoc, now) {
+    if (n.holdMs <= 0) return;
+    const all = holds(n);
+    const h = all[address];
+    if (uegoc < n.minBalanceUegoc) {
+      if (!h) return;
+      h.low += 1;
+      h.next = now + HOLD_RECHECK_MS;
+      if (h.low > 1) delete all[address];
+      return;
+    }
+    const s = starters(n)[address];
+    const x = h || (all[address] = { since: s && s.left < MIN_PAYOUT ? now - n.holdMs : now, settled: false });
+    x.low = 0;
+    x.next = now + HOLD_CHECK_MS * (1 + 2 * random());
+    const due = x.since + n.holdMs;
+    if (now < due) x.next = Math.min(x.next, due);
+  }
+
+  async function checkHolds(net) {
+    const n = nets[net];
+    if (n.holdMs <= 0) return;
+    const now = clock();
+    const today = dayOf(now);
+    const all = holds(n);
+    const due = [];
+    for (const [address, h] of Object.entries(all)) {
+      const last = Math.max(0, ...((n.state.players[address] || {}).played || []));
+      if (last < today - HOLD_IDLE_DAYS) delete all[address];
+      else if (now >= h.next) due.push(address);
+    }
+    for (const address of due.sort((a, b) => all[a].next - all[b].next).slice(0, HOLD_CHECKS_PER_TICK)) {
+      balances.delete(`${net}:${address}`);
+      await balanceOf(net, address);
+      const h = all[address];
+      if (!h || h.low || h.settled || !held(n, address, now)) continue;
+      h.settled = true;
+      for (const day of [today - 1, today]) {
+        if (!n.state.days[day]) continue;
+        const points = pointsOf((n.state.days[day].scores || {})[address]);
+        if (points > 0) grant(net, address, day, null, points, now, 'start');
+      }
+    }
+    touch(net);
+  }
+
   function startCap(n) {
     return Object.keys(starters(n)).length < n.startEarlyPlayers ? n.startEarlyUegoc : n.startLaterUegoc;
   }
@@ -575,6 +645,7 @@ function createGame(opts = {}) {
       cap_left_uegoc: Math.max(0, capFor(n, address) - earned),
       start: starting(n, address) ? { cap_uegoc: starting(n, address).cap, left_uegoc: starting(n, address).left } : null,
       started: Boolean(starters(n)[address]),
+      hold_until: n.holdMs > 0 && holds(n)[address] && !held(n, address, clock()) ? Math.ceil((holds(n)[address].since + n.holdMs) / 1000) : null,
       levels: scores,
       history: history(n, address),
     };
@@ -599,6 +670,7 @@ function createGame(opts = {}) {
       cap_uegoc: cap(n),
       points_per_egoc: n.pointsPerEgoc,
       min_balance_uegoc: n.minBalanceUegoc,
+      hold_hours: n.holdMs / 3_600_000,
       start: { on: devices.ready, cap_uegoc: startCap(n), early_left: Math.max(0, n.startEarlyPlayers - Object.keys(starters(n)).length) },
       players: Object.keys(scores).length,
       total_points: Object.values(scores).reduce((s, lv) => s + pointsOf(lv), 0),
@@ -850,6 +922,7 @@ function createGame(opts = {}) {
     if (hit && now - hit.at < BALANCE_TTL_MS) return hit.uegoc;
     const uegoc = Number((await nets[net].rpc('wallet.getBalance', { address })).uegoc) || 0;
     balances.set(key, { uegoc, at: now });
+    observe(nets[net], address, uegoc, now);
     if (balances.size > 50_000) balances.clear();
     return uegoc;
   }
@@ -897,10 +970,11 @@ function createGame(opts = {}) {
       for (const p of queued) {
         const rich = (await balanceOf(net, p.address)) >= n.minBalanceUegoc;
         if (p.status !== 'queued') continue;
-        if (rich) {
-          if (starters(n)[p.address]) starters(n)[p.address].grown = true;
-        } else if (!p.starter) {
-          refund(n, p, 'low_balance');
+        const counts = rich && held(n, p.address, clock());
+        if (counts && starters(n)[p.address]) starters(n)[p.address].grown = true;
+        if (!counts && !p.starter) {
+          refund(n, p, rich ? 'holding' : 'low_balance');
+          if (rich) n.state.payouts = n.state.payouts.filter(x => x === p || x.status !== 'holding' || x.address !== p.address || x.day !== p.day);
           continue;
         }
         if (p.uegoc + fee > room) {
@@ -967,6 +1041,11 @@ function createGame(opts = {}) {
       const n = nets[net];
       if (!n.on) continue;
       prune(n, today);
+      try {
+        await checkHolds(net);
+      } catch (e) {
+        console.error(`Game ${net}: balance check failed: ${e.message || e}`);
+      }
       await pump(net);
     }
   }
