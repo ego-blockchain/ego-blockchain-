@@ -12550,6 +12550,33 @@ fn addr_history_page_in(db: &DB, address: &str, before: i64, limit: usize) -> (V
     (out, false)
 }
 
+pub fn txs_since(address: &str, since: i64) -> Vec<LedgerTx> {
+    let db = get_db().lock().unwrap_or_else(|e| e.into_inner());
+    txs_since_in(&db, address, since)
+}
+
+fn txs_since_in(db: &DB, address: &str, since: i64) -> Vec<LedgerTx> {
+    let (Some(cf_addr), Some(cf_txs)) = (db.cf_handle(CF_ADDR_TXS), db.cf_handle(CF_TXS)) else { return Vec::new() };
+    let mut prefix = address.as_bytes().to_vec();
+    prefix.push(b':');
+    let mut from = prefix.clone();
+    from.extend_from_slice(&ts_key(since.max(0)));
+    let mut out = Vec::new();
+    for item in db.iterator_cf(cf_addr, rocksdb::IteratorMode::From(&from, rocksdb::Direction::Forward)) {
+        let Ok((k, _)) = item else { break };
+        if !k.starts_with(&prefix) {
+            break;
+        }
+        if k.len() <= prefix.len() + 8 {
+            continue;
+        }
+        if let Some(tx) = db.get_cf(cf_txs, &k[prefix.len() + 8..]).ok().flatten().and_then(|v| decode::<LedgerTx>(&v)) {
+            out.push(tx);
+        }
+    }
+    out
+}
+
 pub fn history_shards_now() -> (u64, i64) {
     let db = get_db().lock().unwrap_or_else(|e| e.into_inner());
     let tip = local_chain_height_in(&db);
@@ -13453,6 +13480,8 @@ mod history_tests {
         assert!(!more);
         assert!(addr_history_page_in(&db, &reg.from, page[0].2, 10).0.is_empty(), "a page stops before its cursor");
         assert_eq!(addr_history_page_in(&db, &reg.from, page[0].2 + 1, 10).0.len(), 1);
+        assert_eq!(txs_since_in(&db, &reg.from, page[0].2).len(), 1, "the start of the window is part of it");
+        assert!(txs_since_in(&db, &reg.from, page[0].2 + 1).is_empty(), "nothing older than the window is read");
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }

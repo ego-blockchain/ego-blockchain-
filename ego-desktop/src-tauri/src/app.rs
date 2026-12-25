@@ -272,6 +272,10 @@ impl AppState {
         self.peers.lock().unwrap().get(address).map(|p| p.last_seen)
     }
 
+    pub fn heard_anyone_since(&self, cutoff: i64) -> bool {
+        self.peers.lock().unwrap().values().any(|p| p.last_seen >= cutoff)
+    }
+
     pub fn upsert_peer(&self, mut info: PeerInfo) {
         let mut peers = self.peers.lock().unwrap();
         if let Some(prev) = peers.get(&info.address) {

@@ -11,6 +11,10 @@ pub fn init_process_start() {
     PROCESS_STARTED_AT.store(chrono::Utc::now().timestamp(), Ordering::Relaxed);
 }
 
+pub fn process_started_at() -> i64 {
+    PROCESS_STARTED_AT.load(Ordering::Relaxed)
+}
+
 fn process_uptime_secs() -> i64 {
     let started = PROCESS_STARTED_AT.load(Ordering::Relaxed);
     if started == 0 { return 0; }

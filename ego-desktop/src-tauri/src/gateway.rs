@@ -417,6 +417,7 @@ fn cost(method: &str) -> f64 {
         "tx.submit" | "chat.submit" => 20.0,
         "chat.feed" | "chat.member" | "node.earnings" => 4.0,
         "wallet.getRewards" => 2.0,
+        "node.status" => 2.0,
         "dao.list" | "dao.proposal" | "staking.status" => 2.0,
         "wallet.getCredits" => 1.0,
         "shielded.lookup" => 2.0,
@@ -578,6 +579,77 @@ async fn wallet_rewards(params: &Value) -> Result<Value, (i32, String)> {
     .await
     .map_err(|e| (-32603, e.to_string()))?;
     Ok(summary)
+}
+
+const LISTENING_SECS: i64 = 300;
+
+#[derive(Debug, Default, PartialEq)]
+struct BlocksMade {
+    day: u64,
+    week: u64,
+    last: Option<(u64, i64)>,
+}
+
+fn blocks_made(txs: &[crate::ledger::LedgerTx], address: &str, now: i64) -> BlocksMade {
+    let mut made = BlocksMade::default();
+    for tx in txs {
+        if tx.tx_type != "reward" || tx.from != crate::chain_db::NODE_POOL_ADDR || tx.to != address {
+            continue;
+        }
+        let Some(height) = tx.block_height else { continue };
+        let age = now - tx.timestamp;
+        if age >= 7 * 86_400 {
+            continue;
+        }
+        made.week += 1;
+        if age < 86_400 {
+            made.day += 1;
+        }
+        if made.last.map_or(true, |(h, _)| height > h) {
+            made.last = Some((height, tx.timestamp));
+        }
+    }
+    made
+}
+
+async fn node_status(params: &Value) -> Result<Value, (i32, String)> {
+    let address = params["address"].as_str().unwrap_or_default().trim().to_string();
+    if !crate::dao_chat::is_address(&address) {
+        return Err((-32602, "That isn't an Ego address.".to_string()));
+    }
+    let now = chrono::Utc::now().timestamp();
+    let this_node = runs_wallet(&address).await?.1;
+    let state = crate::app::global_app_state();
+    let heard = crate::commands::updates::peer_version(&address);
+    let (last_seen, version) = if this_node {
+        (Some(now), Some(env!("CARGO_PKG_VERSION").to_string()))
+    } else {
+        let seen = [state.peer_last_seen(&address), heard.as_ref().map(|v| v.1)].into_iter().flatten().max();
+        (seen.map(|s| s.min(now)), heard.map(|v| v.0))
+    };
+    let listening = state.heard_anyone_since(now - LISTENING_SECS);
+    tokio::task::spawn_blocking(move || {
+        let made = blocks_made(&crate::chain_db::txs_since(&address, now - 7 * 86_400), &address, now);
+        let checkin = crate::drs::load_rec(&crate::drs::Ov::new(crate::chain_db::global_db()), &address)
+            .map(|r| r.last_checkin)
+            .filter(|t| *t > 0);
+        json!({
+            "address": address,
+            "now": now,
+            "this_node": this_node,
+            "last_seen": last_seen,
+            "version": version,
+            "watching_since": crate::maintenance::process_started_at(),
+            "listening": listening,
+            "last_checkin": checkin,
+            "blocks_24h": made.day,
+            "blocks_7d": made.week,
+            "last_block_height": made.last.map(|l| l.0),
+            "last_block_at": made.last.map(|l| l.1),
+        })
+    })
+    .await
+    .map_err(|e| (-32603, e.to_string()))
 }
 
 const SHIELDED_LOOKUP_MAX: usize = 500;
@@ -826,6 +898,7 @@ pub(crate) async fn answer(ip: IpAddr, body: Value) -> Result<Value, Value> {
         "chat.member" => chat_member(&params).await,
         "storage.capacity" => storage_capacity().await,
         "wallet.getRewards" => wallet_rewards(&params).await,
+        "node.status" => node_status(&params).await,
         "wallet.getCredits" => wallet_credits(&params).await,
         "shielded.lookup" => shielded_lookup(&params).await,
         "shielded.leaves" => shielded_leaves(&params).await,
@@ -1700,6 +1773,37 @@ mod tests {
             earnings_request_bytes("egot1abc", 5),
             b"ego/node-earnings/v1\negot1abc\n5".to_vec()
         );
+    }
+
+    #[test]
+    fn only_block_rewards_of_the_last_week_count_as_blocks_made() {
+        let now = 1_800_000_000;
+        let tx = |kind: &str, from: &str, to: &str, height: u64, age: i64| crate::ledger::LedgerTx {
+            tx_type: kind.into(),
+            from: from.into(),
+            to: to.into(),
+            block_height: Some(height),
+            timestamp: now - age,
+            ..Default::default()
+        };
+        let pool = crate::chain_db::NODE_POOL_ADDR;
+        let txs = [
+            tx("reward", pool, "me", 90, 6 * 86_400),
+            tx("reward", pool, "me", 120, 60),
+            tx("reward", pool, "me", 110, 3_600),
+            tx("reward", pool, "other", 130, 10),
+            tx("transfer", pool, "me", 131, 10),
+            tx("reward", "someone", "me", 132, 10),
+            tx("reward", pool, "me", 10, 8 * 86_400),
+        ];
+        assert_eq!(blocks_made(&txs, "me", now), BlocksMade { day: 2, week: 3, last: Some((120, now - 60)) });
+        assert_eq!(blocks_made(&[], "me", now), BlocksMade::default());
+    }
+
+    #[tokio::test]
+    async fn node_status_wants_an_ego_address() {
+        assert_eq!(node_status(&json!({ "address": "nope" })).await.unwrap_err().0, -32602);
+        assert_eq!(node_status(&json!({})).await.unwrap_err().0, -32602);
     }
 
     #[tokio::test]
