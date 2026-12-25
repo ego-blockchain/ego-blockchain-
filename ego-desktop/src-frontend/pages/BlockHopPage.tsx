@@ -96,6 +96,12 @@ function message(e: any): string {
   return String(e?.message || e || 'Something went wrong');
 }
 
+function fallTitle(g: H.Game): string {
+  const missed = g.y < g.landed - H.BALL_R - 60;
+  if (g.y < g.floor - H.BALL_R) return missed ? 'Missed a block and fell into the red line' : 'The red line caught up with you';
+  return 'Missed a block and fell';
+}
+
 function Stat({ label, children, onClick }: { label: string; children: React.ReactNode; onClick?: () => void }) {
   const body = (
     <>
@@ -189,6 +195,8 @@ const BlockHopPage: React.FC = () => {
   const camRef = useRef(0);
   const inputsRef = useRef(new H.Inputs());
   const runRef = useRef<HopRun | null>(null);
+  const spareRef = useRef<{ run: HopRun; address: string; at: number } | null>(null);
+  const fetchingRef = useRef(false);
   const mouseRef = useRef<number | null>(null);
   const keysRef = useRef({ left: false, right: false });
   const heldRef = useRef<number | null>(null);
@@ -371,6 +379,18 @@ const BlockHopPage: React.FC = () => {
     };
   }, []);
 
+  const fetchSpare = useCallback(async () => {
+    if (fetchingRef.current || !address) return;
+    fetchingRef.current = true;
+    try {
+      const run = await invoke<HopRun>('game_hop_start');
+      if (!run.run.startsWith('chain:')) spareRef.current = { run, address, at: Date.now() };
+    } catch {
+    } finally {
+      fetchingRef.current = false;
+    }
+  }, [address]);
+
   const play = useCallback(async () => {
     if (phaseRef.current === 'starting') return;
     if (phaseRef.current === 'paused' && runRef.current) finishRun();
@@ -382,9 +402,12 @@ const BlockHopPage: React.FC = () => {
     setDeath(null);
     let seed: bigint = BigInt(Math.floor(Math.random() * 2 ** 53)) + 1n;
     let run: HopRun | null = null;
+    const spare = spareRef.current;
+    spareRef.current = null;
     if (address) {
       try {
-        const r = await invoke<HopRun>('game_hop_start');
+        const fresh = spare && spare.address === address && Date.now() - spare.at < 3_600_000;
+        const r = fresh ? spare.run : await invoke<HopRun>('game_hop_start');
         seed = BigInt(r.seed);
         run = r;
       } catch (e) {
@@ -407,7 +430,8 @@ const BlockHopPage: React.FC = () => {
     setHud({ metres: 0, shield: 0 });
     camRef.current = Math.max(0, gRef.current.y - viewH() * 0.42);
     setPhase('playing');
-  }, [address, finishRun, viewH]);
+    if (!run?.run.startsWith('chain:')) fetchSpare();
+  }, [address, fetchSpare, finishRun, viewH]);
 
   const pause = useCallback(() => {
     if (phaseRef.current !== 'playing') return;
@@ -474,7 +498,7 @@ const BlockHopPage: React.FC = () => {
   const potU = day?.pot_uegoc || 0;
   const todayPlace = top?.me?.today || null;
   const everPlace = top?.me?.ever || null;
-  const deathTitle = death === 'spikes' ? 'Smashed on spikes' : death === 'bar' ? 'Smashed on a bar' : 'The red line got you';
+  const deathTitle = death === 'spikes' ? 'Smashed on spikes' : death === 'bar' ? 'Smashed on a bar' : fallTitle(gRef.current);
 
   const rule = (icon: string, text: string) => (
     <div className="flex gap-2.5 text-left">
@@ -584,7 +608,7 @@ const BlockHopPage: React.FC = () => {
               )}
               {phase === 'over' && card(
                 <>
-                  <div className="text-xl font-black" style={{ color: '#ff7a66' }}>{deathTitle}</div>
+                  <div className="text-xl font-black text-center" style={{ color: '#ff7a66' }}>{deathTitle}</div>
                   <div className="text-5xl font-black text-white tabular-nums">{hud.metres} m</div>
                   {newBest ? <div className="text-sm font-black text-[#f5d76e]">👑 New best</div> : <div className="text-sm text-[#9fb8ab]">Best {best} m</div>}
                   {coins?.kind === 'sending' && <div className="text-sm text-[#9fb8ab]">Checking the run…</div>}
