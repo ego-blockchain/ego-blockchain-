@@ -41,11 +41,13 @@ pub struct HostCtx {
     pub state_bytes: usize,
 }
 
+pub const MAX_TABLES: u32 = 10;
+
 fn limits() -> StoreLimitsBuilder {
     StoreLimitsBuilder::new()
         .memory_size(MAX_MEMORY_PAGES as usize * 65536)
         .instances(1)
-        .tables(10)
+        .tables(MAX_TABLES as usize)
         .memories(1)
 }
 

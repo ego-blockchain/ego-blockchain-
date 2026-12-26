@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use wasmtime::{Caller, Config, Engine, Linker, Module, Store, Trap};
 use crate::error::VmError;
-use crate::host::{HostCtx, ru_cost};
+use crate::host::{HostCtx, ru_cost, MAX_TABLES};
 use crate::state::{ContractSource, ContractState, StateStore};
 use crate::types::*;
 
@@ -57,9 +57,13 @@ const SHARED_MEMORY_OFF: &str =
 fn shares_memory(code: &[u8]) -> bool {
     use wasmparser::{Parser, Payload};
     let Ok(code) = wat::parse_bytes(code) else { return false };
+    let mut tables = 0;
     for part in Parser::new(0).parse_all(&code) {
         match part {
-            Ok(Payload::MemorySection(list)) => return list.into_iter().flatten().any(|m| m.shared),
+            Ok(Payload::TableSection(list)) => tables = list.count(),
+            Ok(Payload::MemorySection(list)) => {
+                return list.count() == 1 && tables <= MAX_TABLES && list.into_iter().flatten().any(|m| m.shared)
+            }
             Ok(Payload::CodeSectionStart { .. }) | Err(_) => return false,
             _ => {}
         }

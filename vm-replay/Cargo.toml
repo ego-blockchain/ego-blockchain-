@@ -1,6 +1,7 @@
 [package]
 name = "vm-replay"
 version = "0.1.0"
+default-run = "vm-replay"
 edition = "2021"
 
 [workspace]
