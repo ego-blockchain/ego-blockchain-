@@ -155,8 +155,39 @@ pub fn is_contract_tx(tx: &LedgerTx) -> bool {
 
 type TxResult = Result<(u64, Vec<ContractEvent>), String>;
 
+fn strict() -> bool {
+    crate::net::is_mainnet()
+}
+
+const BLOCK_FUEL: u64 = 1_000_000_000;
+const DEPLOY_FUEL_PER_BYTE: u64 = 200;
+const CALL_FUEL_PER_BYTE: u64 = 20;
+pub const BLOCK_FULL: &str = "this block already did as much contract work as one block may do";
+
+fn best_payers_first(txs: &mut [&LedgerTx]) {
+    let mut lowest: std::collections::HashMap<String, u64> = Default::default();
+    for t in txs.iter() {
+        let low = lowest.entry(t.from.clone()).or_insert(u64::MAX);
+        *low = (*low).min(t.fee_uegoc);
+    }
+    txs.sort_by(|a, b| {
+        lowest[&b.from]
+            .cmp(&lowest[&a.from])
+            .then_with(|| (a.from.as_str(), a.nonce, a.hash.as_str()).cmp(&(b.from.as_str(), b.nonce, b.hash.as_str())))
+    });
+}
+
+fn work_of(tx: &LedgerTx, code_len: usize, result: &TxResult) -> u64 {
+    let (load, cap) = if tx.tx_type == "deploy" {
+        (code_len as u64 * DEPLOY_FUEL_PER_BYTE, ego_vm::types::DEFAULT_DEPLOY_FUEL)
+    } else {
+        (code_len as u64 * CALL_FUEL_PER_BYTE, ego_vm::types::DEFAULT_CALL_FUEL)
+    };
+    load + result.as_ref().map_or(cap, |(used, _)| *used)
+}
+
 fn env(block: &BlockRef, fuel: u64) -> ExecEnv {
-    ExecEnv { block_height: block.height, timestamp: block.timestamp, fuel, allow_transfers: false }
+    ExecEnv { block_height: block.height, timestamp: block.timestamp, fuel, allow_transfers: false, strict: strict() }
 }
 
 pub fn execute_block(base: &dyn Kv, block: &BlockRef, txs: &[LedgerTx]) -> BlockOutcome {
@@ -166,7 +197,12 @@ pub fn execute_block(base: &dyn Kv, block: &BlockRef, txs: &[LedgerTx]) -> Block
         (a.from.as_str(), a.nonce, a.hash.as_str()).cmp(&(b.from.as_str(), b.nonce, b.hash.as_str()))
     });
 
+    if strict() {
+        best_payers_first(&mut ordered);
+    }
+
     let mut ran = 0;
+    let mut work = 0u64;
     let mut refused = Vec::new();
     for tx in ordered {
         if tx.from.is_empty() || tx.from.len() > MAX_ADDR_LEN || tx.contract_addr.len() > MAX_ADDR_LEN {
@@ -181,7 +217,10 @@ pub fn execute_block(base: &dyn Kv, block: &BlockRef, txs: &[LedgerTx]) -> Block
 
         let checked = crate::ledger::check_contract_commitment(tx)
             .and_then(|()| crate::ledger::check_call_target_at(block.height, crate::ledger::CALL_TARGET_SIGNED_FROM_HEIGHT, tx));
-        let (addr, result) = if let Err(e) = checked {
+        let (addr, result) = if strict() && work >= BLOCK_FUEL {
+            let known = tx.tx_type == "call" && ov.get(&code_key(&tx.contract_addr)).is_some();
+            (if known { tx.contract_addr.clone() } else { String::new() }, Err(BLOCK_FULL.into()))
+        } else if let Err(e) = checked {
             (String::new(), Err(format!("its payload does not match what the sender signed ({e})")))
         } else if tx.tx_type == "deploy" {
             run_deploy(&mut ov, block, tx)
@@ -190,6 +229,16 @@ pub fn execute_block(base: &dyn Kv, block: &BlockRef, txs: &[LedgerTx]) -> Block
         };
 
         ran += 1;
+        if strict() {
+            let code_len = if tx.tx_type == "deploy" {
+                tx.wasm_code.len() / 2
+            } else {
+                ov.get(&code_key(&tx.contract_addr)).map_or(0, |c| c.len())
+            };
+            if !matches!(&result, Err(e) if e == BLOCK_FULL) {
+                work = work.saturating_add(work_of(tx, code_len, &result));
+            }
+        }
         if let Err(e) = &result {
             refused.push(format!("{} {} from {}: {}", tx.tx_type, short(&tx.hash), short(&tx.from), e));
         }
@@ -686,6 +735,7 @@ fn preview_env(fuel: u64) -> ExecEnv {
         timestamp: chrono::Utc::now().timestamp(),
         fuel,
         allow_transfers: false,
+        strict: strict(),
     }
 }
 
@@ -796,6 +846,31 @@ mod tests {
             call_args: args_hex,
             ..LedgerTx::default()
         }
+    }
+
+    #[test]
+    fn work_is_counted_and_the_best_payers_go_first() {
+        let mut a = call_tx("egot1a", 1, "c", "sign", "x");
+        a.fee_uegoc = 10;
+        let mut b = call_tx("egot1b", 1, "c", "sign", "x");
+        b.fee_uegoc = 600_000;
+        let mut order = vec![&a, &b];
+        best_payers_first(&mut order);
+        assert_eq!(order[0].from, "egot1b");
+        assert_eq!(work_of(&a, 100, &Ok((7, vec![]))), 100 * CALL_FUEL_PER_BYTE + 7);
+        assert_eq!(work_of(&a, 0, &Err("no".into())), ego_vm::types::DEFAULT_CALL_FUEL);
+    }
+
+    #[test]
+    fn a_block_stops_running_contracts_once_its_budget_is_used() {
+        let mut store = Store::new();
+        let deploy = deploy_tx("egot1budget", 1, &wasm());
+        let addr = deploy.contract_addr.clone();
+        apply(&mut store, 1, &[deploy]);
+        let calls: Vec<LedgerTx> = (0..150).map(|n| call_tx(&format!("egot1caller{n}"), 1, &addr, "missing", "x")).collect();
+        let out = apply(&mut store, 2, &calls);
+        let stopped = out.refused.iter().filter(|r| r.contains(BLOCK_FULL)).count();
+        assert_eq!(stopped > 0, crate::net::is_mainnet());
     }
 
     fn apply(store: &mut Store, height: u64, txs: &[LedgerTx]) -> BlockOutcome {

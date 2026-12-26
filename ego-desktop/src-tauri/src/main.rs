@@ -14,6 +14,7 @@ mod invariants;
 mod robustness;
 mod rule_switch;
 mod pool_chain;
+mod proposal_cull;
 mod claim_chain;
 mod sale_chain;
 mod game_chain;

@@ -160,6 +160,8 @@ wat = "1.219"
 wry = { path = "patches/wry" }
 libp2p-upnp = { path = "patches/libp2p-upnp" }
 libp2p-tls = { path = "patches/libp2p-tls" }
+libp2p-yamux = { path = "patches/libp2p-yamux" }
+libp2p-gossipsub = { path = "patches/libp2p-gossipsub" }
 libp2p-webrtc = { path = "patches/libp2p-webrtc" }
 webrtc-dtls = { path = "patches/webrtc-dtls" }
 

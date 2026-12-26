@@ -2557,6 +2557,12 @@ async fn emit_v2_proposal() {
 /// Build a real LedgerBlock candidate from the mempool for the v2 LIVE proposer,
 /// mirroring the inline proposer's assembly so the persisted block is fully valid.
 pub(crate) async fn build_live_candidate() -> Option<(crate::ledger::LedgerBlock, Vec<LedgerTx>)> {
+    build_checked_candidate(|_, _| Ok(())).await
+}
+
+pub(crate) async fn build_checked_candidate(
+    check: impl Fn(&crate::ledger::LedgerBlock, &[LedgerTx]) -> Result<(), String> + Send + 'static,
+) -> Option<(crate::ledger::LedgerBlock, Vec<LedgerTx>)> {
     let miner = crate::ledger::Ledger::load().address;
     if miner.is_empty() { return None; }
     let seed = get_ed25519_seed()?;
@@ -2582,17 +2588,75 @@ pub(crate) async fn build_live_candidate() -> Option<(crate::ledger::LedgerBlock
     };
 
     let drained = all_txs.clone();
-    all_txs.extend(batches);
-    let (mut block, txs) = tokio::task::spawn_blocking(move || {
-        crate::chain_db::build_block_proposal(&all_txs, &miner, &combined_ticket, poc_slot)
-    }).await.ok()?;
-    {
-        let included: std::collections::HashSet<&str> = txs.iter().map(|t| t.hash.as_str()).collect();
-        let back: Vec<LedgerTx> = drained.into_iter().filter(|t| included.contains(t.hash.as_str())).collect();
-        crate::mempool::get_mempool().requeue(back);
+    let (found, back) = tokio::task::spawn_blocking(move || {
+        let build = |users: &[LedgerTx], batches: &[LedgerTx]| {
+            let mut set = users.to_vec();
+            set.extend(batches.iter().cloned());
+            let (mut block, txs) = crate::chain_db::build_block_proposal(&set, &miner, &combined_ticket, poc_slot);
+            seal_randomness(&mut block, &seed)?;
+            Some((block, txs))
+        };
+        checked_build(all_txs, batches, build, check)
+    })
+    .await
+    .unwrap_or_else(|_| {
+        eprintln!("[Consensus] building this node's block failed");
+        (None, drained)
+    });
+    crate::mempool::get_mempool().requeue(back);
+    found
+}
+
+fn checked_build(
+    mut users: Vec<LedgerTx>,
+    batches: Vec<LedgerTx>,
+    build: impl Fn(&[LedgerTx], &[LedgerTx]) -> Option<(crate::ledger::LedgerBlock, Vec<LedgerTx>)>,
+    check: impl Fn(&crate::ledger::LedgerBlock, &[LedgerTx]) -> Result<(), String>,
+) -> (Option<(crate::ledger::LedgerBlock, Vec<LedgerTx>)>, Vec<LedgerTx>) {
+    let included = |txs: &[LedgerTx], from: Vec<LedgerTx>| -> Vec<LedgerTx> {
+        let set: std::collections::HashSet<&str> = txs.iter().map(|t| t.hash.as_str()).collect();
+        from.into_iter().filter(|t| set.contains(t.hash.as_str())).collect()
+    };
+    let Some((block, txs)) = build(&users, &batches) else { return (None, users) };
+    let Err(why) = check(&block, &txs) else {
+        let back = included(&txs, users);
+        return (Some((block, txs)), back);
+    };
+    eprintln!("[Consensus] the block built from {} waiting transactions would be refused ({why}); looking for the cause", users.len());
+    let batches = match build(&[], &batches) {
+        Some((b, t)) if check(&b, &t).is_ok() => batches,
+        _ => Vec::new(),
+    };
+    let mut best = match build(&[], &batches) {
+        Some((b, t)) if check(&b, &t).is_ok() => (b, t),
+        _ => return (None, users),
+    };
+    users.sort_by_key(|t| t.nonce);
+    let started = std::time::Instant::now();
+    let culled = crate::proposal_cull::keep_valid(
+        users,
+        |set| match build(set, &batches) {
+            Some((b, t)) if check(&b, &t).is_ok() => {
+                best = (b, t);
+                true
+            }
+            _ => false,
+        },
+        || started.elapsed().as_millis() < crate::proposal_cull::SEARCH_MS,
+    );
+    let now = chrono::Utc::now().timestamp();
+    for tx in &culled.bad {
+        eprintln!("[Consensus] dropped {} {:.14} from {:.14}: no block with it would be accepted", tx.tx_type, tx.hash, tx.from);
+        crate::proposal_cull::refuse(&tx.hash, now);
     }
+    let mut back = included(&best.1, culled.keep);
+    back.extend(culled.undecided);
+    (Some(best), back)
+}
+
+fn seal_randomness(block: &mut crate::ledger::LedgerBlock, seed: &[u8; 32]) -> Option<()> {
     if crate::chain_db::drs_active(block.height) && crate::chain_db::randao_v2_active(block.height) {
-        block.randao_reveal = crate::chain_db::randao_v2_reveal_for(&block.miner, &seed);
+        block.randao_reveal = crate::chain_db::randao_v2_reveal_for(&block.miner, seed);
     } else if crate::chain_db::drs_active(block.height) {
         let Some(sk) = BLS_SECRET_KEY.get() else {
             eprintln!("[ConsensusV2/LIVE] no BLS key loaded — cannot sign block #{}'s randomness", block.height);
@@ -2600,7 +2664,7 @@ pub(crate) async fn build_live_candidate() -> Option<(crate::ledger::LedgerBlock
         };
         block.randao_reveal = hex::encode(crate::bls_agg::bls_sign(sk, &crate::chain_db::randao_message(block.height)));
     }
-    Some((block, txs))
+    Some(())
 }
 
 pub fn register_validator_pubkey(address: &str, dilithium_pubkey_hex: &str) {
@@ -20431,6 +20495,48 @@ mod seed_peer_tests {
         let circuit = seed_peers()[0].to_string();
         assert!(!is_relay_itself(&circuit, &ids), "a cached circuit peer must still be dialled");
         assert!(!is_relay_itself("not an address", &ids));
+    }
+
+    #[test]
+    fn connections_run_on_the_current_yamux() {
+        assert!(yamux_config().is_current(), "the older version can be crashed by a remote peer");
+    }
+
+    fn waiting(hash: &str, nonce: u64) -> LedgerTx {
+        LedgerTx { hash: hash.into(), from: "egot1someone".into(), nonce, ..LedgerTx::default() }
+    }
+
+    fn plain_build(users: &[LedgerTx], batches: &[LedgerTx]) -> Option<(crate::ledger::LedgerBlock, Vec<LedgerTx>)> {
+        Some((Default::default(), users.iter().chain(batches).cloned().collect()))
+    }
+
+    #[test]
+    fn one_unacceptable_transaction_does_not_stop_the_block() {
+        let users: Vec<LedgerTx> = (1..=9).map(|n| waiting(&format!("0xcheckedbuild{n}"), n)).collect();
+        let (found, back) = checked_build(users, vec![waiting("0xbatch", 0)], plain_build, |_, t| {
+            if t.iter().any(|t| t.hash == "0xcheckedbuild4") { Err("no".into()) } else { Ok(()) }
+        });
+        let (_, txs) = found.expect("a block without the bad one");
+        assert_eq!(txs.len(), 9);
+        assert!(txs.iter().any(|t| t.hash == "0xbatch"));
+        assert_eq!(back.len(), 8);
+        assert!(back.iter().all(|t| t.hash != "0xcheckedbuild4"));
+        assert!(crate::proposal_cull::is_refused("0xcheckedbuild4", chrono::Utc::now().timestamp()));
+    }
+
+    #[test]
+    fn a_node_that_cannot_build_any_block_keeps_the_waiting_transactions() {
+        let users = vec![waiting("0xcheckedbuildkeep", 1)];
+        let (found, back) = checked_build(users, vec![], plain_build, |_, _| Err("this node is behind".into()));
+        assert!(found.is_none());
+        assert_eq!(back.len(), 1);
+        assert!(!crate::proposal_cull::is_refused("0xcheckedbuildkeep", chrono::Utc::now().timestamp()));
+    }
+
+    #[test]
+    fn a_double_vote_proof_is_not_taken_as_a_transaction() {
+        let tx = LedgerTx { tx_type: "equivocation_proof".into(), ..waiting("0xproof", 0) };
+        assert!(crate::ledger::verify_incoming_tx(&tx).is_err());
     }
 
     #[test]

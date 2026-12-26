@@ -4849,7 +4849,16 @@ pub fn build_block_proposal(txs: &[LedgerTx], miner: &str, poc_ticket: &str, poc
                 return false;
             }
         }
-        if tx.nonce == 0 { return true; }
+        if tx.nonce == 0 {
+            if crate::ledger::is_reserved_system_source(&tx.from) {
+                return true;
+            }
+            if let Err(e) = crate::ledger::verify_confirmed_tx_sig(tx) {
+                eprintln!("[TX] {:.12} Rejected: {e}", tx.hash);
+                return false;
+            }
+            return true;
+        }
         let last = *sim_nonces.entry(tx.from.clone())
             .or_insert_with(|| crate::ledger::last_confirmed_nonce(&tx.from));
         if tx.nonce <= last {

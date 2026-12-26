@@ -181,6 +181,10 @@ impl ShardedMempool {
             return Err("System txs are only valid inside verified blocks".into());
         }
 
+        if crate::proposal_cull::is_refused(&tx.hash, chrono::Utc::now().timestamp()) {
+            return Err("no block would accept this transaction".into());
+        }
+
         {
             let shard_idx = shard_for_address(&tx.from) as usize;
             if self.seen_hashes[shard_idx].lock().expect("lock poisoned").contains(&tx.hash) {

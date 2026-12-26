@@ -22,6 +22,24 @@ impl ContractState {
             .insert(key.to_string(), hex::encode(&value));
     }
 
+    pub fn cost_of(prefix: &str, key: &str, value_len: usize) -> usize {
+        prefix.len() + key.len() + value_len * 2 + 16
+    }
+
+    pub fn entry_bytes(&self, prefix: &str, key: &str) -> usize {
+        self.data
+            .get(prefix)
+            .and_then(|m| m.get(key))
+            .map_or(0, |v| Self::cost_of(prefix, key, v.len() / 2))
+    }
+
+    pub fn total_bytes(&self) -> usize {
+        self.data
+            .iter()
+            .flat_map(|(p, m)| m.iter().map(|(k, v)| Self::cost_of(p, k, v.len() / 2)))
+            .sum()
+    }
+
     pub fn del(&mut self, prefix: &str, key: &str) {
         if let Some(map) = self.data.get_mut(prefix) {
             map.remove(key);

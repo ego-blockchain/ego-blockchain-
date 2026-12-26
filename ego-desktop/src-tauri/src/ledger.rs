@@ -2083,30 +2083,8 @@ pub fn verify_incoming_tx_with_miner(tx: &LedgerTx, block_miner: &str) -> Result
         return Ok(());
     }
 
-    // ── Equivocation proof: fee/nonce/dilithium exempted, Ed25519 required ──
-    // These txs are submitted by validator nodes to record slash evidence on-chain.
-    // They must carry a valid Ed25519 sig from the detector (from = detector address),
-    // but are exempt from fee payment and nonce sequencing so evidence is never blocked.
     if tx.tx_type == "equivocation_proof" {
-        if tx.public_key_ed25519.is_empty() || tx.signature.is_empty() {
-            return Err("equivocation_proof tx missing Ed25519 pubkey/sig".to_string());
-        }
-        let pk_bytes = hex::decode(&tx.public_key_ed25519)
-            .map_err(|_| "equivocation_proof: invalid pubkey hex".to_string())?;
-        let sig_bytes = hex::decode(&tx.signature)
-            .map_err(|_| "equivocation_proof: invalid sig hex".to_string())?;
-        let pk_arr: [u8; 32] = pk_bytes.try_into()
-            .map_err(|_| "equivocation_proof: pubkey must be 32 bytes".to_string())?;
-        let sig_arr: [u8; 64] = sig_bytes.try_into()
-            .map_err(|_| "equivocation_proof: sig must be 64 bytes".to_string())?;
-        use ed25519_dalek::{Signature as DalekSig, VerifyingKey, Verifier};
-        let vk  = VerifyingKey::from_bytes(&pk_arr)
-            .map_err(|e| format!("equivocation_proof: invalid pubkey: {e}"))?;
-        let sig = DalekSig::from_bytes(&sig_arr);
-        // The signed payload is the tx hash (blake3 of proof_payload computed by submitter).
-        vk.verify(tx.hash.as_bytes(), &sig)
-            .map_err(|_| "equivocation_proof: Ed25519 sig invalid".to_string())?;
-        return Ok(());
+        return Err("double-vote proofs are not taken as transactions: no block may carry one".into());
     }
 
     // ── Fee floor ─────────────────────────────────────────────────────────
