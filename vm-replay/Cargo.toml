@@ -1,0 +1,18 @@
+[package]
+name = "vm-replay"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[features]
+strict-field = []
+
+[dependencies]
+ego-vm = { path = "../crates/ego-vm" }
+urego-compiler = { path = "../crates/urego-compiler" }
+wasm-smith = "0.243"
+arbitrary = "1"
+wat = "1.219"
+hex = "0.4"
+rayon = "1"

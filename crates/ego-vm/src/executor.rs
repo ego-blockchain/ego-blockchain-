@@ -14,7 +14,7 @@ const MAX_STORAGE_VAL_LEN: i32   = 65_536; // 64 KB
 const MAX_CROSS_CALL_FUEL: u64   = DEFAULT_CALL_FUEL;
 
 // ── Shared WASM engine + compiled-module cache ────────────────────────────────
-static WASM_ENGINE: std::sync::OnceLock<Engine> = std::sync::OnceLock::new();
+static WASM_ENGINES: [std::sync::OnceLock<Engine>; 2] = [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
 static MODULE_CACHE: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashMap<String, Module>>
 > = std::sync::OnceLock::new();
@@ -26,24 +26,27 @@ fn default_val(vt: &wasmtime::ValType) -> wasmtime::Val {
     else                { wasmtime::Val::I32(0) }
 }
 
-fn get_engine() -> &'static Engine {
-    WASM_ENGINE.get_or_init(|| {
+fn get_engine(strict: bool) -> &'static Engine {
+    WASM_ENGINES[strict as usize].get_or_init(|| {
         let mut config = Config::new();
         config.consume_fuel(true);
         config.cranelift_nan_canonicalization(true);
         config.max_wasm_stack(512 * 1024);
-        config.wasm_relaxed_simd(false);
-        config.wasm_memory64(false);
-        config.wasm_multi_memory(false);
-        config.wasm_tail_call(false);
+        if strict {
+            config.wasm_relaxed_simd(false);
+            config.wasm_memory64(false);
+            config.wasm_multi_memory(false);
+            config.wasm_tail_call(false);
+            config.wasm_threads(false);
+        }
         Engine::new(&config).expect("Wasmtime engine init failed")
     })
 }
 
 /// Returns a compiled Module for the given WASM bytes, reusing a cached
 /// version when the blake3 code-hash matches (avoids re-JIT per call).
-fn get_or_compile(wasm_bytes: &[u8]) -> Result<Module, VmError> {
-    let code_hash = hex::encode(blake3::hash(wasm_bytes).as_bytes());
+fn get_or_compile(wasm_bytes: &[u8], strict: bool) -> Result<Module, VmError> {
+    let code_hash = format!("{}{}", strict as u8, hex::encode(blake3::hash(wasm_bytes).as_bytes()));
     let cache = MODULE_CACHE
         .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
     {
@@ -51,7 +54,8 @@ fn get_or_compile(wasm_bytes: &[u8]) -> Result<Module, VmError> {
             return Ok(m.clone());
         }
     }
-    let module = Module::new(get_engine(), wasm_bytes)
+    let engine = get_engine(strict);
+    let module = if strict { Module::from_binary(engine, wasm_bytes) } else { Module::new(engine, wasm_bytes) }
         .map_err(|e| VmError::CompileError(e.to_string()))?;
     let mut held = cache.lock().unwrap_or_else(|e| e.into_inner());
     if held.len() >= MODULE_CACHE_MAX {
@@ -171,7 +175,7 @@ pub fn deploy_on(
         });
     }
 
-    let module = get_or_compile(wasm_bytes)?;
+    let module = get_or_compile(wasm_bytes, env.strict)?;
     let ctx = HostCtx::new(
         contract_addr.clone(),
         deployer_addr.to_string(),
@@ -233,7 +237,7 @@ pub fn call_on(
 ) -> Result<CallEffects, VmError> {
     let wasm_bytes = src.code(contract_addr)
         .ok_or_else(|| VmError::StorageError(format!("Code not found for {}", contract_addr)))?;
-    let module = get_or_compile(&wasm_bytes)?;
+    let module = get_or_compile(&wasm_bytes, env.strict)?;
 
     let ctx = HostCtx::new(
         contract_addr.to_string(),
@@ -261,7 +265,7 @@ pub fn call_on(
         let current_pending = std::mem::take(&mut pending);
         for cross_req in current_pending {
             let Some(cross_wasm) = src.code(&cross_req.contract_addr) else { continue };
-            let Ok(cross_module) = get_or_compile(&cross_wasm) else { continue };
+            let Ok(cross_module) = get_or_compile(&cross_wasm, env.strict) else { continue };
             let cross_state = touched.get(&cross_req.contract_addr).cloned()
                 .unwrap_or_else(|| src.state(&cross_req.contract_addr));
             let mut cross_ctx = HostCtx::new(
@@ -328,7 +332,7 @@ fn val_type_name(vt: &wasmtime::ValType) -> &'static str {
 }
 
 pub fn exported_functions(wasm_bytes: &[u8]) -> Result<Vec<String>, VmError> {
-    let module = get_or_compile(wasm_bytes)?;
+    let module = get_or_compile(wasm_bytes, false)?;
     let mut out = Vec::new();
     for export in module.exports() {
         let wasmtime::ExternType::Func(ft) = export.ty() else { continue };
@@ -351,7 +355,7 @@ pub struct Executor {
 
 impl Executor {
     pub fn new(data_dir: std::path::PathBuf) -> Result<Self, VmError> {
-        let _ = get_engine(); // ensure static engine is initialized
+        let _ = get_engine(false); // ensure static engine is initialized
         Ok(Self {
             store: StateStore::new(data_dir),
         })
@@ -415,13 +419,13 @@ fn run_entrypoint(
     args:       &[u8],
     fuel:       u64,
 ) -> Result<(HostCtx, u64, Vec<u8>), VmError> {
-    let mut store = Store::new(get_engine(), ctx);
+    let mut store = Store::new(module.engine(), ctx);
     store.set_fuel(fuel)
         .map_err(|e| VmError::ExecutionError(e.to_string()))?;
 
     store.limiter(|ctx| &mut ctx.limiter);
 
-    let linker = build_linker(get_engine())?;
+    let linker = build_linker(module.engine())?;
 
     let instance = linker.instantiate(&mut store, module)
         .map_err(|e| VmError::InstantiationError(e.to_string()))?;
@@ -508,8 +512,7 @@ fn run_entrypoint(
 }
 
 fn build_linker(engine: &Engine) -> Result<Linker<HostCtx>, VmError> {
-    let _ = engine; // use static engine
-    let mut linker = Linker::<HostCtx>::new(get_engine());
+    let mut linker = Linker::<HostCtx>::new(engine);
 
     linker.func_wrap("env", "storage_get", |mut caller: Caller<'_, HostCtx>,
         prefix_ptr: i32, prefix_len: i32,

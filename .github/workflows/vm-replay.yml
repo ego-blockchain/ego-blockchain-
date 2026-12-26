@@ -1,0 +1,45 @@
+name: Old and new contract engine give the same results
+on:
+  push:
+    branches: [vm-replay]
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-14, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/tgt
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: new
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: old
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build both
+        run: |
+          cp -r new/vm-replay old/vm-replay
+          (cd old/vm-replay && cargo build --release --target-dir "$RUNNER_TEMP/o") &
+          a=$!
+          (cd new/vm-replay && cargo build --release --features strict-field --target-dir "$RUNNER_TEMP/n") &
+          b=$!
+          wait $a; wait $b
+          grep -A1 'name = "wasmtime"' old/vm-replay/Cargo.lock new/vm-replay/Cargo.lock
+      - name: Compare
+        run: |
+          time "$RUNNER_TEMP/o/release/vm-replay" 40000 > o.txt
+          time "$RUNNER_TEMP/n/release/vm-replay" 40000 > n.txt
+          wc -l o.txt n.txt
+          echo "deploys ok: $(grep -c 'deploy ok' o.txt), calls ok: $(grep -cE ' (a|b|c) true ' o.txt), failed calls: $(grep -cE ' (a|b|c) false ' o.txt), refused: $(grep -c refused o.txt), panics: $(grep -c PANIC o.txt)"
+          grep -vE '^[rx][0-9]' o.txt | cut -c1-260
+          diff o.txt n.txt > d.txt || true
+          echo "different lines: $(grep -c '^[<>]' d.txt || true)"
+          cut -c1-400 d.txt | head -80
+          test ! -s d.txt

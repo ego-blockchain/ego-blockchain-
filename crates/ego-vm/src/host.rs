@@ -41,6 +41,14 @@ pub struct HostCtx {
     pub state_bytes: usize,
 }
 
+fn limits() -> StoreLimitsBuilder {
+    StoreLimitsBuilder::new()
+        .memory_size(MAX_MEMORY_PAGES as usize * 65536)
+        .instances(1)
+        .tables(10)
+        .memories(1)
+}
+
 impl HostCtx {
     pub fn new(
         contract_addr: String,
@@ -49,13 +57,6 @@ impl HostCtx {
         timestamp: i64,
         state: ContractState,
     ) -> Self {
-        let limiter = StoreLimitsBuilder::new()
-            .memory_size(MAX_MEMORY_PAGES as usize * 65536)
-            .instances(1)
-            .tables(10)
-            .table_elements(MAX_TABLE_ELEMENTS)
-            .memories(1)
-            .build();
         Self {
             contract_addr,
             caller,
@@ -65,7 +66,7 @@ impl HostCtx {
             events: Vec::new(),
             transfers: Vec::new(),
             host_ru: 0,
-            limiter,
+            limiter: limits().build(),
             call_depth: 0,
             pending_cross_calls: Vec::new(),
             metered: false,
@@ -78,6 +79,7 @@ impl HostCtx {
         self.metered = on;
         if on {
             self.state_bytes = self.state.total_bytes();
+            self.limiter = limits().table_elements(MAX_TABLE_ELEMENTS).build();
         }
         self
     }
