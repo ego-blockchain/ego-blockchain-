@@ -21,8 +21,14 @@ where
     }
 }
 
-pub fn provider() -> rustls::crypto::CryptoProvider {
+fn classical() -> rustls::crypto::CryptoProvider {
     let mut p = rustls::crypto::ring::default_provider();
+    p.kx_groups.sort_by_key(|g| g.name() != rustls::NamedGroup::X25519);
+    p
+}
+
+pub fn provider() -> rustls::crypto::CryptoProvider {
+    let mut p = classical();
     p.kx_groups.insert(0, &libp2p::tls::X25519_MLKEM768);
     p
 }
@@ -115,7 +121,7 @@ mod tests {
     fn the_hybrid_comes_first_and_x25519_stays() {
         let names: Vec<_> = provider().kx_groups.iter().map(|g| g.name()).collect();
         assert_eq!(names[0], rustls::NamedGroup::X25519MLKEM768);
-        assert!(names.contains(&rustls::NamedGroup::X25519));
+        assert_eq!(names[1], rustls::NamedGroup::X25519);
     }
 
     #[test]
@@ -176,7 +182,7 @@ mod tests {
         assert!(text.starts_with("HTTP/1.1 200"), "{text}");
         assert!(text.ends_with("127.0.0.1"), "{text}");
 
-        let plain = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        let plain = rustls::ClientConfig::builder_with_provider(Arc::new(classical()))
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_root_certificates({
