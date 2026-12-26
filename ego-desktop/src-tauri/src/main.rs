@@ -40,6 +40,7 @@ mod dao_chain;
 mod vault_chain;
 mod hold_chain;
 mod pq_chain;
+mod proposal_cull;
 mod pq_msg;
 mod https_pq;
 mod gateway;

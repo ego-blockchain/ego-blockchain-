@@ -1506,7 +1506,11 @@ async fn maybe_propose() {
         (d.height, d.attempt, round, d.parent_hash.clone(), d.parent_ts, d.miners.clone())
     };
     let (height, attempt, round, parent_hash, parent_ts, miners) = job;
-    let built = crate::p2p::build_live_candidate().await;
+    let to_check = miners.clone();
+    let built = crate::p2p::build_checked_candidate(move |b, t| {
+        crate::chain_db::validate_tm_block_for(b, t, parent_ts, &to_check)
+    })
+    .await;
     let checked = match built {
         Some((block, txs)) if block.height == height && block.prev_hash == parent_hash => {
             let (b, t) = (block.clone(), txs.clone());
