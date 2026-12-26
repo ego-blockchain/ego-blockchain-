@@ -16,3 +16,5 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cd vm-replay && cargo run --release --features strict-field --bin depth > d.txt && tr -d '\r' < d.txt | tr '\n' ';'
+      - if: always()
+        run: cargo test --release -p ego-vm --lib

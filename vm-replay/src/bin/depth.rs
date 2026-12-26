@@ -15,7 +15,7 @@ fn passes(src: &One, n: u32) -> bool {
     let env = ExecEnv {
         block_height: 1,
         timestamp: 1,
-        fuel: 100_000_000,
+        fuel: 1_000_000_000,
         allow_transfers: false,
         #[cfg(feature = "strict-field")]
         strict: true,
@@ -25,7 +25,7 @@ fn passes(src: &One, n: u32) -> bool {
 
 fn deepest(text: &str) -> u32 {
     let src = One(wat::parse_str(text).unwrap());
-    let (mut lo, mut hi) = (0u32, 60_000u32);
+    let (mut lo, mut hi) = (0u32, 120_000u32);
     while hi - lo > 1 {
         let mid = (lo + hi) / 2;
         if passes(&src, mid) { lo = mid } else { hi = mid }

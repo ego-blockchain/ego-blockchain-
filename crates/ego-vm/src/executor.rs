@@ -44,6 +44,7 @@ fn get_engine(strict: bool) -> &'static Engine {
             config.wasm_multi_memory(false);
             config.wasm_tail_call(false);
             config.wasm_threads(false);
+            config.max_wasm_stack(crate::depth::WASM_STACK);
         }
         Engine::new(&config).expect("Wasmtime engine init failed")
     })
@@ -85,8 +86,13 @@ fn get_or_compile(wasm_bytes: &[u8], strict: bool) -> Result<Compiled, VmError> 
         }
     }
     let engine = get_engine(strict);
-    let module = if strict { Module::from_binary(engine, wasm_bytes) } else { Module::new(engine, wasm_bytes) }
-        .map_err(|e| VmError::CompileError(e.to_string()))?;
+    let module = if strict {
+        let code = crate::depth::counted(wasm_bytes).map_err(VmError::CompileError)?;
+        Module::from_binary(engine, &code)
+    } else {
+        Module::new(engine, wasm_bytes)
+    }
+    .map_err(|e| VmError::CompileError(e.to_string()))?;
     let module = Compiled { module, shares_memory: !strict && shares_memory(wasm_bytes) };
     let mut held = cache.lock().unwrap_or_else(|e| e.into_inner());
     if held.len() >= MODULE_CACHE_MAX {
@@ -450,6 +456,27 @@ fn run_entrypoint(
     args:       &[u8],
     fuel:       u64,
 ) -> Result<(HostCtx, u64, Vec<u8>), VmError> {
+    if !ctx.metered {
+        return run_here(compiled, ctx, entrypoint, args, fuel);
+    }
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .name("contract".into())
+            .stack_size(crate::depth::THREAD_STACK)
+            .spawn_scoped(s, || run_here(compiled, ctx, entrypoint, args, fuel))
+            .expect("no thread for the contract")
+            .join()
+            .unwrap_or_else(|p| std::panic::resume_unwind(p))
+    })
+}
+
+fn run_here(
+    compiled:   &Compiled,
+    ctx:        HostCtx,
+    entrypoint: &str,
+    args:       &[u8],
+    fuel:       u64,
+) -> Result<(HostCtx, u64, Vec<u8>), VmError> {
     let module = &compiled.module;
     let strict = ctx.metered;
     let mut store = Store::new(module.engine(), ctx);
@@ -543,6 +570,12 @@ fn run_entrypoint(
 
             if e.downcast_ref::<Trap>() == Some(&Trap::OutOfFuel) {
                 return Err(VmError::FuelExhausted);
+            }
+            if strict && e.downcast_ref::<Trap>() == Some(&Trap::UnreachableCodeReached) {
+                let depth = instance.get_global(&mut store, crate::depth::COUNTER).and_then(|g| g.get(&mut store).i32());
+                if depth.is_some_and(|d| d as u32 > crate::depth::BUDGET) {
+                    return Err(VmError::ExecutionError(crate::depth::TOO_DEEP.into()));
+                }
             }
             Err(VmError::ExecutionError(reason(e, strict)))
         }
