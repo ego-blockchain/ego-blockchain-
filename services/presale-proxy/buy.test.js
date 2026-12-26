@@ -63,8 +63,8 @@ test('a card payment gives one voucher from the sale wallet, only after it is pa
   assert.strictEqual(res.json().egoc_micro, (12_500n * U).toString());
 
   res = fakeRes();
-  await buy.handle(req('POST', { usd: 100, address: to }), res, '/buy/card', parseBody);
-  assert.strictEqual(res.code, 400, 'the first checkout holds 12,500 of the 20,000 for sale');
+  await buy.handle(req('GET'), res, '/buy/config', parseBody);
+  assert.strictEqual(res.json().available_egoc, 15000, 'an unpaid checkout holds at most a quarter of the stock');
 
   res = fakeRes();
   await buy.handle(req('GET'), res, `/buy/status/${id}`, parseBody);
@@ -111,4 +111,56 @@ test('no order is taken before the mainnet starts', async () => {
   assert.strictEqual(res.code, 403);
   assert.strictEqual(calls, 0);
   delete process.env.BUY_OPENS_AT;
+});
+
+function shop(name, env, stripe) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), name));
+  process.env.SALE_SEED_HEX = '29'.repeat(32);
+  process.env.SALE_STOCK_EGOC = '4000000';
+  process.env.BUY_DATA = path.join(dir, 'buy.json');
+  process.env.BUY_OPENS_AT = '0';
+  if (env.raw !== undefined) fs.writeFileSync(process.env.BUY_DATA, env.raw);
+  if (env.cardMax) process.env.BUY_CARD_MAX_USD = env.cardMax;
+  const buy = require('./buy.js')({ stripeRequest: stripe, changenowRequest: null, cnNetwork: s => s, tiers: TIERS, launchUsd: 0.02, maxUsd: 50000 });
+  delete process.env.BUY_CARD_MAX_USD;
+  delete process.env.BUY_OPENS_AT;
+  return async (method, url, body, ip) => {
+    const res = fakeRes();
+    await buy.handle({ method, headers: { 'x-real-ip': ip || '9.9.9.9' }, socket: {}, body }, res, url, async r => r.body);
+    return res;
+  };
+}
+const TO = 'ego1yrvppacwt50e3qt5gk8zn0sv8a8da6nywcranz6y';
+
+test('unpaid orders cannot take the sale away from people who pay', async () => {
+  let n = 0;
+  const call = shop('ego-buy-hold-', {}, async () => ({ id: `cs_hold_${++n}`, url: 'https://checkout.stripe.com/x' }));
+  for (let i = 0; i < 40; i++) await call('POST', '/buy/card', { usd: 20000, address: TO }, `10.0.0.${i}`);
+  assert.strictEqual((await call('GET', '/buy/config')).json().available_egoc, 3_000_000);
+  assert.strictEqual((await call('POST', '/buy/card', { usd: 1000, address: TO }, '8.8.8.8')).code, 200);
+});
+
+test('a new order from the same place replaces its older unpaid one', async () => {
+  let n = 0;
+  const call = shop('ego-buy-same-', {}, async () => ({ id: `cs_same_${++n}`, url: 'https://checkout.stripe.com/x' }));
+  await call('POST', '/buy/card', { usd: 800, address: TO });
+  await call('POST', '/buy/card', { usd: 80, address: TO });
+  assert.strictEqual((await call('GET', '/buy/config')).json().available_egoc, 3_990_000);
+});
+
+test('cards are checked with the bank and have their own limit', async () => {
+  const sent = [];
+  const call = shop('ego-buy-card-', { cardMax: '2000' }, async (m, p, f) => { sent.push(f); return { id: 'cs_card_1', url: 'https://checkout.stripe.com/x' }; });
+  assert.strictEqual((await call('POST', '/buy/card', { usd: 2001, address: TO })).code, 400);
+  assert.strictEqual((await call('POST', '/buy/card', { usd: 2000, address: TO })).code, 200);
+  assert.strictEqual(sent.length, 1);
+  assert.strictEqual(sent[0]['payment_method_options[card][request_three_d_secure]'], 'any');
+  assert.ok(Number(sent[0].expires_at) > Date.now() / 1000 + 1800);
+});
+
+test('a damaged sales record turns Buy off instead of starting from zero', async () => {
+  const call = shop('ego-buy-broken-', { raw: '{"sold":"12' }, async () => ({ id: 'x', url: 'x' }));
+  assert.strictEqual((await call('GET', '/buy/config')).code, 503);
+  assert.strictEqual((await call('POST', '/buy/card', { usd: 100, address: TO })).code, 503);
+  assert.strictEqual(fs.readFileSync(process.env.BUY_DATA, 'utf8'), '{"sold":"12');
 });

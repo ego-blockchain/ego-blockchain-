@@ -8,6 +8,7 @@ const ADDRESS_RE = /^ego1[02-9ac-hj-np-z]{38,60}$/;
 const CARD_HOLD_MS = 2 * 3600 * 1000;
 const CRYPTO_HOLD_MS = 24 * 3600 * 1000;
 const CHECKOUTS_PER_HOUR = 20;
+const UNPAID_SHARE = 4n;
 
 function microUsd(price) {
   return BigInt(Math.round(price * 1_000_000));
@@ -63,8 +64,10 @@ function loadState(file) {
   try {
     const s = JSON.parse(fs.readFileSync(file, 'utf8'));
     return { sold: BigInt(s.sold || '0'), payments: s.payments || {} };
-  } catch {
-    return { sold: 0n, payments: {} };
+  } catch (e) {
+    if (e.code === 'ENOENT') return { sold: 0n, payments: {} };
+    console.error(`Buy: ${file} cannot be read (${e.message}). Buy stays off until it is repaired.`);
+    return null;
   }
 }
 
@@ -87,8 +90,11 @@ module.exports = function buyRoutes(opts) {
   const ladder = priceLadder(tiers, launchUsd);
   const signer = seedHex ? require('./sale-signer.cjs') : null;
   const saleAddress = signer ? signer.saleAddress(seedHex) : '';
-  const state = loadState(dataFile);
+  const loaded = loadState(dataFile);
+  const state = loaded || { sold: 0n, payments: {} };
+  const cardMaxUsd = Math.min(maxUsd, Number(process.env.BUY_CARD_MAX_USD) || maxUsd);
   const recent = new Map();
+  const lastOrder = new Map();
 
   if (!signer) console.warn('WARNING: SALE_SEED_HEX not set — /buy/* is off.');
   else console.log(`Buy: sale wallet ${saleAddress}, stock ${stock / UEGOC} EGOC, sold ${state.sold / UEGOC} EGOC`);
@@ -98,7 +104,16 @@ module.exports = function buyRoutes(opts) {
     for (const p of Object.values(state.payments)) {
       if (p.status === 'pending' && now < p.hold_until) r += BigInt(p.egoc_micro);
     }
-    return r;
+    const most = (stock - state.sold) / UNPAID_SHARE;
+    return r > most ? (most > 0n ? most : 0n) : r;
+  }
+
+  function hold(ip, payment, now) {
+    const before = state.payments[lastOrder.get(ip)];
+    if (before && before.status === 'pending' && before.hold_until > now) before.hold_until = now;
+    lastOrder.set(ip, payment.id);
+    state.payments[payment.id] = payment;
+    saveState(dataFile, state);
   }
 
   function available(now) {
@@ -144,6 +159,7 @@ module.exports = function buyRoutes(opts) {
       available_egoc: Number(available(now) / UEGOC),
       min_usd: 10,
       max_usd: maxUsd,
+      card_max_usd: cardMaxUsd,
       open: now >= opensAt,
       opens_at: Math.floor(opensAt / 1000),
       card: true,
@@ -169,7 +185,7 @@ module.exports = function buyRoutes(opts) {
   async function handle(req, res, url, parseBody) {
     if (!url.startsWith('/buy/')) return false;
     const now = Date.now();
-    if (!signer) {
+    if (!signer || !loaded) {
       send(res, 503, { error: 'Buy is not open yet' });
       return true;
     }
@@ -204,6 +220,7 @@ module.exports = function buyRoutes(opts) {
       if (limited(ip, now)) return send(res, 429, { error: 'Too many checkouts, try again in an hour' }), true;
       const q = prepare(await parseBody(req), now);
       if (q.error) return send(res, 400, { error: q.error }), true;
+      if (q.usd > cardMaxUsd) return send(res, 400, { error: `The maximum by card is $${cardMaxUsd}. Pay with crypto for more.` }), true;
       const egocWhole = Number(q.egoc / UEGOC);
       const session = await stripeRequest('POST', '/v1/checkout/sessions', {
         'mode': 'payment',
@@ -212,6 +229,8 @@ module.exports = function buyRoutes(opts) {
         'line_items[0][price_data][unit_amount]': String(Math.round(q.usd * 100)),
         'line_items[0][quantity]': '1',
         'payment_method_types[0]': 'card',
+        'payment_method_options[card][request_three_d_secure]': 'any',
+        'expires_at': String(Math.floor((now + CARD_HOLD_MS) / 1000)),
         'success_url': successUrl,
         'cancel_url': cancelUrl,
         'metadata[egoc_micro]': q.egoc.toString(),
@@ -219,7 +238,7 @@ module.exports = function buyRoutes(opts) {
         'metadata[round]': 'ego-buy',
       });
       if (session.error) return send(res, 400, { error: session.error.message }), true;
-      state.payments[session.id] = {
+      hold(ip, {
         id: session.id,
         method: 'card',
         address: q.address,
@@ -228,8 +247,7 @@ module.exports = function buyRoutes(opts) {
         status: 'pending',
         created: now,
         hold_until: now + CARD_HOLD_MS,
-      };
-      saveState(dataFile, state);
+      }, now);
       send(res, 200, { payment_id: session.id, checkout_url: session.url, egoc_micro: q.egoc.toString(), usd: q.usd });
       return true;
     }
@@ -260,7 +278,7 @@ module.exports = function buyRoutes(opts) {
       });
       if (created.error || !created.id) return send(res, 400, { error: created.message || 'The swap could not be created' }), true;
       const id = 'cn_' + created.id;
-      state.payments[id] = {
+      hold(ip, {
         id,
         method: 'crypto',
         cn_id: created.id,
@@ -273,8 +291,7 @@ module.exports = function buyRoutes(opts) {
         status: 'pending',
         created: now,
         hold_until: now + CRYPTO_HOLD_MS,
-      };
-      saveState(dataFile, state);
+      }, now);
       send(res, 200, {
         payment_id: id,
         deposit_address: created.payinAddress || '',

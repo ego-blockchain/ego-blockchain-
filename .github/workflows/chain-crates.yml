@@ -1,0 +1,26 @@
+name: Contract engine and keys
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [mainnet]
+    paths:
+      - 'crates/ego-vm/**'
+      - 'crates/ego-core/**'
+      - 'crates/ego-wallet-core/**'
+      - '.github/workflows/chain-crates.yml'
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [ego-vm, ego-core, ego-wallet-core]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.crate }}
+      - run: cargo test --release -p ${{ matrix.crate }}
