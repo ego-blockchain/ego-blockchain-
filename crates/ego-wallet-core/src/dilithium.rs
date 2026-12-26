@@ -3,11 +3,11 @@
 //! the same 24 words pin the same Dilithium key on either side.
 
 use blake2::{Blake2s256, Digest};
-use ml_dsa::{KeyGen, KeyPair, MlDsa44};
+use ml_dsa::{ExpandedSigningKey, MlDsa44};
 
 const WALLET_TAG: &[u8] = b"ego/ml-dsa-44/wallet/v1";
 
-fn keypair(seed: &[u8]) -> Result<KeyPair<MlDsa44>, String> {
+fn keypair(seed: &[u8]) -> Result<ExpandedSigningKey<MlDsa44>, String> {
     if seed.len() != 32 {
         return Err("The seed must be 32 bytes.".into());
     }
@@ -15,7 +15,7 @@ fn keypair(seed: &[u8]) -> Result<KeyPair<MlDsa44>, String> {
     h.update(WALLET_TAG);
     h.update(seed);
     let xi: [u8; 32] = h.finalize().into();
-    Ok(MlDsa44::key_gen_internal(&xi.into()))
+    Ok(ExpandedSigningKey::from_seed(&xi.into()))
 }
 
 /// The encoded ML-DSA-44 public key (1312 bytes).
@@ -27,25 +27,22 @@ pub fn public_key(seed: &[u8]) -> Result<Vec<u8>, String> {
 /// as Ego Desktop signs transactions.
 pub fn sign(seed: &[u8], message: &[u8]) -> Result<Vec<u8>, String> {
     let sig = keypair(seed)?
-        .signing_key()
         .sign_deterministic(message, &[])
         .map_err(|_| "Dilithium signing failed.".to_string())?;
     Ok(sig.encode().to_vec())
 }
 
 pub fn verify(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
-    use ml_dsa::signature::Verifier;
     use ml_dsa::{EncodedSignature, EncodedVerifyingKey, Signature, VerifyingKey};
     let Ok(pk) = EncodedVerifyingKey::<MlDsa44>::try_from(public_key) else { return false };
     let Ok(sig) = EncodedSignature::<MlDsa44>::try_from(signature) else { return false };
     let Some(sig) = Signature::<MlDsa44>::decode(&sig) else { return false };
-    VerifyingKey::<MlDsa44>::decode(&pk).verify(message, &sig).is_ok()
+    VerifyingKey::<MlDsa44>::decode(&pk).verify_with_context(message, &[], &sig)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ml_dsa::signature::Verifier;
     use ml_dsa::{EncodedSignature, EncodedVerifyingKey, Signature, VerifyingKey};
 
     #[test]
@@ -57,8 +54,8 @@ mod tests {
         assert_eq!(sig, sign(&seed, b"ego/tx/v3:hello").unwrap());
         let vk = VerifyingKey::<MlDsa44>::decode(&EncodedVerifyingKey::<MlDsa44>::try_from(pk.as_slice()).unwrap());
         let s = Signature::<MlDsa44>::decode(&EncodedSignature::<MlDsa44>::try_from(sig.as_slice()).unwrap()).unwrap();
-        assert!(vk.verify(b"ego/tx/v3:hello", &s).is_ok());
-        assert!(vk.verify(b"ego/tx/v3:other", &s).is_err());
+        assert!(vk.verify_with_context(b"ego/tx/v3:hello", &[], &s));
+        assert!(!vk.verify_with_context(b"ego/tx/v3:other", &[], &s));
         assert_ne!(pk, public_key(&[8u8; 32]).unwrap());
         assert!(public_key(&[0u8; 31]).is_err());
     }

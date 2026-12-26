@@ -20110,6 +20110,11 @@ mod seed_peer_tests {
     }
 
     #[test]
+    fn connections_run_on_the_current_yamux() {
+        assert!(yamux_config().is_current(), "the older version can be crashed by a remote peer");
+    }
+
+    #[test]
     fn a_double_vote_proof_is_not_taken_as_a_transaction() {
         let tx = LedgerTx { tx_type: "equivocation_proof".into(), ..waiting("0xproof", 0) };
         assert!(crate::ledger::verify_incoming_tx(&tx).is_err());

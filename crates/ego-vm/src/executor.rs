@@ -14,7 +14,7 @@ const MAX_STORAGE_VAL_LEN: i32   = 65_536; // 64 KB
 const MAX_CROSS_CALL_FUEL: u64   = DEFAULT_CALL_FUEL;
 
 // ── Shared WASM engine + compiled-module cache ────────────────────────────────
-static WASM_ENGINE: std::sync::OnceLock<Engine> = std::sync::OnceLock::new();
+static WASM_ENGINES: [std::sync::OnceLock<Engine>; 2] = [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
 static MODULE_CACHE: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashMap<String, Module>>
 > = std::sync::OnceLock::new();
@@ -26,31 +26,87 @@ fn default_val(vt: &wasmtime::ValType) -> wasmtime::Val {
     else                { wasmtime::Val::I32(0) }
 }
 
-fn get_engine() -> &'static Engine {
-    WASM_ENGINE.get_or_init(|| {
+fn get_engine(strict: bool) -> &'static Engine {
+    WASM_ENGINES[strict as usize].get_or_init(|| {
         let mut config = Config::new();
         config.consume_fuel(true);
         config.cranelift_nan_canonicalization(true);
         config.max_wasm_stack(512 * 1024);
+        if strict {
+            config.wasm_relaxed_simd(false);
+            config.wasm_memory64(false);
+            config.wasm_multi_memory(false);
+            config.wasm_tail_call(false);
+            config.wasm_threads(false);
+        }
         Engine::new(&config).expect("Wasmtime engine init failed")
     })
 }
 
 /// Returns a compiled Module for the given WASM bytes, reusing a cached
 /// version when the blake3 code-hash matches (avoids re-JIT per call).
-fn get_or_compile(wasm_bytes: &[u8]) -> Result<Module, VmError> {
-    let code_hash = hex::encode(blake3::hash(wasm_bytes).as_bytes());
+fn get_or_compile(wasm_bytes: &[u8], strict: bool) -> Result<Module, VmError> {
+    let code_hash = format!("{}{}", strict as u8, hex::encode(blake3::hash(wasm_bytes).as_bytes()));
     let cache = MODULE_CACHE
         .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
     {
-        if let Some(m) = cache.lock().unwrap().get(&code_hash) {
+        if let Some(m) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&code_hash) {
             return Ok(m.clone());
         }
     }
-    let module = Module::new(get_engine(), wasm_bytes)
+    let engine = get_engine(strict);
+    let module = if strict { Module::from_binary(engine, wasm_bytes) } else { Module::new(engine, wasm_bytes) }
         .map_err(|e| VmError::CompileError(e.to_string()))?;
-    cache.lock().unwrap().insert(code_hash, module.clone());
+    let mut held = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if held.len() >= MODULE_CACHE_MAX {
+        held.clear();
+    }
+    held.insert(code_hash, module.clone());
     Ok(module)
+}
+
+const MODULE_CACHE_MAX: usize = 256;
+
+fn pay(caller: &mut Caller<'_, HostCtx>, base: u64, lens: &[i32]) -> bool {
+    let bytes: u64 = lens.iter().map(|n| (*n).max(0) as u64).sum();
+    let ctx = caller.data_mut();
+    ctx.host_ru += base;
+    if !ctx.metered {
+        return true;
+    }
+    if ctx.halted.is_some() {
+        return false;
+    }
+    let left = caller.get_fuel().unwrap_or(0);
+    match left.checked_sub(base.saturating_add(bytes)) {
+        Some(rest) if rest > 0 => caller.set_fuel(rest).is_ok(),
+        _ => {
+            halt(caller, OUT_OF_FUEL);
+            false
+        }
+    }
+}
+
+const OUT_OF_FUEL: &str = "Fuel exhausted";
+pub const STORAGE_FULL: &str = "this contract's storage is full";
+
+fn halt(caller: &mut Caller<'_, HostCtx>, why: &'static str) {
+    caller.data_mut().halted = Some(why);
+    let _ = caller.set_fuel(0);
+}
+
+fn put(caller: &mut Caller<'_, HostCtx>, prefix: &str, key: &str, value: Vec<u8>) {
+    let ctx = caller.data_mut();
+    if ctx.metered {
+        let before = ctx.state.entry_bytes(prefix, key);
+        let after = ctx.state_bytes - before.min(ctx.state_bytes) + ContractState::cost_of(prefix, key, value.len());
+        if after > MAX_STATE_BYTES {
+            halt(caller, STORAGE_FULL);
+            return;
+        }
+        ctx.state_bytes = after;
+    }
+    ctx.state.set(prefix, key, value);
 }
 
 pub const TRANSFERS_DISABLED: &str =
@@ -62,6 +118,7 @@ pub struct ExecEnv {
     pub timestamp:       i64,
     pub fuel:            u64,
     pub allow_transfers: bool,
+    pub strict:          bool,
 }
 
 #[derive(Debug, Clone)]
@@ -118,14 +175,14 @@ pub fn deploy_on(
         });
     }
 
-    let module = get_or_compile(wasm_bytes)?;
+    let module = get_or_compile(wasm_bytes, env.strict)?;
     let ctx = HostCtx::new(
         contract_addr.clone(),
         deployer_addr.to_string(),
         env.block_height,
         env.timestamp,
         ContractState::default(),
-    );
+    ).metered(env.strict);
     let (ctx_out, ru_used, _) = run_entrypoint(&module, ctx, "init", init_args, env.fuel)?;
 
     if !env.allow_transfers && !ctx_out.transfers.is_empty() {
@@ -180,7 +237,7 @@ pub fn call_on(
 ) -> Result<CallEffects, VmError> {
     let wasm_bytes = src.code(contract_addr)
         .ok_or_else(|| VmError::StorageError(format!("Code not found for {}", contract_addr)))?;
-    let module = get_or_compile(&wasm_bytes)?;
+    let module = get_or_compile(&wasm_bytes, env.strict)?;
 
     let ctx = HostCtx::new(
         contract_addr.to_string(),
@@ -188,11 +245,11 @@ pub fn call_on(
         env.block_height,
         env.timestamp,
         src.state(contract_addr),
-    );
+    ).metered(env.strict);
 
     let (ctx_out, ru_used, return_val) = match run_entrypoint(&module, ctx, entrypoint, args, env.fuel) {
         Ok(out) => out,
-        Err(VmError::FuelExhausted) => return Ok(failed_call(env.fuel, "Fuel exhausted".into())),
+        Err(VmError::FuelExhausted) => return Ok(failed_call(env.fuel, OUT_OF_FUEL.into())),
         Err(e) => return Ok(failed_call(0, e.to_string())),
     };
 
@@ -208,7 +265,7 @@ pub fn call_on(
         let current_pending = std::mem::take(&mut pending);
         for cross_req in current_pending {
             let Some(cross_wasm) = src.code(&cross_req.contract_addr) else { continue };
-            let Ok(cross_module) = get_or_compile(&cross_wasm) else { continue };
+            let Ok(cross_module) = get_or_compile(&cross_wasm, env.strict) else { continue };
             let cross_state = touched.get(&cross_req.contract_addr).cloned()
                 .unwrap_or_else(|| src.state(&cross_req.contract_addr));
             let mut cross_ctx = HostCtx::new(
@@ -217,17 +274,28 @@ pub fn call_on(
                 env.block_height,
                 env.timestamp,
                 cross_state,
-            );
+            ).metered(env.strict);
             cross_ctx.call_depth = depth;
-            let cross_fuel = cross_req.fuel.min(MAX_CROSS_CALL_FUEL);
+            let mut cross_fuel = cross_req.fuel.min(MAX_CROSS_CALL_FUEL);
+            if env.strict {
+                let left = env.fuel.saturating_sub(all_ru);
+                if left == 0 {
+                    return Ok(failed_call(env.fuel, OUT_OF_FUEL.into()));
+                }
+                cross_fuel = cross_fuel.min(left);
+            }
 
-            if let Ok((cross_out, cross_ru, _)) = run_entrypoint(
+            let ran = run_entrypoint(
                 &cross_module,
                 cross_ctx,
                 &cross_req.entrypoint,
                 &cross_req.args,
                 cross_fuel,
-            ) {
+            );
+            if env.strict && ran.is_err() {
+                all_ru += cross_fuel;
+            }
+            if let Ok((cross_out, cross_ru, _)) = ran {
                 all_events.extend(cross_out.events);
                 all_transfers.extend(cross_out.transfers);
                 all_ru += cross_ru;
@@ -264,7 +332,7 @@ fn val_type_name(vt: &wasmtime::ValType) -> &'static str {
 }
 
 pub fn exported_functions(wasm_bytes: &[u8]) -> Result<Vec<String>, VmError> {
-    let module = get_or_compile(wasm_bytes)?;
+    let module = get_or_compile(wasm_bytes, false)?;
     let mut out = Vec::new();
     for export in module.exports() {
         let wasmtime::ExternType::Func(ft) = export.ty() else { continue };
@@ -287,7 +355,7 @@ pub struct Executor {
 
 impl Executor {
     pub fn new(data_dir: std::path::PathBuf) -> Result<Self, VmError> {
-        let _ = get_engine(); // ensure static engine is initialized
+        let _ = get_engine(false); // ensure static engine is initialized
         Ok(Self {
             store: StateStore::new(data_dir),
         })
@@ -302,7 +370,7 @@ impl Executor {
         timestamp:     i64,
         fuel:          u64,
     ) -> Result<DeployResult, VmError> {
-        let env = ExecEnv { block_height, timestamp, fuel, allow_transfers: true };
+        let env = ExecEnv { block_height, timestamp, fuel, allow_transfers: true, strict: false };
         let fx = deploy_on(&self.store, wasm_bytes, deployer_addr, init_args, env)?;
         if !fx.existed {
             let addr = &fx.result.contract_address;
@@ -325,7 +393,7 @@ impl Executor {
         timestamp:     i64,
         fuel:          u64,
     ) -> Result<CallResult, VmError> {
-        let env = ExecEnv { block_height, timestamp, fuel, allow_transfers: true };
+        let env = ExecEnv { block_height, timestamp, fuel, allow_transfers: true, strict: false };
         let fx = call_on(&self.store, contract_addr, caller_addr, entrypoint, args, env)?;
         for (addr, state) in &fx.states {
             self.store.save_state(addr, state)?;
@@ -351,13 +419,13 @@ fn run_entrypoint(
     args:       &[u8],
     fuel:       u64,
 ) -> Result<(HostCtx, u64, Vec<u8>), VmError> {
-    let mut store = Store::new(get_engine(), ctx);
+    let mut store = Store::new(module.engine(), ctx);
     store.set_fuel(fuel)
         .map_err(|e| VmError::ExecutionError(e.to_string()))?;
 
     store.limiter(|ctx| &mut ctx.limiter);
 
-    let linker = build_linker(get_engine())?;
+    let linker = build_linker(module.engine())?;
 
     let instance = linker.instantiate(&mut store, module)
         .map_err(|e| VmError::InstantiationError(e.to_string()))?;
@@ -422,6 +490,12 @@ fn run_entrypoint(
     let fuel_remaining = store.get_fuel().unwrap_or(0);
     let ru_used = fuel.saturating_sub(fuel_remaining);
 
+    match store.data().halted {
+        Some(OUT_OF_FUEL) => return Err(VmError::FuelExhausted),
+        Some(why) => return Err(VmError::ExecutionError(why.into())),
+        None => {}
+    }
+
     match result {
         Ok(_) => {
             let ctx_out = store.into_data();
@@ -438,19 +512,18 @@ fn run_entrypoint(
 }
 
 fn build_linker(engine: &Engine) -> Result<Linker<HostCtx>, VmError> {
-    let _ = engine; // use static engine
-    let mut linker = Linker::<HostCtx>::new(get_engine());
+    let mut linker = Linker::<HostCtx>::new(engine);
 
     linker.func_wrap("env", "storage_get", |mut caller: Caller<'_, HostCtx>,
         prefix_ptr: i32, prefix_len: i32,
         key_ptr: i32, key_len: i32,
         out_ptr: i32|
     -> i32 {
-        caller.data_mut().host_ru += ru_cost::STORAGE_GET;
+        if !pay(&mut caller, ru_cost::STORAGE_GET, &[prefix_len, key_len]) { return Default::default(); }
         let mem = match caller.get_export("memory").and_then(|e| e.into_memory()) {
             Some(m) => m, None => return -1,
         };
-        let data = mem.data(&caller).to_vec();
+        let data = mem.data(&caller);
         let prefix = match read_str(&data, prefix_ptr, prefix_len) {
             Some(s) => s, None => return -1,
         };
@@ -460,8 +533,8 @@ fn build_linker(engine: &Engine) -> Result<Linker<HostCtx>, VmError> {
         match caller.data().state.get(&prefix, &key) {
             Some(val) => {
                 let len = val.len() as i32;
-                let mem_mut = caller.get_export("memory").and_then(|e| e.into_memory()).unwrap();
-                let _ = mem_mut.write(&mut caller, out_ptr as usize, &val);
+                if !pay(&mut caller, 0, &[len]) { return Default::default(); }
+                let _ = mem.write(&mut caller, out_ptr as usize, &val);
                 len
             }
             None => -1,
@@ -478,29 +551,31 @@ fn build_linker(engine: &Engine) -> Result<Linker<HostCtx>, VmError> {
         if prefix_len < 0 || prefix_len > MAX_STORAGE_KEY_LEN { return; }
         if key_len    < 0 || key_len    > MAX_STORAGE_KEY_LEN { return; }
         if val_len    < 0 || val_len    > MAX_STORAGE_VAL_LEN { return; }
-        caller.data_mut().host_ru += ru_cost::STORAGE_SET;
+        if !pay(&mut caller, ru_cost::STORAGE_SET, &[prefix_len, key_len, val_len]) { return Default::default(); }
         let mem = match caller.get_export("memory").and_then(|e| e.into_memory()) {
             Some(m) => m, None => return,
         };
-        let data = mem.data(&caller).to_vec();
+        let data = mem.data(&caller);
         let prefix = match read_str(&data, prefix_ptr, prefix_len) { Some(s) => s, None => return };
         let key    = match read_str(&data, key_ptr,    key_len)    { Some(s) => s, None => return };
         let val    = read_bytes(&data, val_ptr, val_len).unwrap_or_default();
-        caller.data_mut().state.set(&prefix, &key, val);
+        put(&mut caller, &prefix, &key, val);
     }).map_err(|e| VmError::ExecutionError(e.to_string()))?;
 
     linker.func_wrap("env", "storage_del", |mut caller: Caller<'_, HostCtx>,
         prefix_ptr: i32, prefix_len: i32,
         key_ptr: i32, key_len: i32|
     {
-        caller.data_mut().host_ru += ru_cost::STORAGE_DEL;
+        if !pay(&mut caller, ru_cost::STORAGE_DEL, &[prefix_len, key_len]) { return Default::default(); }
         let mem = match caller.get_export("memory").and_then(|e| e.into_memory()) {
             Some(m) => m, None => return,
         };
-        let data = mem.data(&caller).to_vec();
+        let data = mem.data(&caller);
         let prefix = match read_str(&data, prefix_ptr, prefix_len) { Some(s) => s, None => return };
         let key    = match read_str(&data, key_ptr,    key_len)    { Some(s) => s, None => return };
-        caller.data_mut().state.del(&prefix, &key);
+        let ctx = caller.data_mut();
+        ctx.state_bytes = ctx.state_bytes.saturating_sub(ctx.state.entry_bytes(&prefix, &key));
+        ctx.state.del(&prefix, &key);
     }).map_err(|e| VmError::ExecutionError(e.to_string()))?;
 
     // ── events.emit(topic_ptr, topic_len, payload_ptr, payload_len) ──
@@ -508,11 +583,11 @@ fn build_linker(engine: &Engine) -> Result<Linker<HostCtx>, VmError> {
         topic_ptr: i32, topic_len: i32,
         payload_ptr: i32, payload_len: i32|
     {
-        caller.data_mut().host_ru += ru_cost::EVENTS_EMIT;
+        if !pay(&mut caller, ru_cost::EVENTS_EMIT, &[topic_len, payload_len]) { return Default::default(); }
         let mem = match caller.get_export("memory").and_then(|e| e.into_memory()) {
             Some(m) => m, None => return,
         };
-        let data = mem.data(&caller).to_vec();
+        let data = mem.data(&caller);
         let topic   = read_str(&data, topic_ptr, topic_len).unwrap_or_default();
         let payload = read_bytes(&data, payload_ptr, payload_len).unwrap_or_default();
         let ctx = caller.data_mut();
@@ -528,24 +603,23 @@ fn build_linker(engine: &Engine) -> Result<Linker<HostCtx>, VmError> {
     linker.func_wrap("env", "blake3_hash", |mut caller: Caller<'_, HostCtx>,
         data_ptr: i32, data_len: i32, out_ptr: i32|
     {
-        caller.data_mut().host_ru += ru_cost::BLAKE3;
+        if !pay(&mut caller, ru_cost::BLAKE3, &[data_len]) { return Default::default(); }
         let mem = match caller.get_export("memory").and_then(|e| e.into_memory()) {
             Some(m) => m, None => return,
         };
-        let raw = mem.data(&caller).to_vec();
+        let raw = mem.data(&caller);
         let input = read_bytes(&raw, data_ptr, data_len).unwrap_or_default();
         let hash = blake3::hash(&input);
-        let mem2 = caller.get_export("memory").and_then(|e| e.into_memory()).unwrap();
-        let _ = mem2.write(&mut caller, out_ptr as usize, hash.as_bytes());
+        let _ = mem.write(&mut caller, out_ptr as usize, hash.as_bytes());
     }).map_err(|e| VmError::ExecutionError(e.to_string()))?;
 
     // ── sys.caller(out_ptr) → i32 (len) — writes caller address string ──
     linker.func_wrap("env", "sys_caller", |mut caller: Caller<'_, HostCtx>, out_ptr: i32| -> i32 {
-        caller.data_mut().host_ru += ru_cost::SYSVAR;
+        if !pay(&mut caller, ru_cost::SYSVAR, &[]) { return Default::default(); }
         let addr = caller.data().caller.clone();
         let bytes = addr.as_bytes().to_vec();
         let len = bytes.len() as i32;
-        let mem = caller.get_export("memory").and_then(|e| e.into_memory()).unwrap();
+        let Some(mem) = caller.get_export("memory").and_then(|e| e.into_memory()) else { return -1 };
         let _ = mem.write(&mut caller, out_ptr as usize, &bytes);
         len
     }).map_err(|e| VmError::ExecutionError(e.to_string()))?;
@@ -560,11 +634,11 @@ fn build_linker(engine: &Engine) -> Result<Linker<HostCtx>, VmError> {
     }).map_err(|e| VmError::ExecutionError(e.to_string()))?;
 
     linker.func_wrap("env", "sys_contract_addr", |mut caller: Caller<'_, HostCtx>, out_ptr: i32| -> i32 {
-        caller.data_mut().host_ru += ru_cost::SYSVAR;
+        if !pay(&mut caller, ru_cost::SYSVAR, &[]) { return Default::default(); }
         let addr = caller.data().contract_addr.clone();
         let bytes = addr.as_bytes().to_vec();
         let len = bytes.len() as i32;
-        let mem = caller.get_export("memory").and_then(|e| e.into_memory()).unwrap();
+        let Some(mem) = caller.get_export("memory").and_then(|e| e.into_memory()) else { return -1 };
         let _ = mem.write(&mut caller, out_ptr as usize, &bytes);
         len
     }).map_err(|e| VmError::ExecutionError(e.to_string()))?;
@@ -573,11 +647,11 @@ fn build_linker(engine: &Engine) -> Result<Linker<HostCtx>, VmError> {
     linker.func_wrap("env", "egoc_transfer", |mut caller: Caller<'_, HostCtx>,
         to_ptr: i32, to_len: i32, amount: i64|
     {
-        caller.data_mut().host_ru += ru_cost::EGOC_TRANSFER;
+        if !pay(&mut caller, ru_cost::EGOC_TRANSFER, &[to_len]) { return Default::default(); }
         let mem = match caller.get_export("memory").and_then(|e| e.into_memory()) {
             Some(m) => m, None => return,
         };
-        let data = mem.data(&caller).to_vec();
+        let data = mem.data(&caller);
         let to = read_str(&data, to_ptr, to_len).unwrap_or_default();
         if !to.is_empty() && amount > 0 {
             caller.data_mut().transfers.push((to, amount as u64));
@@ -610,11 +684,11 @@ fn build_linker(engine: &Engine) -> Result<Linker<HostCtx>, VmError> {
         to_ptr:   i32, to_len:   i32,
         amount_lo: i64, amount_hi: i64|
     {
-        caller.data_mut().host_ru += ru_cost::EGO20_EMIT_EVENT;
+        if !pay(&mut caller, ru_cost::EGO20_EMIT_EVENT, &[from_len, to_len]) { return Default::default(); }
         let mem = match caller.get_export("memory").and_then(|e| e.into_memory()) {
             Some(m) => m, None => return,
         };
-        let data = mem.data(&caller).to_vec();
+        let data = mem.data(&caller);
         let from   = read_str(&data, from_ptr, from_len).unwrap_or_default();
         let to     = read_str(&data, to_ptr, to_len).unwrap_or_default();
         let amount = ((amount_hi as u128) << 64) | (amount_lo as u64 as u128);
@@ -634,11 +708,11 @@ fn build_linker(engine: &Engine) -> Result<Linker<HostCtx>, VmError> {
         spender_ptr: i32, spender_len: i32,
         amount_lo: i64, amount_hi: i64|
     {
-        caller.data_mut().host_ru += ru_cost::EGO20_EMIT_EVENT;
+        if !pay(&mut caller, ru_cost::EGO20_EMIT_EVENT, &[owner_len, spender_len]) { return Default::default(); }
         let mem = match caller.get_export("memory").and_then(|e| e.into_memory()) {
             Some(m) => m, None => return,
         };
-        let data    = mem.data(&caller).to_vec();
+        let data    = mem.data(&caller);
         let owner   = read_str(&data, owner_ptr, owner_len).unwrap_or_default();
         let spender = read_str(&data, spender_ptr, spender_len).unwrap_or_default();
         let amount  = ((amount_hi as u128) << 64) | (amount_lo as u64 as u128);
@@ -660,11 +734,11 @@ fn build_linker(engine: &Engine) -> Result<Linker<HostCtx>, VmError> {
     linker.func_wrap("env", "ego20_balance_get", |mut caller: Caller<'_, HostCtx>,
         addr_ptr: i32, addr_len: i32|
     -> i64 {
-        caller.data_mut().host_ru += ru_cost::STORAGE_GET;
+        if !pay(&mut caller, ru_cost::STORAGE_GET, &[addr_len]) { return Default::default(); }
         let mem = match caller.get_export("memory").and_then(|e| e.into_memory()) {
             Some(m) => m, None => return 0,
         };
-        let data = mem.data(&caller).to_vec();
+        let data = mem.data(&caller);
         let addr = match read_str(&data, addr_ptr, addr_len) { Some(s) => s, None => return 0 };
         match caller.data().state.get("ego20:bal", &addr) {
             Some(v) if v.len() == 16 => {
@@ -678,11 +752,11 @@ fn build_linker(engine: &Engine) -> Result<Linker<HostCtx>, VmError> {
     linker.func_wrap("env", "ego20_balance_get_hi", |mut caller: Caller<'_, HostCtx>,
         addr_ptr: i32, addr_len: i32|
     -> i64 {
-        caller.data_mut().host_ru += ru_cost::STORAGE_GET;
+        if !pay(&mut caller, ru_cost::STORAGE_GET, &[addr_len]) { return Default::default(); }
         let mem = match caller.get_export("memory").and_then(|e| e.into_memory()) {
             Some(m) => m, None => return 0,
         };
-        let data = mem.data(&caller).to_vec();
+        let data = mem.data(&caller);
         let addr = match read_str(&data, addr_ptr, addr_len) { Some(s) => s, None => return 0 };
         match caller.data().state.get("ego20:bal", &addr) {
             Some(v) if v.len() == 16 => {
@@ -699,29 +773,29 @@ fn build_linker(engine: &Engine) -> Result<Linker<HostCtx>, VmError> {
         addr_ptr: i32, addr_len: i32,
         amount_lo: i64, amount_hi: i64|
     {
-        caller.data_mut().host_ru += ru_cost::STORAGE_SET;
+        if !pay(&mut caller, ru_cost::STORAGE_SET, &[addr_len]) { return Default::default(); }
         let mem = match caller.get_export("memory").and_then(|e| e.into_memory()) {
             Some(m) => m, None => return,
         };
-        let data = mem.data(&caller).to_vec();
+        let data = mem.data(&caller);
         let addr = match read_str(&data, addr_ptr, addr_len) { Some(s) => s, None => return };
         let lo = amount_lo as u64;
         let hi = amount_hi as u64;
         let mut bytes = [0u8; 16];
         bytes[0..8].copy_from_slice(&lo.to_le_bytes());
         bytes[8..16].copy_from_slice(&hi.to_le_bytes());
-        caller.data_mut().state.set("ego20:bal", &addr, bytes.to_vec());
+        put(&mut caller, "ego20:bal", &addr, bytes.to_vec());
     }).map_err(|e| VmError::ExecutionError(e.to_string()))?;
 
     linker.func_wrap("env", "ego20_allowance_get", |mut caller: Caller<'_, HostCtx>,
         owner_ptr: i32, owner_len: i32,
         spender_ptr: i32, spender_len: i32|
     -> i64 {
-        caller.data_mut().host_ru += ru_cost::STORAGE_GET;
+        if !pay(&mut caller, ru_cost::STORAGE_GET, &[owner_len, spender_len]) { return Default::default(); }
         let mem = match caller.get_export("memory").and_then(|e| e.into_memory()) {
             Some(m) => m, None => return 0,
         };
-        let data    = mem.data(&caller).to_vec();
+        let data    = mem.data(&caller);
         let owner   = match read_str(&data, owner_ptr, owner_len)   { Some(s) => s, None => return 0 };
         let spender = match read_str(&data, spender_ptr, spender_len) { Some(s) => s, None => return 0 };
         let key = format!("{}:{}", owner, spender);
@@ -740,11 +814,11 @@ fn build_linker(engine: &Engine) -> Result<Linker<HostCtx>, VmError> {
         spender_ptr: i32, spender_len: i32,
         amount_lo: i64, amount_hi: i64|
     {
-        caller.data_mut().host_ru += ru_cost::STORAGE_SET;
+        if !pay(&mut caller, ru_cost::STORAGE_SET, &[owner_len, spender_len]) { return Default::default(); }
         let mem = match caller.get_export("memory").and_then(|e| e.into_memory()) {
             Some(m) => m, None => return,
         };
-        let data    = mem.data(&caller).to_vec();
+        let data    = mem.data(&caller);
         let owner   = match read_str(&data, owner_ptr, owner_len)     { Some(s) => s, None => return };
         let spender = match read_str(&data, spender_ptr, spender_len) { Some(s) => s, None => return };
         let lo = amount_lo as u64;
@@ -753,7 +827,7 @@ fn build_linker(engine: &Engine) -> Result<Linker<HostCtx>, VmError> {
         bytes[0..8].copy_from_slice(&lo.to_le_bytes());
         bytes[8..16].copy_from_slice(&hi.to_le_bytes());
         let key = format!("{}:{}", owner, spender);
-        caller.data_mut().state.set("ego20:alw", &key, bytes.to_vec());
+        put(&mut caller, "ego20:alw", &key, bytes.to_vec());
     }).map_err(|e| VmError::ExecutionError(e.to_string()))?;
 
     linker.func_wrap("env", "ego_cross_call", |mut caller: Caller<'_, HostCtx>,
@@ -762,14 +836,14 @@ fn build_linker(engine: &Engine) -> Result<Linker<HostCtx>, VmError> {
         args_ptr: i32, args_len: i32,
         fuel: i64|
     -> i32 {
-        caller.data_mut().host_ru += ru_cost::CROSS_CALL;
+        if !pay(&mut caller, ru_cost::CROSS_CALL, &[contract_len, fn_len, args_len]) { return Default::default(); }
         if caller.data().call_depth >= 8 {
             return 0; // depth limit exceeded
         }
         let mem = match caller.get_export("memory").and_then(|e| e.into_memory()) {
             Some(m) => m, None => return 0,
         };
-        let data = mem.data(&caller).to_vec();
+        let data = mem.data(&caller);
         let contract = match read_str(&data, contract_ptr, contract_len) { Some(s) => s, None => return 0 };
         let entrypoint = match read_str(&data, fn_ptr, fn_len) { Some(s) => s, None => return 0 };
         let args = read_bytes(&data, args_ptr, args_len).unwrap_or_default();

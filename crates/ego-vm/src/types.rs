@@ -4,6 +4,8 @@ pub const DEFAULT_CALL_FUEL:   u64 = 10_000_000;
 pub const DEFAULT_DEPLOY_FUEL: u64 = 50_000_000;
 pub const MAX_MEMORY_PAGES:    u32 = 256;
 pub const MAX_CODE_SIZE:       usize = 512 * 1024;
+pub const MAX_TABLE_ELEMENTS:  usize = 100_000;
+pub const MAX_STATE_BYTES:     usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ContractAddress(pub [u8; 20]);

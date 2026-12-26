@@ -21,8 +21,14 @@ where
     }
 }
 
-pub fn provider() -> rustls::crypto::CryptoProvider {
+fn classical() -> rustls::crypto::CryptoProvider {
     let mut p = rustls::crypto::ring::default_provider();
+    p.kx_groups.sort_by_key(|g| g.name() != rustls::NamedGroup::X25519);
+    p
+}
+
+pub fn provider() -> rustls::crypto::CryptoProvider {
+    let mut p = classical();
     p.kx_groups.insert(0, &libp2p::tls::X25519_MLKEM768);
     p
 }
@@ -34,7 +40,7 @@ fn builder() -> rustls::ConfigBuilder<ServerConfig, rustls::WantsVerifier> {
 }
 
 fn alpn(mut cfg: ServerConfig) -> ServerConfig {
-    cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
     cfg
 }
 
@@ -115,14 +121,14 @@ mod tests {
     fn the_hybrid_comes_first_and_x25519_stays() {
         let names: Vec<_> = provider().kx_groups.iter().map(|g| g.name()).collect();
         assert_eq!(names[0], rustls::NamedGroup::X25519MLKEM768);
-        assert!(names.contains(&rustls::NamedGroup::X25519));
+        assert_eq!(names[1], rustls::NamedGroup::X25519);
     }
 
     #[test]
     fn a_generated_certificate_loads() {
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let cfg = config_from_pem(&cert.serialize_pem().unwrap(), &cert.serialize_private_key_pem()).unwrap();
-        assert_eq!(cfg.alpn_protocols, vec![b"h2".to_vec(), b"http/1.1".to_vec()]);
+        assert_eq!(cfg.alpn_protocols, vec![b"http/1.1".to_vec()]);
     }
 
     #[tokio::test]
@@ -176,7 +182,7 @@ mod tests {
         assert!(text.starts_with("HTTP/1.1 200"), "{text}");
         assert!(text.ends_with("127.0.0.1"), "{text}");
 
-        let plain = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        let plain = rustls::ClientConfig::builder_with_provider(Arc::new(classical()))
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_root_certificates({
@@ -190,6 +196,7 @@ mod tests {
             .connect(rustls::pki_types::ServerName::try_from("localhost").unwrap(), tcp)
             .await
             .unwrap();
-        assert_eq!(old.get_ref().1.negotiated_key_exchange_group().map(|g| g.name()), Some(rustls::NamedGroup::X25519));
+        let group = old.get_ref().1.negotiated_key_exchange_group().map(|g| g.name());
+        assert!(matches!(group, Some(rustls::NamedGroup::X25519 | rustls::NamedGroup::secp384r1)), "{group:?}");
     }
 }

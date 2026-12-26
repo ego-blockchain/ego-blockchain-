@@ -1,6 +1,6 @@
 use wasmtime::{StoreLimits, StoreLimitsBuilder};
 use crate::state::ContractState;
-use crate::types::{ContractEvent, MAX_MEMORY_PAGES};
+use crate::types::{ContractEvent, MAX_MEMORY_PAGES, MAX_TABLE_ELEMENTS};
 
 #[derive(Debug, Clone)]
 pub struct CrossCallRequest {
@@ -33,6 +33,20 @@ pub struct HostCtx {
     pub call_depth: u32,
 
     pub pending_cross_calls: Vec<CrossCallRequest>,
+
+    pub metered: bool,
+
+    pub halted: Option<&'static str>,
+
+    pub state_bytes: usize,
+}
+
+fn limits() -> StoreLimitsBuilder {
+    StoreLimitsBuilder::new()
+        .memory_size(MAX_MEMORY_PAGES as usize * 65536)
+        .instances(1)
+        .tables(10)
+        .memories(1)
 }
 
 impl HostCtx {
@@ -43,12 +57,6 @@ impl HostCtx {
         timestamp: i64,
         state: ContractState,
     ) -> Self {
-        let limiter = StoreLimitsBuilder::new()
-            .memory_size(MAX_MEMORY_PAGES as usize * 65536)
-            .instances(1)
-            .tables(10)
-            .memories(1)
-            .build();
         Self {
             contract_addr,
             caller,
@@ -58,10 +66,22 @@ impl HostCtx {
             events: Vec::new(),
             transfers: Vec::new(),
             host_ru: 0,
-            limiter,
+            limiter: limits().build(),
             call_depth: 0,
             pending_cross_calls: Vec::new(),
+            metered: false,
+            halted: None,
+            state_bytes: 0,
         }
+    }
+
+    pub fn metered(mut self, on: bool) -> Self {
+        self.metered = on;
+        if on {
+            self.state_bytes = self.state.total_bytes();
+            self.limiter = limits().table_elements(MAX_TABLE_ELEMENTS).build();
+        }
+        self
     }
 }
 

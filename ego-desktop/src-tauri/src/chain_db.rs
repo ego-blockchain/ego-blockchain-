@@ -9073,7 +9073,7 @@ pub fn get_meta_u64(key: &[u8]) -> Option<u64> {
     let db = get_db().lock().unwrap_or_else(|e| e.into_inner());
     let cf = db.cf_handle(CF_META)?;
     let bytes = db.get_cf(cf, key).ok()??;
-    if bytes.len() == 8 { Some(u64::from_le_bytes(<[u8; 8]>::try_from(bytes.as_ref()).ok()?)) } else { None }
+    if bytes.len() == 8 { Some(u64::from_le_bytes(<[u8; 8]>::try_from(&bytes[..]).ok()?)) } else { None }
 }
 
 pub fn set_meta_u64(key: &[u8], val: u64) {

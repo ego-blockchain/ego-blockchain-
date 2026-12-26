@@ -70,7 +70,122 @@ mod tests {
     }
 
     fn env(height: u64, ts: i64, allow_transfers: bool) -> ExecEnv {
-        ExecEnv { block_height: height, timestamp: ts, fuel: types::DEFAULT_CALL_FUEL, allow_transfers }
+        ExecEnv { block_height: height, timestamp: ts, fuel: types::DEFAULT_CALL_FUEL, allow_transfers, strict: false }
+    }
+
+    fn strict(height: u64) -> ExecEnv {
+        ExecEnv { strict: true, ..env(height, 5, false) }
+    }
+
+    fn deployed(wat: &str) -> (MemSource, String) {
+        let wasm = wat::parse_str(wat).unwrap();
+        let mut src = MemSource::default();
+        let fx = deploy_on(&src, &wasm, "egot1alice", &[], strict(1)).unwrap();
+        let addr = fx.result.contract_address.clone();
+        src.code.insert(addr.clone(), fx.code);
+        src.states.insert(addr.clone(), fx.state);
+        (src, addr)
+    }
+
+    #[test]
+    fn an_ordinary_contract_gives_the_same_state_under_strict_rules() {
+        let (src, addr) = deployed_counter();
+        let a = call_on(&src, &addr, "egot1bob", "bump", &[], env(8, 5, false)).unwrap();
+        let b = call_on(&src, &addr, "egot1bob", "bump", &[], strict(8)).unwrap();
+        assert!(b.result.success, "{:?}", b.result.error);
+        assert_eq!(a.states[&addr], b.states[&addr]);
+        assert!(b.result.ru_used > a.result.ru_used, "host calls must be charged");
+    }
+
+    #[test]
+    fn a_flood_of_events_runs_out_of_fuel() {
+        let (src, addr) = deployed(r#"(module
+            (import "env" "events_emit" (func $e (param i32 i32 i32 i32)))
+            (memory (export "memory") 200)
+            (func (export "init"))
+            (func (export "flood") (loop $l
+                (call $e (i32.const 0) (i32.const 4) (i32.const 0) (i32.const 1000000)) (br $l))))"#);
+        let started = std::time::Instant::now();
+        let r = call_on(&src, &addr, "egot1bob", "flood", &[], strict(2)).unwrap();
+        assert_eq!(r.result.error.as_deref(), Some("Fuel exhausted"));
+        assert!(r.result.events.is_empty());
+        assert!(started.elapsed().as_secs() < 20);
+    }
+
+    #[test]
+    fn a_host_call_that_was_not_paid_for_fails_the_whole_call() {
+        let (src, addr) = deployed(r#"(module
+            (import "env" "storage_set" (func $s (param i32 i32 i32 i32 i32 i32)))
+            (import "env" "blake3_hash" (func $h (param i32 i32 i32)))
+            (memory (export "memory") 200)
+            (func (export "init"))
+            (func (export "go")
+                (call $s (i32.const 0) (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 0) (i32.const 8))
+                (call $h (i32.const 0) (i32.const 13000000) (i32.const 0))))"#);
+        let r = call_on(&src, &addr, "egot1bob", "go", &[], strict(2)).unwrap();
+        assert!(!r.result.success);
+        assert!(r.states.is_empty());
+    }
+
+    #[test]
+    fn a_contract_cannot_grow_its_storage_without_end() {
+        let (mut src, addr) = deployed(r#"(module
+            (import "env" "storage_set" (func $s (param i32 i32 i32 i32 i32 i32)))
+            (memory (export "memory") 2)
+            (func (export "init"))
+            (func (export "fill") (param $n i32)
+                (i32.store (i32.const 0) (i32.or (local.get $n) (i32.const 0x30303030)))
+                (call $s (i32.const 0) (i32.const 1) (i32.const 0) (i32.const 4) (i32.const 64) (i32.const 65536))))"#);
+        let mut full = None;
+        for n in 0u32..64 {
+            let k = (n & 15) | ((n >> 4) << 8);
+            let r = call_on(&src, &addr, "egot1bob", "fill", &k.to_le_bytes(), strict(2 + n as u64)).unwrap();
+            if !r.result.success {
+                full = r.result.error;
+                break;
+            }
+            src.states.extend(r.states);
+        }
+        assert!(full.unwrap().contains(crate::executor::STORAGE_FULL));
+        assert!(src.states[&addr].total_bytes() <= types::MAX_STATE_BYTES);
+    }
+
+    #[test]
+    fn contracts_calling_each_other_share_one_budget() {
+        let (src, addr) = deployed(r#"(module
+            (import "env" "sys_contract_addr" (func $me (param i32) (result i32)))
+            (import "env" "ego_cross_call" (func $x (param i32 i32 i32 i32 i32 i32 i64) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 100) "fan")
+            (func (export "init"))
+            (func (export "fan") (local $i i32) (local $n i32)
+                (local.set $n (call $me (i32.const 0)))
+                (loop $l
+                    (drop (call $x (i32.const 0) (local.get $n) (i32.const 100) (i32.const 3) (i32.const 0) (i32.const 0) (i64.const 10000000)))
+                    (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                    (br_if $l (i32.lt_s (local.get $i) (i32.const 50))))))"#);
+        let started = std::time::Instant::now();
+        let r = call_on(&src, &addr, "egot1bob", "fan", &[], strict(2)).unwrap();
+        assert!(!r.result.success);
+        assert!(started.elapsed().as_secs() < 20);
+    }
+
+    #[test]
+    fn a_contract_without_memory_cannot_crash_the_node() {
+        for name in ["sys_caller", "sys_contract_addr"] {
+            let (src, addr) = deployed(&format!(r#"(module
+                (import "env" "{name}" (func $c (param i32) (result i32)))
+                (func (export "init"))
+                (func (export "go") (drop (call $c (i32.const 0)))))"#));
+            for e in [strict(2), env(2, 2, false)] {
+                call_on(&src, &addr, "egot1bob", "go", &[], e).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn text_is_not_taken_as_contract_code() {
+        assert!(deploy_on(&MemSource::default(), b"(module (func (export \"init\")))", "egot1alice", &[], strict(1)).is_err());
     }
 
     const COUNTER: &str = r#"contract Counter {

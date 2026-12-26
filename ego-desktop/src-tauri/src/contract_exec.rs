@@ -156,7 +156,7 @@ pub fn is_contract_tx(tx: &LedgerTx) -> bool {
 type TxResult = Result<(u64, Vec<ContractEvent>), String>;
 
 fn env(block: &BlockRef, fuel: u64) -> ExecEnv {
-    ExecEnv { block_height: block.height, timestamp: block.timestamp, fuel, allow_transfers: false }
+    ExecEnv { block_height: block.height, timestamp: block.timestamp, fuel, allow_transfers: false, strict: false }
 }
 
 pub fn execute_block(base: &dyn Kv, block: &BlockRef, txs: &[LedgerTx]) -> BlockOutcome {
@@ -686,6 +686,7 @@ fn preview_env(fuel: u64) -> ExecEnv {
         timestamp: chrono::Utc::now().timestamp(),
         fuel,
         allow_transfers: false,
+        strict: false,
     }
 }
 

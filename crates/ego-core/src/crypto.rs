@@ -1446,10 +1446,11 @@ impl MerkleProof {
 }
 
 fn dilithium_keypair_from_xi(xi: &[u8; 32]) -> EgoResult<(Vec<u8>, Vec<u8>)> {
-    use ml_dsa::{KeyGen, MlDsa44};
-    let kp = MlDsa44::key_gen_internal(&(*xi).into());
-    let pk = kp.verifying_key().encode().to_vec();
-    let sk = kp.signing_key().encode().to_vec();
+    use ml_dsa::{ExpandedSigningKey, MlDsa44};
+    let key = ExpandedSigningKey::<MlDsa44>::from_seed(&(*xi).into());
+    let pk = key.verifying_key().encode().to_vec();
+    #[allow(deprecated)]
+    let sk = key.to_expanded().to_vec();
     Ok((pk, sk))
 }
 
@@ -1478,10 +1479,11 @@ fn derive_slh_dsa_keypair() -> EgoResult<(Vec<u8>, Vec<u8>)> {
 }
 
 pub fn dilithium_sign(secret_key: &[u8], message: &[u8]) -> EgoResult<Vec<u8>> {
-    use ml_dsa::{EncodedSigningKey, MlDsa44, SigningKey};
-    let enc = EncodedSigningKey::<MlDsa44>::try_from(secret_key)
+    use ml_dsa::{ExpandedSigningKey, ExpandedSigningKeyBytes, MlDsa44};
+    let enc = ExpandedSigningKeyBytes::<MlDsa44>::try_from(secret_key)
         .map_err(|_| EgoError::CryptoError("Invalid ML-DSA-44 secret key".to_string()))?;
-    let sk = SigningKey::<MlDsa44>::decode(&enc);
+    #[allow(deprecated)]
+    let sk = ExpandedSigningKey::<MlDsa44>::from_expanded(&enc);
     let sig = sk
         .sign_deterministic(message, &[])
         .map_err(|_| EgoError::CryptoError("ML-DSA-44 signing failed".to_string()))?;
@@ -1489,7 +1491,6 @@ pub fn dilithium_sign(secret_key: &[u8], message: &[u8]) -> EgoResult<Vec<u8>> {
 }
 
 pub fn dilithium_verify(public_key: &[u8], message: &[u8], signature: &[u8]) -> EgoResult<bool> {
-    use ml_dsa::signature::Verifier;
     use ml_dsa::{EncodedSignature, EncodedVerifyingKey, MlDsa44, Signature, VerifyingKey};
     let pk_enc = match EncodedVerifyingKey::<MlDsa44>::try_from(public_key) {
         Ok(e) => e,
@@ -1504,7 +1505,7 @@ pub fn dilithium_verify(public_key: &[u8], message: &[u8], signature: &[u8]) -> 
         Some(s) => s,
         None => return Ok(false),
     };
-    Ok(vk.verify(message, &sig).is_ok())
+    Ok(vk.verify_with_context(message, &[], &sig))
 }
 
 fn slh_dsa_sign(secret_key: &[u8], message: &[u8]) -> EgoResult<Vec<u8>> {
