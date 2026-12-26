@@ -34,6 +34,7 @@ export interface Me {
   cap_left_uegoc?: number;
   hold_until?: number | null;
   levels: Record<string, LevelScore>;
+  reached?: number;
   history: Payout[];
 }
 

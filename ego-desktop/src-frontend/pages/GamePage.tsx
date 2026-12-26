@@ -96,7 +96,7 @@ function practiceKey(net: string, day: number) {
 function reachedLevel(d: DayInfo, won = -1): number {
   const key = `nodelink2-reached:${d.net}:${d.me?.address || ''}`;
   const saved = localStorage.getItem(key);
-  let best = Math.max(Number(saved) || 0, won + 1);
+  let best = Math.max(Number(saved) || 0, won + 1, d.me?.reached || 0);
   if (saved === null) {
     for (let day = d.day - 30; day <= d.day; day++) {
       try {

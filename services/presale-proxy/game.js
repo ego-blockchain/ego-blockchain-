@@ -684,6 +684,7 @@ function createGame(opts = {}) {
       started: Boolean(starters(n)[address]),
       hold_until: n.holdMs > 0 && holds(n)[address] && !held(n, address, clock()) ? Math.ceil((holds(n)[address].since + n.holdMs) / 1000) : null,
       levels: scores,
+      reached: (n.state.players[address] || {}).reached || 0,
       history: history(n, address),
     };
   }
@@ -780,6 +781,7 @@ function createGame(opts = {}) {
     if (improved) dd.scores[address][level.id] = { points, stars, taps };
     const pl = n.state.players[address] || { played: [] };
     if (!pl.played.includes(day)) pl.played = pl.played.concat(day).filter(d => d > day - KEEP_DAYS);
+    pl.reached = Math.max(pl.reached || 0, level.id + 1);
     n.state.players[address] = pl;
     const paid = grant(net, address, day, level.id, points, now);
     touch(net);

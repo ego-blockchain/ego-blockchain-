@@ -145,6 +145,8 @@ pub struct Player {
     pub wait_today: u64,
     #[serde(default)]
     pub wait_before: u64,
+    #[serde(default)]
+    pub reached: u32,
 }
 
 impl Player {
@@ -163,6 +165,7 @@ impl Player {
             start_left: self.start_left,
             grown: self.grown,
             wait_since: self.wait_since,
+            reached: self.reached,
             wait_before: self.wait_before.saturating_add(self.wait_today),
             ..Player::default()
         }
@@ -788,6 +791,7 @@ pub fn settle_on(
                 }
             }
             p.levels.sort_by_key(|s| s.level);
+            p.reached = p.reached.max(p.solved_to());
         } else {
             p.hop_points = p.hop_points.saturating_add(c.metres);
             p.hop_runs += 1;
@@ -880,6 +884,7 @@ pub fn view(ov: &Ov, net: &str, addr: &str, height: u64, now: i64, pool_uegoc: u
             "streak": p.streak(day),
             "bonus_pct": p.bonus_pct(day),
             "levels": today.levels,
+            "reached": p.reached,
             "hop": { "points": today.hop_points, "runs": today.hop_runs, "best": today.hop_best, "ever": p.hop_ever, "ever_day": p.hop_ever_day },
         },
         "top": rows(&top(ov, day)),
@@ -923,6 +928,7 @@ pub fn me_info(ov: &Ov, addr: &str, day: u64, now: i64) -> serde_json::Value {
         "hold_until": if since > 0 && !held { serde_json::json!(since + HOLD_SECS) } else { serde_json::Value::Null },
         "waiting_uegoc": if t.wait_since == since { t.waiting() } else { 0 },
         "levels": levels,
+        "reached": p.reached,
         "history": [],
     })
 }
@@ -2284,6 +2290,25 @@ mod tests {
         assert_eq!(v["day_info"]["me"]["points"], 240);
         assert_eq!(v["top_info"]["top"][0]["points"], 240);
         assert!(v["hop_top_info"]["today"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_last_level_stays_on_the_next_day() {
+        let mut ov = Ov::memory();
+        switched_on(&mut ov);
+        let day = day_of(T0);
+        let a = "egot1kim";
+        let rich = |_: &str| 500 * EGOC;
+        assert_eq!(me_info(&ov, a, day, T0)["reached"], 0);
+        let tx = claim_tx(a, &nodelink_claim(day, 6, &solution(NET, day, 6)), 1);
+        settle_on(&mut ov, NET, &block(10, T0), &[&tx], &rich, &rich);
+        assert_eq!(me_info(&ov, a, day, T0)["reached"], 7);
+        let t1 = T0 + DAY_SECS;
+        let next = me_info(&ov, a, day + 1, t1);
+        assert_eq!((next["reached"].as_u64(), next["points"].as_u64()), (Some(7), Some(0)));
+        let tx = claim_tx(a, &nodelink_claim(day + 1, 2, &solution(NET, day + 1, 2)), 2);
+        settle_on(&mut ov, NET, &block(11, t1), &[&tx], &rich, &rich);
+        assert_eq!(player(&ov, a).reached, 7, "an earlier level does not take it back");
     }
 
     #[test]
