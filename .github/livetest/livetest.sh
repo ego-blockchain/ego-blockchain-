@@ -87,7 +87,7 @@ import json, sys
 work, n, src = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 seats = [json.loads(l) for l in open(f"{work}/entries.txt") if l.strip()]
 addr = [open(f"{work}/addr_{i}").read().strip() for i in range(1, n + 1)]
-keys = {"pool_key": addr[0], "backup_key": addr[-1], "warrant_to": "", "arbiters": [addr[1 % n]]}
+keys = {"pool_key": addr[0], "backup_key": addr[-1], "sale_key": addr[2], "warrant_to": "", "arbiters": [addr[1 % n]]}
 json.dump(seats, open(f"{src}/genesis_validators_mainnet.json", "w"), indent=2)
 json.dump(keys, open(f"{src}/genesis_mainnet.json", "w"), indent=2)
 open(f"{src}/seed_peers_mainnet.txt", "w").write(open(f"{work}/peers.txt").read())
