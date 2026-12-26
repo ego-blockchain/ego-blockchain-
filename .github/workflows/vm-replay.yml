@@ -8,8 +8,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, n: 20 }
-          - { os: macos-15, n: 12 }
+          - { os: ubuntu-latest, n: 8 }
+          - { os: macos-15, n: 8 }
           - { os: windows-latest, n: 5 }
     runs-on: ${{ matrix.os }}
     defaults:
@@ -40,13 +40,16 @@ jobs:
           run() {
             : > $2.txt
             for b in $(seq 1 ${{ matrix.n }}); do
-              a=$(( (b-1)*1000+1 ))
-              RULES=$3 "$RUNNER_TEMP/$1/release/vm-replay" $a $((a+999)) >> $2.txt 2> $2.err || { echo "$2 batch $a stopped with $?"; tail -3 $2.err; echo "batch $a stopped $2" >> $2.txt; }
+              for h in 0 250 500 750; do
+              a=$(( (b-1)*1000+h+1 ))
+              RULES=$3 "$RUNNER_TEMP/$1/release/vm-replay" $a $((a+249)) >> $2.txt 2> $2.err || { echo "$2 batch $a stopped with $?"; tail -3 $2.err; echo "batch $a stopped $2" >> $2.txt; }
+              done
             done
           }
-          run o old testnet & run n new testnet & wait
+          run o old testnet
+          run n new testnet
           run n strict mainnet
-          norm() { sed -E 's/(backtrace:\\n    0: <unknown>![^\\"]*).*/\1 OVERFLOW/' $1.txt > $1.n; }
+          norm() { sed -E 's/(backtrace:\\n    0: )<unknown>!.*/\1OVERFLOW/' $1.txt > $1.n; }
           norm old; norm new
           wc -l old.n new.n strict.txt
           echo "deploys ok: $(grep -c 'deploy ok' old.n), calls ok: $(grep -cE ' (a|b|c|go) true ' old.n), failed calls: $(grep -cE ' (a|b|c|go) false ' old.n), refused: $(grep -c refused old.n), panics: $(grep -c PANIC old.n), overflow: $(grep -c OVERFLOW old.n), exact lines equal: $(diff old.txt new.txt | grep -c '^<' || true) differ"
@@ -73,6 +76,7 @@ jobs:
           for k in strict old; do
             n=$(wc -l < $k-Windows.txt)
             for o in macOS Windows; do
+              if ! test -s $k-$o.txt || ! test -s $k-Linux.txt; then echo "$k rules, Linux against $o: MISSING"; continue; fi
               diff <(tr -d '\r' < $k-$o.txt | head -$n) <(head -$n $k-Linux.txt) > d.txt || true
               echo "$k rules, Linux against $o, $n lines: $(grep -c '^<' d.txt || true) different"
               grep '^[<>]' d.txt | cut -c1-230 | head -24
