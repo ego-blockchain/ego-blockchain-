@@ -664,7 +664,7 @@ const BlockHopPage: React.FC = () => {
                   )}
                   {coins?.kind === 'counted' && !coins.uegoc && <div className="text-xs text-[#9fb8ab]">{coins.note || 'This run earned no coins.'}</div>}
                   {coins?.kind === 'counted' && coins.uegoc && coins.note && <div className="text-xs text-[#9fb8ab]">{coins.note}</div>}
-                  {coins?.kind === 'failed' && <div className="text-xs text-amber-300">The game server didn't take the run: {coins.why}</div>}
+                  {coins?.kind === 'failed' && <div className="text-xs text-amber-300">The run wasn't counted: {coins.why}</div>}
                   {coins?.kind === 'practice' && <div className="text-xs text-[#5f786c]">{practiceNote ? `Practice run, no coins: ${practiceNote}` : 'Practice run, no coins.'}</div>}
                   {ranks?.today && (
                     <button className="text-sm font-bold text-[#f5d76e] hover:brightness-110" onClick={() => { loadTop(); setTopOpen(true); }}>

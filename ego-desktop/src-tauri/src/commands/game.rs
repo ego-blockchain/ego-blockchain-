@@ -18,6 +18,14 @@ fn my_address() -> String {
     Ledger::load().address
 }
 
+fn testnet_server() -> Result<(), EgoDesktopError> {
+    if crate::net::NAME == "testnet" {
+        Ok(())
+    } else {
+        Err(net_err("The Ego network can't be reached right now"))
+    }
+}
+
 async fn read(resp: reqwest::Response) -> Result<serde_json::Value, EgoDesktopError> {
     let json: serde_json::Value = resp.json().await.map_err(net_err)?;
     match proxy_error(&json) {
@@ -33,6 +41,7 @@ pub async fn game_day(full: Option<bool>) -> Result<serde_json::Value, EgoDeskto
     }
     let address = tokio::task::spawn_blocking(my_address).await.unwrap_or_default();
     let lite = if full.unwrap_or(false) { "0" } else { "1" };
+    testnet_server()?;
     let resp = proxy_client()
         .get(format!("{}/game/day", payments_proxy_base()))
         .query(&[("net", crate::net::NAME), ("address", address.as_str()), ("lite", lite)])
@@ -66,6 +75,7 @@ pub async fn game_solve(day: u64, level: u32, moves: Vec<u32>, state: State<'_, 
         }
         return Ok(answer);
     }
+    testnet_server()?;
     let resp = proxy_client()
         .post(format!("{}/game/solve", payments_proxy_base()))
         .json(&serde_json::json!({
@@ -90,6 +100,7 @@ pub async fn game_top() -> Result<serde_json::Value, EgoDesktopError> {
         })
         .await;
     }
+    testnet_server()?;
     let resp = proxy_client()
         .get(format!("{}/game/top", payments_proxy_base()))
         .query(&[("net", crate::net::NAME)])
@@ -120,6 +131,7 @@ pub async fn game_hop_start() -> Result<serde_json::Value, EgoDesktopError> {
             "paying": true,
         }));
     }
+    testnet_server()?;
     let resp = proxy_client()
         .post(format!("{}/game/hop/start", payments_proxy_base()))
         .json(&serde_json::json!({ "net": crate::net::NAME, "address": address }))
@@ -167,6 +179,7 @@ pub async fn game_hop_finish(run: String, packed: String, state: State<'_, AppSt
         })
         .await;
     }
+    testnet_server()?;
     let resp = proxy_client()
         .post(format!("{}/game/hop/finish", payments_proxy_base()))
         .json(&serde_json::json!({
@@ -191,6 +204,7 @@ pub async fn game_hop_top() -> Result<serde_json::Value, EgoDesktopError> {
         })
         .await;
     }
+    testnet_server()?;
     let resp = proxy_client()
         .get(format!("{}/game/hop/top", payments_proxy_base()))
         .query(&[("net", crate::net::NAME), ("address", address.as_str())])

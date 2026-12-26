@@ -529,7 +529,7 @@ const GamePage: React.FC = () => {
       setError('');
       return d;
     } catch (e: any) {
-      setError(String(e?.message || e || 'The game server cannot be reached'));
+      setError(String(e?.message || e || 'The game cannot be reached'));
       return null;
     }
   }, []);
@@ -740,7 +740,7 @@ const GamePage: React.FC = () => {
           <div className="text-2xl font-bold text-white">Node Link</div>
           {error ? (
             <>
-              <div className="mt-3 text-[#9fb8ab] text-sm">The game server cannot be reached right now.</div>
+              <div className="mt-3 text-[#9fb8ab] text-sm">The game cannot be reached right now.</div>
               <div className="mt-1 text-[#5f786c] text-xs break-all">{error}</div>
               <button className="nl-btn mt-6 px-6 py-2.5" onClick={() => load()}>Try again</button>
             </>
