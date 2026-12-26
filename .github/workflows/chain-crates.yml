@@ -16,7 +16,11 @@ jobs:
       fail-fast: false
       matrix:
         crate: [ego-vm, ego-core, ego-wallet-core]
-    runs-on: ubuntu-latest
+        os: [ubuntu-latest]
+        include:
+          - { crate: ego-vm, os: macos-15 }
+          - { crate: ego-vm, os: windows-latest }
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

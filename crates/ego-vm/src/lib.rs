@@ -1,4 +1,5 @@
 pub mod abi;
+pub mod depth;
 pub mod error;
 pub mod evm;
 pub mod executor;
@@ -181,6 +182,73 @@ mod tests {
                 call_on(&src, &addr, "egot1bob", "go", &[], e).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn endless_recursion_leaves_one_short_reason() {
+        let (src, addr) = deployed(r#"(module (func $f (call $f) (call $f)) (func (export "init")) (func (export "go") (call $f)))"#);
+        let r = call_on(&src, &addr, "egot1bob", "go", &[], strict(2)).unwrap();
+        assert_eq!(r.result.error.as_deref(), Some("Execution error: this contract's calls are nested too deep"));
+    }
+
+    fn deepest(text: &str) -> u32 {
+        let (src, addr) = deployed(text);
+        let (mut lo, mut hi) = (0u32, 100_000u32);
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2;
+            let e = ExecEnv { fuel: 1_000_000_000, ..strict(2) };
+            let r = call_on(&src, &addr, "egot1bob", "go", &mid.to_le_bytes(), e).unwrap();
+            if r.result.success {
+                lo = mid;
+            } else {
+                assert_eq!(r.result.error.as_deref(), Some("Execution error: this contract's calls are nested too deep"));
+                hi = mid;
+            }
+        }
+        lo
+    }
+
+    #[test]
+    fn the_call_depth_is_the_same_on_every_computer() {
+        let small = r#"(module (func $f (param i32) (if (local.get 0) (then (call $f (i32.sub (local.get 0) (i32.const 1))))))
+            (func (export "init")) (func (export "go") (param i32) (call $f (local.get 0))))"#;
+        assert_eq!(deepest(small), 34_951);
+        let through_table = r#"(module (type $t (func (param i32))) (table funcref (elem $f)) (global $g (mut i32) (i32.const 0))
+            (func $f (param i32) (if (local.get 0) (then (call_indirect (type $t) (i32.sub (local.get 0) (i32.const 1)) (i32.const 0)))))
+            (func (export "init")) (func (export "go") (param i32) (call $f (local.get 0))))"#;
+        assert_eq!(deepest(through_table), 33_824);
+        for k in [40usize, 400, 4000] {
+            let each = |f: &dyn Fn(usize) -> String| (0..k).map(f).collect::<String>();
+            let wide = format!(r#"(module (memory (export "memory") 2) (func $f (param i32) {} {}
+                (if (local.get 0) (then (call $f (i32.sub (local.get 0) (i32.const 1))))) {})
+                (func (export "init")) (func (export "go") (param i32) (call $f (local.get 0))))"#,
+                each(&|i| format!("(local $v{i} v128)")),
+                each(&|i| format!("(local.set $v{i} (v128.load (i32.const {})))", i * 16)),
+                each(&|i| format!("(v128.store (i32.const {}) (local.get $v{i}))", i * 16)));
+            assert!(deepest(&wide) > 10);
+            let hoisted = format!(r#"(module (memory (export "memory") 2) (func $f (param i32) (loop $l {}
+                (if (local.get 0) (then (call $f (i32.sub (local.get 0) (i32.const 1))))) {} (br_if $l (i32.load (i32.const 0)))))
+                (func (export "init")) (func (export "go") (param i32) (call $f (local.get 0))))"#,
+                each(&|i| format!("(i64.store (i32.const 64) (i64.mul (i64.extend_i32_u (local.get 0)) (i64.const {})))", i * 7 + 3)),
+                each(&|i| format!("(i64.store (i32.const 64) (i64.mul (i64.extend_i32_u (local.get 0)) (i64.const {})))", i * 7 + 3)));
+            assert!(deepest(&hoisted) > 5);
+        }
+    }
+
+    #[test]
+    fn a_contract_that_catches_no_depth_limit_still_counts_back_down() {
+        let (src, addr) = deployed(r#"(module (func $leaf) (func (export "init"))
+            (func (export "go") (param i32) (loop $l (call $leaf) (local.set 0 (i32.sub (local.get 0) (i32.const 1))) (br_if $l (local.get 0)))))"#);
+        let r = call_on(&src, &addr, "egot1bob", "go", &200_000u32.to_le_bytes(), strict(2)).unwrap();
+        assert!(r.result.success, "{:?}", r.result.error);
+    }
+
+    #[test]
+    fn a_contract_with_shared_memory_does_not_run() {
+        let wasm = wat::parse_str(r#"(module (memory 1 2 shared) (func (export "init")))"#).unwrap();
+        let old = deploy_on(&MemSource::default(), &wasm, "egot1alice", &[], env(1, 1, false)).unwrap_err().to_string();
+        assert!(old.contains("shared memory support is disabled"), "{old}");
+        assert!(deploy_on(&MemSource::default(), &wasm, "egot1alice", &[], strict(1)).is_err());
     }
 
     #[test]
