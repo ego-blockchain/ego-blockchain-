@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/tauri';
 import { useWallet } from '../App';
 import { sound } from './game/sound';
+import { savedHopBest, saveHopBest } from './game/saves';
+import { isMainnet } from '../lib/network';
 import { DayInfo, Me, egoc, earnedOf, shortAddr } from './game/nodelink';
 import * as H from './game/blockhop';
 import { drawHop } from './game/hopDraw';
@@ -57,7 +59,7 @@ type Coins =
   | { kind: 'counted'; uegoc: number | null; note: string | null }
   | { kind: 'failed'; why: string };
 
-const BEST_KEY = 'blockhop.best';
+const NET = () => (isMainnet() ? 'mainnet' : 'testnet');
 const RATIO = 0.58;
 
 const STYLES = `
@@ -190,7 +192,8 @@ const BlockHopPage: React.FC = () => {
   const [practiceNote, setPracticeNote] = useState<string | null>(null);
   const [ranks, setRanks] = useState<HopRanks | null>(null);
   const [earning, setEarning] = useState(false);
-  const [best, setBest] = useState(() => Number(localStorage.getItem(BEST_KEY) || 0));
+  const [best, setBest] = useState(() => savedHopBest(NET(), address));
+  useEffect(() => setBest(savedHopBest(NET(), address)), [address]);
   const [newBest, setNewBest] = useState(false);
   const [death, setDeath] = useState<H.Death | null>(null);
   const [zone, setZone] = useState<{ name: string; from: number; key: number } | null>(null);
@@ -315,7 +318,7 @@ const BlockHopPage: React.FC = () => {
     setNewBest(record && m > 0);
     if (record) {
       setBest(m);
-      localStorage.setItem(BEST_KEY, String(m));
+      saveHopBest(NET(), address, m);
     }
     setPhase('over');
     finishRun();

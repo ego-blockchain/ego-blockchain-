@@ -5,6 +5,7 @@ import Board from './game/Board';
 import Earnings from './game/Earnings';
 import { sound } from './game/sound';
 import { LEVEL_RULES, levelsFor } from './game/levels';
+import { saveBoard, savedBoard, savedReached, savedStars, saveReached, saveStars } from './game/saves';
 import { isMainnet } from '../lib/network';
 import {
   DayInfo, Level, Me, Payout, SolveResult, Top,
@@ -87,29 +88,16 @@ const STYLES = `
 @keyframes nl-confetti { 0% { transform: translate(0,0) rotate(0); opacity:1; } 100% { transform: translate(var(--dx), var(--dy)) rotate(var(--r)); opacity:0; } }
 `;
 
-function progressKey(net: string, day: number, level: number) {
-  return `nodelink2:${net}:${day}:${level}`;
-}
-
-function practiceKey(net: string, day: number) {
-  return `nodelink-practice2:${net}:${day}`;
+function whoOf(d: DayInfo): string {
+  return d.me?.address || d.address || '';
 }
 
 function reachedLevel(d: DayInfo, won = -1): number {
-  const key = `nodelink2-reached:${d.net}:${d.me?.address || d.address || ''}`;
-  const saved = localStorage.getItem(key);
-  let best = Math.max(Number(saved) || 0, won + 1, d.me?.reached || 0);
-  if (saved === null) {
-    for (let day = d.day - 30; day <= d.day; day++) {
-      try {
-        for (const id of Object.keys(JSON.parse(localStorage.getItem(practiceKey(d.net, day)) || '{}'))) best = Math.max(best, Number(id) + 1 || 0);
-      } catch { }
-    }
-  }
+  let best = Math.max(savedReached(d.net, whoOf(d), d.day), won + 1, d.me?.reached || 0);
   for (const id of Object.keys(d.me?.levels || {})) best = Math.max(best, Number(id) + 1 || 0);
   for (const p of d.me?.history || []) if (p.game !== 'hop' && Number.isInteger(p.level)) best = Math.max(best, Number(p.level) + 1);
   best = Math.min(best, 4999);
-  localStorage.setItem(key, String(best));
+  saveReached(d.net, whoOf(d), best);
   return best;
 }
 
@@ -124,16 +112,12 @@ function startingDay(address: string): DayInfo {
   return { ...d, levels: levelsFor(net, day, reachedLevel(d) + 5) };
 }
 
-function loadProgress(net: string, day: number, level: Level): Progress {
+function loadProgress(net: string, who: string, day: number, level: Level): Progress {
   try {
-    const p = JSON.parse(localStorage.getItem(progressKey(net, day, level.id)) || 'null');
+    const p = savedBoard(net, who, day, level.id);
     if (p && Array.isArray(p.turns) && p.turns.length === level.tiles.length && Array.isArray(p.moves)) return p;
   } catch { }
   return { turns: new Array(level.tiles.length).fill(0), moves: [] };
-}
-
-function saveProgress(net: string, day: number, level: number, p: Progress) {
-  localStorage.setItem(progressKey(net, day, level), JSON.stringify(p));
 }
 
 function pendingList(): Pending[] {
@@ -589,9 +573,7 @@ const GamePage: React.FC = () => {
   useEffect(() => {
     const show = (d: DayInfo) => {
       if (!touched.current) setIdx(Math.max(0, Math.min(reachedLevel(d), d.levels.length - 1)));
-      try {
-        setPracticeDone(JSON.parse(localStorage.getItem(practiceKey(d.net, d.day)) || '{}'));
-      } catch { }
+      setPracticeDone(savedStars(d.net, whoOf(d), d.day));
     };
     (async () => {
       const first = startingDay(wallet?.address || '');
@@ -632,7 +614,7 @@ const GamePage: React.FC = () => {
 
   useEffect(() => {
     if (!info || !level) return;
-    const p = loadProgress(info.net, info.day, level);
+    const p = loadProgress(info.net, whoOf(info), info.day, level);
     setProg(p);
     setWave(0);
     const masks = level.tiles.map((m, i) => turned(m, p.turns[i]));
@@ -667,7 +649,7 @@ const GamePage: React.FC = () => {
     const stars = starsFor(moves.length, l.par);
     const next = { ...practiceDone, [l.id]: Math.max(practiceDone[l.id] || 0, stars) };
     setPracticeDone(next);
-    localStorage.setItem(practiceKey(info.net, info.day), JSON.stringify(next));
+    saveStars(info.net, whoOf(info), info.day, next);
     const far = reachedLevel(info, l.id);
     setReached(far);
     setInfo(prev => (prev && prev.level_rules === LEVEL_RULES && prev.levels.length < far + 5
@@ -731,7 +713,7 @@ const GamePage: React.FC = () => {
     touched.current = true;
     next.turns[i] += 1;
     setProg(next);
-    saveProgress(info.net, info.day, level.id, next);
+    saveBoard(info.net, whoOf(info), info.day, level.id, next);
     sound.tap();
     const m = level.tiles.map((x, k) => turned(x, next.turns[k]));
     const d = litFrom(m, level.w, level.h, level.hub);
@@ -758,7 +740,7 @@ const GamePage: React.FC = () => {
     const next: Progress = { turns: prog.turns.slice(), moves: prog.moves.slice(0, -1) };
     next.turns[last] -= 1;
     setProg(next);
-    saveProgress(info.net, info.day, level.id, next);
+    saveBoard(info.net, whoOf(info), info.day, level.id, next);
   }
 
   function restart() {
@@ -767,7 +749,7 @@ const GamePage: React.FC = () => {
     const fresh = { turns: new Array(level.tiles.length).fill(0), moves: [] };
     setProg(fresh);
     setWave(0);
-    saveProgress(info.net, info.day, level.id, fresh);
+    saveBoard(info.net, whoOf(info), info.day, level.id, fresh);
     onlineRef.current = litFrom(level.tiles, level.w, level.h, level.hub).filter((d, i) => d >= 0 && degree(level.tiles[i]) === 1).length;
   }
 
