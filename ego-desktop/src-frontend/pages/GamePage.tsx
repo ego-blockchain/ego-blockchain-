@@ -24,6 +24,7 @@ interface Pending {
   day: number;
   level: number;
   moves: number[];
+  address?: string;
 }
 
 interface Result {
@@ -144,8 +145,24 @@ function pendingList(): Pending[] {
 }
 
 function setPending(list: Pending[]) {
-  localStorage.setItem(PENDING_KEY, JSON.stringify(list.slice(-30)));
+  localStorage.setItem(PENDING_KEY, JSON.stringify(list.slice(-200)));
 }
+
+function sameWin(a: Pending, b: Pending): boolean {
+  return a.net === b.net && a.day === b.day && a.level === b.level && a.address === b.address;
+}
+
+function addPending(p: Pending) {
+  setPending(pendingList().filter(x => !sameWin(x, p)).concat(p));
+}
+
+function dropPending(p: Pending) {
+  setPending(pendingList().filter(x => !(sameWin(x, p) && x.moves.join() === p.moves.join())));
+}
+
+const OFFLINE = /network|timed out|connect|error sending/i;
+const BUSY = /too fast|decoding|EOF|expected value/i;
+const REFUSED = /day is over|do not connect|no such level|not a wallet address|enough solves|not open on this network|not on this board/i;
 
 function clock(secs: number): string {
   const s = Math.max(0, Math.floor(secs));
@@ -526,6 +543,7 @@ const GamePage: React.FC = () => {
   const [reached, setReached] = useState(0);
   const reloading = useRef(false);
   const touched = useRef(false);
+  const inFlight = useRef<Pending | null>(null);
   const timers = useRef<number[]>([]);
   const chips = useRef<Record<number, HTMLButtonElement | null>>({});
 
@@ -554,19 +572,19 @@ const GamePage: React.FC = () => {
   }, []);
 
   const flushPending = useCallback(async () => {
-    const list = pendingList();
-    if (!list.length) return;
-    const left: Pending[] = [];
-    for (const p of list) {
+    const who = wallet?.address || '';
+    for (const p of pendingList()) {
+      if (inFlight.current && sameWin(p, inFlight.current)) continue;
+      if (who && p.address && p.address !== who) continue;
       try {
         await invoke<SolveResult>('game_solve', { day: p.day, level: p.level, moves: p.moves });
       } catch (e: any) {
         const msg = String(e?.message || e);
-        if (/network|timed out|connect|error sending/i.test(msg)) left.push(p);
+        if (!REFUSED.test(msg)) return;
       }
+      dropPending(p);
     }
-    setPending(left);
-  }, []);
+  }, [wallet?.address]);
 
   useEffect(() => {
     const show = (d: DayInfo) => {
@@ -644,12 +662,17 @@ const GamePage: React.FC = () => {
 
   async function finish(l: Level, moves: number[], mine: number) {
     if (!info) return;
+    const flying = inFlight.current;
     const show = (r: Result) => { if (attempt.current === mine) setResult(r); };
     const stars = starsFor(moves.length, l.par);
     const next = { ...practiceDone, [l.id]: Math.max(practiceDone[l.id] || 0, stars) };
     setPracticeDone(next);
     localStorage.setItem(practiceKey(info.net, info.day), JSON.stringify(next));
-    setReached(reachedLevel(info, l.id));
+    const far = reachedLevel(info, l.id);
+    setReached(far);
+    setInfo(prev => (prev && prev.level_rules === LEVEL_RULES && prev.levels.length < far + 5
+      ? { ...prev, levels: levelsFor(prev.net, prev.day, far + 5) }
+      : prev));
     if (!info.open) {
       const pts = pointsFor(l, stars, 0);
       show({ level: l.id, stars, points: pts, improved: true, practice: true, me: null });
@@ -657,8 +680,11 @@ const GamePage: React.FC = () => {
     }
     show({ level: l.id, stars, points: 0, improved: false, practice: false, me: null });
     if (attempt.current === mine) setSending(true);
+    const win: Pending = { net: info.net, day: info.day, level: l.id, moves, address: info.me?.address || wallet?.address };
+    addPending(win);
     try {
       const r = await invoke<SolveResult>('game_solve', { day: info.day, level: l.id, moves });
+      dropPending(win);
       setInfo(prev => (prev ? { ...prev, me: r.me } : prev));
       const coins = r.payout?.uegoc || null;
       const note = r.coins === 'holding'
@@ -683,13 +709,18 @@ const GamePage: React.FC = () => {
       }
     } catch (e: any) {
       const msg = String(e?.message || e);
-      if (/network|timed out|connect|error sending/i.test(msg)) {
-        setPending(pendingList().concat({ net: info.net, day: info.day, level: l.id, moves }));
+      if (REFUSED.test(msg)) {
+        dropPending(win);
+        show({ level: l.id, stars, points: 0, improved: false, practice: false, me: null, error: msg.replace(/^Network error: /, '') });
+      } else if (BUSY.test(msg)) {
+        show({ level: l.id, stars, points: 0, improved: false, practice: false, me: null, error: 'The game server is busy. Your solve is saved and is sent again soon.' });
+      } else if (OFFLINE.test(msg)) {
         show({ level: l.id, stars, points: 0, improved: false, practice: false, me: null, error: 'No connection. Your solve is saved and is sent when the connection is back.' });
       } else {
         show({ level: l.id, stars, points: 0, improved: false, practice: false, me: null, error: msg });
       }
     } finally {
+      if (inFlight.current === flying) inFlight.current = null;
       if (attempt.current === mine) setSending(false);
     }
   }
@@ -712,6 +743,11 @@ const GamePage: React.FC = () => {
       setWave(w => w + 1);
       const l = level;
       const mine = attempt.current;
+      if (info.open) {
+        const win: Pending = { net: info.net, day: info.day, level: l.id, moves: next.moves, address: info.me?.address || wallet?.address };
+        inFlight.current = win;
+        addPending(win);
+      }
       setTimeout(() => finish(l, next.moves, mine), 750);
     }
   }
