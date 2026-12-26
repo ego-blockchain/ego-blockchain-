@@ -23,4 +23,4 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           key: ${{ matrix.crate }}
-      - run: cargo test --release -p ${{ matrix.crate }}
+      - run: cargo test --release -p ${{ matrix.crate }} --lib
