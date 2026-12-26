@@ -2574,6 +2574,7 @@ dependencies = [
  "sha2",
  "thiserror 1.0.69",
  "urego-compiler",
+ "wasmparser 0.236.1",
  "wasmtime",
  "wat",
 ]
