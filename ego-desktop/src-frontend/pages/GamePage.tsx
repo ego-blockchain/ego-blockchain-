@@ -93,6 +93,24 @@ function practiceKey(net: string, day: number) {
   return `nodelink-practice2:${net}:${day}`;
 }
 
+function reachedLevel(d: DayInfo, won = -1): number {
+  const key = `nodelink2-reached:${d.net}:${d.me?.address || ''}`;
+  const saved = localStorage.getItem(key);
+  let best = Math.max(Number(saved) || 0, won + 1);
+  if (saved === null) {
+    for (let day = d.day - 30; day <= d.day; day++) {
+      try {
+        for (const id of Object.keys(JSON.parse(localStorage.getItem(practiceKey(d.net, day)) || '{}'))) best = Math.max(best, Number(id) + 1 || 0);
+      } catch { }
+    }
+  }
+  for (const id of Object.keys(d.me?.levels || {})) best = Math.max(best, Number(id) + 1 || 0);
+  for (const p of d.me?.history || []) if (p.game !== 'hop' && Number.isInteger(p.level)) best = Math.max(best, Number(p.level) + 1);
+  best = Math.min(best, 4999);
+  localStorage.setItem(key, String(best));
+  return best;
+}
+
 function loadProgress(net: string, day: number, level: Level): Progress {
   try {
     const p = JSON.parse(localStorage.getItem(progressKey(net, day, level.id)) || 'null');
@@ -493,6 +511,7 @@ const GamePage: React.FC = () => {
   const [boxRef, box] = useBox();
   const onlineRef = useRef(0);
   const attempt = useRef(0);
+  const [reached, setReached] = useState(0);
   const reloading = useRef(false);
   const timers = useRef<number[]>([]);
   const chips = useRef<Record<number, HTMLButtonElement | null>>({});
@@ -503,8 +522,9 @@ const GamePage: React.FC = () => {
       const d = Array.isArray(got.levels)
         ? got
         : got.level_rules === LEVEL_RULES
-          ? { ...got, levels: levelsFor(got.net, got.day, got.level_count ?? 10) }
+          ? { ...got, levels: levelsFor(got.net, got.day, Math.max(got.level_count ?? 10, reachedLevel(got) + 5)) }
           : await invoke<DayInfo>('game_day', { full: true });
+      setReached(reachedLevel(d));
       setInfo(d);
       setError('');
       return d;
@@ -540,9 +560,7 @@ const GamePage: React.FC = () => {
       await flushPending();
       const d = await load();
       if (d) {
-        const solvedIds = Object.keys(d.me?.levels || {}).map(Number);
-        const first = d.levels.findIndex(l => !solvedIds.includes(l.id));
-        setIdx(first < 0 ? d.levels.length - 1 : first);
+        setIdx(Math.max(0, Math.min(reachedLevel(d), d.levels.length - 1)));
         try {
           setPracticeDone(JSON.parse(localStorage.getItem(practiceKey(d.net, d.day)) || '{}'));
         } catch { }
@@ -564,7 +582,7 @@ const GamePage: React.FC = () => {
       reloading.current = true;
       leaveResult();
       load().then(d => {
-        if (d && d.day !== info.day) setIdx(0);
+        if (d && d.day !== info.day) setIdx(Math.max(0, Math.min(reachedLevel(d), d.levels.length - 1)));
         setTimeout(() => { reloading.current = false; }, 30_000);
       });
     }
@@ -593,7 +611,8 @@ const GamePage: React.FC = () => {
 
   const scores = info?.me?.levels || {};
   const doneStars = (i: number) => Math.max(scores[String(i)]?.stars || 0, practiceDone[i] || 0);
-  const unlocked = (i: number) => i === 0 || doneStars(i - 1) > 0;
+  const unlocked = (i: number) => i <= reached || doneStars(i - 1) > 0;
+  const firstChip = Math.max(0, Math.min(idx, reached - 20));
 
   function leaveResult() {
     attempt.current += 1;
@@ -612,6 +631,7 @@ const GamePage: React.FC = () => {
     const next = { ...practiceDone, [l.id]: Math.max(practiceDone[l.id] || 0, stars) };
     setPracticeDone(next);
     localStorage.setItem(practiceKey(info.net, info.day), JSON.stringify(next));
+    setReached(reachedLevel(info, l.id));
     if (!info.open) {
       const pts = pointsFor(l, stars, 0);
       show({ level: l.id, stars, points: pts, improved: true, practice: true, me: null });
@@ -774,12 +794,13 @@ const GamePage: React.FC = () => {
         <div className="shrink-0 mt-2 nl-panel px-3 py-1.5">
           <div className="flex items-center gap-1 overflow-x-auto">
             {info.levels.map((l, i) => {
+              if (i < firstChip) return null;
               const s = doneStars(i);
               const open = unlocked(i);
               const current = i === idx;
               return (
                 <React.Fragment key={l.id}>
-                  {i > 0 && <div className="h-[3px] min-w-[10px] flex-1 rounded-full" style={{ background: doneStars(i - 1) ? 'linear-gradient(90deg,#5eead4,#b6f36a)' : '#1b2822' }} />}
+                  {i > firstChip && <div className="h-[3px] min-w-[10px] flex-1 rounded-full" style={{ background: i <= reached || doneStars(i - 1) ? 'linear-gradient(90deg,#5eead4,#b6f36a)' : '#1b2822' }} />}
                   <button
                     ref={el => { chips.current[i] = el; }}
                     disabled={!open}
@@ -790,8 +811,8 @@ const GamePage: React.FC = () => {
                     <div
                       className="h-8 w-8 rounded-xl flex items-center justify-center font-black text-xs"
                       style={{
-                        background: s ? 'linear-gradient(180deg,#c7f784,#9ad94f)' : current ? '#13201a' : '#0d1411',
-                        color: s ? '#0a1206' : '#cfe9d8',
+                        background: s || i < reached ? 'linear-gradient(180deg,#c7f784,#9ad94f)' : current ? '#13201a' : '#0d1411',
+                        color: s || i < reached ? '#0a1206' : '#cfe9d8',
                         border: current ? '2px solid #b6f36a' : '1px solid #22322a',
                         boxShadow: current ? '0 0 20px -4px rgba(182,243,106,.6)' : undefined,
                       }}

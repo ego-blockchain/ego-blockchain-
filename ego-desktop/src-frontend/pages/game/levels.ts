@@ -183,7 +183,7 @@ export function levelFor(net: string, day: number, i: number): Level {
   if (hit) return hit;
   const [w, h] = sizeAt(i);
   const level = { id: i, ...makeLevel(`ego/nodelink/v2/${net}/${day}/${i}`, w, h) };
-  if (cache.size > 400) cache.clear();
+  if (cache.size > 6000) cache.clear();
   cache.set(key, level);
   return level;
 }
