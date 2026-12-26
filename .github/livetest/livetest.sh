@@ -98,7 +98,7 @@ PY
   ts=$(date +%s)
   hash=$("$BIN" --genesis-hash "$ts" "$SRC/genesis_mainnet.json" "$SRC/genesis_validators_mainnet.json" "$SRC/testnet_snapshot.json")
   [ ${#hash} -eq 64 ] || { echo "bad genesis hash: $hash"; exit 1; }
-  sed -i -E "s/^(    pub const GENESIS_HASH: &str = \")[0-9a-f]{64}(\";)/\1$hash\2/; s/^(    pub const GENESIS_TS: i64 = )0;/\1$ts;/" "$SRC/src/net.rs"
+  sed -i -E "s/^(    pub const GENESIS_HASH: &str = \")[0-9a-f]{64}(\";)/\1$hash\2/; s/^(    pub const GENESIS_TS: i64 = )1_79[0-9_]+;/\1$ts;/" "$SRC/src/net.rs"
   grep -n "GENESIS_HASH\|GENESIS_TS" "$SRC/src/net.rs"
   grep -q "$hash" "$SRC/src/net.rs" && grep -q "GENESIS_TS: i64 = $ts;" "$SRC/src/net.rs" || { echo "net.rs was not patched"; exit 1; }
   echo "$ts $hash" > "$WORK/genesis.txt"
