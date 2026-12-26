@@ -48,7 +48,7 @@ pub const START_LATER_UEGOC: u64 = 15 * UEGOC;
 pub const START_EARLY_PLAYERS: u64 = 100;
 pub const START_TOTAL_UEGOC: u64 = 105 * UEGOC;
 pub const STARTS_PER_DAY: u64 = 500;
-pub const START_KEY_MAINNET: &str = "6624b49bcc241330b0b0f6afbb8f72f817b7c946abca1262cd745677ca398023";
+pub const START_KEY_MAINNET: &str = "";
 const START_DOMAIN: &str = "ego/game-start/v1";
 const STARTS_EVER_KEY: &[u8] = b"n2game:start:ever";
 const HOLD_PREFIX: &[u8] = b"n2game:hold:";
@@ -2349,10 +2349,8 @@ mod tests {
     }
 
     #[test]
-    fn the_mainnet_pass_key_is_a_real_key() {
-        let key: [u8; 32] = hex::decode(START_KEY_MAINNET).unwrap().try_into().unwrap();
-        assert!(ed25519_dalek::VerifyingKey::from_bytes(&key).is_ok());
-        assert_ne!(START_KEY_MAINNET, START_KEY_TEST);
+    fn mainnet_starts_without_new_wallet_passes() {
+        assert_eq!(START_KEY_MAINNET, "", "no game coins may depend on a key outside the network");
     }
 
     #[test]

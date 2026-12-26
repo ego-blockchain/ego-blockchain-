@@ -141,11 +141,8 @@ BUY_DATA=/home/ubuntu/ego-payments/buy.json
 6. Check: `curl -s https://pay.egoblockchain.com/buy/config` shows the sale wallet, the price and what is left. Ego Desktop refuses to sell when this sale wallet differs from the chain's.
 7. When `SALE_STOCK_EGOC` runs low, a pool grant to the sale wallet refills it; raise `SALE_STOCK_EGOC` by the same amount and restart.
 
-## 9. Games: new wallets without coins
+## 9. Games
 
-The games run on the chain from block 1. A wallet's 100 EGOC count after 24 hours. A new wallet on a checked iPhone starts without coins: the payment server checks the iPhone with Apple and signs a pass, and the chain pays the first 100 EGOC in daily steps.
+The games run on the chain from block 1: levels, scores, points and rewards. The apps never ask the payment server for game data on mainnet. A wallet's 100 EGOC count after 24 hours.
 
-1. The pass key is `GAME_PASS_SEED_MAINNET` in `/etc/ego-payments.env`. Its public half is `START_KEY_MAINNET` in `game_chain.rs`. They must match, and the public half cannot change after launch without a new release.
-2. Back it up by yourself in your own SSH session: `sudo grep GAME_PASS_SEED_MAINNET /etc/ego-payments.env`. Write it on paper. Do not send it to anyone.
-3. Add the Apple key to the same file: `APPLE_DEVICECHECK_KEY_ID`, `APPLE_TEAM_ID` and `APPLE_DEVICECHECK_KEY`, then `sudo systemctl restart ego-payments`. Until then new wallets cannot start without coins; everything else works.
-4. If the pass key leaks, at most 500 new wallets a day can start, 105 EGOC each.
+The coins for new wallets with less than 100 EGOC are off at launch (decided 2026-12-26), because their pass is signed on the payment server and no game reward may depend on it. `START_KEY_MAINNET` in `game_chain.rs` is empty, so the chain refuses every pass and the apps don't show the offer. No Apple key and no pass key backup are needed. Turning it on later changes the chain rules: it needs a new release and a switch that waits for the block makers.
