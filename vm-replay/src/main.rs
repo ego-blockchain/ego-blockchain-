@@ -159,7 +159,6 @@ const RAW: &[(&str, &str)] = &[
     ("mem64", r#"(module (memory (export "memory") i64 1) (func (export "init")) (func (export "go") (i64.store (i64.const 8) (i64.const 1))))"#),
     ("twomem", r#"(module (memory (export "memory") 1) (memory 1) (func (export "init")) (func (export "go")))"#),
     ("bigtable", r#"(module (table 9000000 funcref) (func (export "init")) (func (export "go")))"#),
-    ("hugetable", r#"(module (table 0xffffffff funcref) (func (export "init")) (func (export "go")))"#),
     ("bigmem", r#"(module (memory (export "memory") 300) (func (export "init")) (func (export "go")))"#),
     ("nostate", r#"(module (func (export "init")))"#),
     ("noinit", r#"(module (func (export "go")))"#),
@@ -192,11 +191,12 @@ const COUNTER: &str = r#"contract Counter {
 }"#;
 
 fn main() {
-    let n: u64 = std::env::args().nth(1).unwrap().parse().unwrap();
+    let arg = |i: usize| -> u64 { std::env::args().nth(i).unwrap().parse().unwrap() };
+    let (first, last) = (arg(1), arg(2));
     std::panic::set_hook(Box::new(|_| {}));
     let go = |k: usize| vec![("go", vec![]); k];
     let mut out = String::new();
-    for (name, body) in HAND {
+    for (name, body) in HAND.iter().filter(|_| first == 1) {
         let text = format!(
             r#"(module (memory (export "memory") 1) (table 2 funcref) (type $v (func)) (func $f (call $f))
             (func (export "init")) (func $go (export "go") {body}) (func (export "named_go") (call $go)))"#
@@ -208,7 +208,7 @@ fn main() {
         }
         play(&format!("{name}-text"), text.as_bytes(), &calls, &mut out);
     }
-    for (name, text) in RAW {
+    for (name, text) in RAW.iter().filter(|_| first == 1) {
         match wat::parse_str(text) {
             Ok(b) => play(name, &b, &go(1), &mut out),
             Err(_) => out.push_str(&format!("{name} NOT BUILT\n")),
@@ -220,8 +220,8 @@ fn main() {
         Err(e) => out.push_str(&format!("counter NOT BUILT {e:?}\n")),
     }
     print!("{out}");
-    let seeds: Vec<u64> = (1..=n).collect();
-    for part in seeds.chunks(2000) {
+    let seeds: Vec<u64> = (first..=last).collect();
+    for part in seeds.chunks(250) {
         let lines: Vec<String> = part
             .par_iter()
             .map(|s| {

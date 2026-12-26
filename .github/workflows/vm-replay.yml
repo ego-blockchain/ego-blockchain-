@@ -34,8 +34,13 @@ jobs:
           grep -A1 'name = "wasmtime"' old/vm-replay/Cargo.lock new/vm-replay/Cargo.lock
       - name: Compare
         run: |
-          time "$RUNNER_TEMP/o/release/vm-replay" 40000 > o.txt
-          time "$RUNNER_TEMP/n/release/vm-replay" 40000 > n.txt
+          for v in o n; do
+            : > $v.txt
+            for a in $(seq 1 1000 39001); do
+              timeout 300 "$RUNNER_TEMP/$v/release/vm-replay" $a $((a+999)) >> $v.txt 2> err.txt || { echo "$v batch $a stopped with $?"; tail -3 err.txt; echo "batch $a stopped" >> $v.txt; }
+            done
+            echo "$v done"
+          done
           wc -l o.txt n.txt
           echo "deploys ok: $(grep -c 'deploy ok' o.txt), calls ok: $(grep -cE ' (a|b|c) true ' o.txt), failed calls: $(grep -cE ' (a|b|c) false ' o.txt), refused: $(grep -c refused o.txt), panics: $(grep -c PANIC o.txt)"
           grep -vE '^[rx][0-9]' o.txt | cut -c1-260
