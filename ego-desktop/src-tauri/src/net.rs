@@ -48,7 +48,7 @@ mod id {
     pub const SEED_PEERS: &str = include_str!("../seed_peers_mainnet.txt");
     pub const VERSION_MANIFEST_URL: &str = "https://egoblockchain.com/version-mainnet.json";
     pub const ORACLE_RPCS: &[&str] = &["https://rpc-mainnet.egoblockchain.com"];
-    pub const GENESIS_HASH: &str = "9d3c829d986d5721d4839d6a7897eb74ae35ce9053179b0728a38930aed2fca1";
+    pub const GENESIS_HASH: &str = "dc9b781ed172eefab6a0ce20b5b761a8f54d88e8c2e5ffe7ff6b585e99dd8c91";
     pub const GENESIS_TS: i64 = 1_798_783_260;
 }
 

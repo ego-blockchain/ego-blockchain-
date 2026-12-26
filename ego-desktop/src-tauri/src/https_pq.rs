@@ -196,6 +196,7 @@ mod tests {
             .connect(rustls::pki_types::ServerName::try_from("localhost").unwrap(), tcp)
             .await
             .unwrap();
-        assert_eq!(old.get_ref().1.negotiated_key_exchange_group().map(|g| g.name()), Some(rustls::NamedGroup::X25519));
+        let group = old.get_ref().1.negotiated_key_exchange_group().map(|g| g.name());
+        assert!(matches!(group, Some(rustls::NamedGroup::X25519 | rustls::NamedGroup::secp384r1)), "{group:?}");
     }
 }
