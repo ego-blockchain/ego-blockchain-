@@ -49,7 +49,7 @@ mod id {
     pub const VERSION_MANIFEST_URL: &str = "https://egoblockchain.com/version-mainnet.json";
     pub const ORACLE_RPCS: &[&str] = &["https://rpc-mainnet.egoblockchain.com"];
     pub const GENESIS_HASH: &str = "9d3c829d986d5721d4839d6a7897eb74ae35ce9053179b0728a38930aed2fca1";
-    pub const GENESIS_TS: i64 = 0;
+    pub const GENESIS_TS: i64 = 1_798_783_260;
 }
 
 pub use id::*;
