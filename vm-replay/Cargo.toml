@@ -11,7 +11,7 @@ strict-field = []
 [dependencies]
 ego-vm = { path = "../crates/ego-vm" }
 urego-compiler = { path = "../crates/urego-compiler" }
-wasm-smith = "0.243"
+wasm-smith = { version = "0.243", features = ["wasmparser"] }
 arbitrary = "1"
 wat = "1.219"
 hex = "0.4"
