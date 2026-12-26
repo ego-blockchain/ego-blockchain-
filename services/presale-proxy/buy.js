@@ -9,6 +9,7 @@ const CARD_HOLD_MS = 2 * 3600 * 1000;
 const CRYPTO_HOLD_MS = 24 * 3600 * 1000;
 const CHECKOUTS_PER_HOUR = 20;
 const UNPAID_SHARE = 4n;
+const CARD_MAX_USD = 2000;
 
 function microUsd(price) {
   return BigInt(Math.round(price * 1_000_000));
@@ -92,7 +93,7 @@ module.exports = function buyRoutes(opts) {
   const saleAddress = signer ? signer.saleAddress(seedHex) : '';
   const loaded = loadState(dataFile);
   const state = loaded || { sold: 0n, payments: {} };
-  const cardMaxUsd = Math.min(maxUsd, Number(process.env.BUY_CARD_MAX_USD) || maxUsd);
+  const cardMaxUsd = Math.min(maxUsd, Number(process.env.BUY_CARD_MAX_USD) || CARD_MAX_USD);
   const recent = new Map();
   const lastOrder = new Map();
 

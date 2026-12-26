@@ -134,7 +134,7 @@ const TO = 'ego1yrvppacwt50e3qt5gk8zn0sv8a8da6nywcranz6y';
 
 test('unpaid orders cannot take the sale away from people who pay', async () => {
   let n = 0;
-  const call = shop('ego-buy-hold-', {}, async () => ({ id: `cs_hold_${++n}`, url: 'https://checkout.stripe.com/x' }));
+  const call = shop('ego-buy-hold-', { cardMax: '50000' }, async () => ({ id: `cs_hold_${++n}`, url: 'https://checkout.stripe.com/x' }));
   for (let i = 0; i < 40; i++) await call('POST', '/buy/card', { usd: 20000, address: TO }, `10.0.0.${i}`);
   assert.strictEqual((await call('GET', '/buy/config')).json().available_egoc, 3_000_000);
   assert.strictEqual((await call('POST', '/buy/card', { usd: 1000, address: TO }, '8.8.8.8')).code, 200);
@@ -150,7 +150,7 @@ test('a new order from the same place replaces its older unpaid one', async () =
 
 test('cards are checked with the bank and have their own limit', async () => {
   const sent = [];
-  const call = shop('ego-buy-card-', { cardMax: '2000' }, async (m, p, f) => { sent.push(f); return { id: 'cs_card_1', url: 'https://checkout.stripe.com/x' }; });
+  const call = shop('ego-buy-card-', {}, async (m, p, f) => { sent.push(f); return { id: 'cs_card_1', url: 'https://checkout.stripe.com/x' }; });
   assert.strictEqual((await call('POST', '/buy/card', { usd: 2001, address: TO })).code, 400);
   assert.strictEqual((await call('POST', '/buy/card', { usd: 2000, address: TO })).code, 200);
   assert.strictEqual(sent.length, 1);

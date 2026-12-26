@@ -138,7 +138,7 @@ BUY_DATA=/home/ubuntu/ego-payments/buy.json
 BUY_CARD_MAX_USD=2000
 ```
 
-   `BUY_CARD_MAX_USD` is the most one card order may be. Left out, cards go up to the same maximum as crypto.
+   `BUY_CARD_MAX_USD` is the most one card order may be. Left out, it is $2,000 (decided 2026-12-25); crypto goes higher.
 
 5. `sudo mkdir -p /home/ubuntu/ego-payments && sudo chown ubuntu /home/ubuntu/ego-payments`, then `sudo systemctl restart ego-payments`.
 6. Check: `curl -s https://pay.egoblockchain.com/buy/config` shows the sale wallet, the price and what is left. Ego Desktop refuses to sell when this sale wallet differs from the chain's.
