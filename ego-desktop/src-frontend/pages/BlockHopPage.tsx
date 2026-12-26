@@ -410,6 +410,10 @@ const BlockHopPage: React.FC = () => {
     }
   }, [address]);
 
+  useEffect(() => {
+    fetchSpare();
+  }, [fetchSpare]);
+
   const play = useCallback(async () => {
     if (phaseRef.current === 'starting') return;
     if (phaseRef.current === 'paused' && runRef.current) finishRun();

@@ -60,6 +60,7 @@ export interface DayInfo {
   level_count?: number;
   levels: Level[];
   me: Me | null;
+  address?: string;
 }
 
 export interface Granted {

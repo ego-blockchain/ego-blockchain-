@@ -5,6 +5,7 @@ import Board from './game/Board';
 import Earnings from './game/Earnings';
 import { sound } from './game/sound';
 import { LEVEL_RULES, levelsFor } from './game/levels';
+import { isMainnet } from '../lib/network';
 import {
   DayInfo, Level, Me, Payout, SolveResult, Top,
   turned, litFrom, isSolved, starsFor, starLimits, pointsFor, degree, egoc, shortAddr, earnedOf,
@@ -94,7 +95,7 @@ function practiceKey(net: string, day: number) {
 }
 
 function reachedLevel(d: DayInfo, won = -1): number {
-  const key = `nodelink2-reached:${d.net}:${d.me?.address || ''}`;
+  const key = `nodelink2-reached:${d.net}:${d.me?.address || d.address || ''}`;
   const saved = localStorage.getItem(key);
   let best = Math.max(Number(saved) || 0, won + 1, d.me?.reached || 0);
   if (saved === null) {
@@ -109,6 +110,17 @@ function reachedLevel(d: DayInfo, won = -1): number {
   best = Math.min(best, 4999);
   localStorage.setItem(key, String(best));
   return best;
+}
+
+function startingDay(address: string): DayInfo {
+  const net = isMainnet() ? 'mainnet' : 'testnet';
+  const day = Math.floor(Date.now() / 86_400_000);
+  const d: DayInfo = {
+    net, address, day, open: true, opens_at: 0, ends_at: (day + 1) * 86_400, game_wallet: '', pot_uegoc: 0,
+    cap_uegoc: 50_000_000, points_per_egoc: 100, min_balance_uegoc: 100_000_000, players: 0, total_points: 0,
+    level_rules: LEVEL_RULES, levels: [], me: null,
+  };
+  return { ...d, levels: levelsFor(net, day, reachedLevel(d) + 5) };
 }
 
 function loadProgress(net: string, day: number, level: Level): Progress {
@@ -493,7 +505,7 @@ function useBox() {
 }
 
 const GamePage: React.FC = () => {
-  const { reload } = useWallet();
+  const { reload, wallet } = useWallet();
   const [info, setInfo] = useState<DayInfo | null>(null);
   const [error, setError] = useState('');
   const [top, setTop] = useState<Top | null>(null);
@@ -513,6 +525,7 @@ const GamePage: React.FC = () => {
   const attempt = useRef(0);
   const [reached, setReached] = useState(0);
   const reloading = useRef(false);
+  const touched = useRef(false);
   const timers = useRef<number[]>([]);
   const chips = useRef<Record<number, HTMLButtonElement | null>>({});
 
@@ -556,15 +569,20 @@ const GamePage: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    const show = (d: DayInfo) => {
+      if (!touched.current) setIdx(Math.max(0, Math.min(reachedLevel(d), d.levels.length - 1)));
+      try {
+        setPracticeDone(JSON.parse(localStorage.getItem(practiceKey(d.net, d.day)) || '{}'));
+      } catch { }
+    };
     (async () => {
+      const first = startingDay(wallet?.address || '');
+      setReached(reachedLevel(first));
+      setInfo(first);
+      show(first);
       await flushPending();
       const d = await load();
-      if (d) {
-        setIdx(Math.max(0, Math.min(reachedLevel(d), d.levels.length - 1)));
-        try {
-          setPracticeDone(JSON.parse(localStorage.getItem(practiceKey(d.net, d.day)) || '{}'));
-        } catch { }
-      }
+      if (d) show(d);
       loadTop();
     })();
     const t = setInterval(() => setNow(Date.now() / 1000), 1000);
@@ -679,6 +697,7 @@ const GamePage: React.FC = () => {
   function tap(i: number) {
     if (!info || !level || !prog || solved || result) return;
     const next: Progress = { turns: prog.turns.slice(), moves: prog.moves.concat(i) };
+    touched.current = true;
     next.turns[i] += 1;
     setProg(next);
     saveProgress(info.net, info.day, level.id, next);
@@ -719,6 +738,7 @@ const GamePage: React.FC = () => {
   function go(i: number) {
     if (!info || i < 0 || i >= info.levels.length || !unlocked(i)) return;
     leaveResult();
+    touched.current = true;
     setIdx(i);
   }
 
