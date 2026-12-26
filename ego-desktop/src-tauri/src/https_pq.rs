@@ -40,7 +40,7 @@ fn builder() -> rustls::ConfigBuilder<ServerConfig, rustls::WantsVerifier> {
 }
 
 fn alpn(mut cfg: ServerConfig) -> ServerConfig {
-    cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
     cfg
 }
 
@@ -128,7 +128,7 @@ mod tests {
     fn a_generated_certificate_loads() {
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let cfg = config_from_pem(&cert.serialize_pem().unwrap(), &cert.serialize_private_key_pem()).unwrap();
-        assert_eq!(cfg.alpn_protocols, vec![b"h2".to_vec(), b"http/1.1".to_vec()]);
+        assert_eq!(cfg.alpn_protocols, vec![b"http/1.1".to_vec()]);
     }
 
     #[tokio::test]

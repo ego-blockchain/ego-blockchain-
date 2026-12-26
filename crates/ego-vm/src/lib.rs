@@ -184,6 +184,21 @@ mod tests {
     }
 
     #[test]
+    fn endless_recursion_leaves_one_short_reason() {
+        let (src, addr) = deployed(r#"(module (func $f (call $f) (call $f)) (func (export "init")) (func (export "go") (call $f)))"#);
+        let r = call_on(&src, &addr, "egot1bob", "go", &[], strict(2)).unwrap();
+        assert_eq!(r.result.error.as_deref(), Some("Execution error: wasm trap: call stack exhausted"));
+    }
+
+    #[test]
+    fn a_contract_with_shared_memory_does_not_run() {
+        let wasm = wat::parse_str(r#"(module (memory 1 2 shared) (func (export "init")))"#).unwrap();
+        let old = deploy_on(&MemSource::default(), &wasm, "egot1alice", &[], env(1, 1, false)).unwrap_err().to_string();
+        assert!(old.contains("shared memory support is disabled"), "{old}");
+        assert!(deploy_on(&MemSource::default(), &wasm, "egot1alice", &[], strict(1)).is_err());
+    }
+
+    #[test]
     fn text_is_not_taken_as_contract_code() {
         assert!(deploy_on(&MemSource::default(), b"(module (func (export \"init\")))", "egot1alice", &[], strict(1)).is_err());
     }

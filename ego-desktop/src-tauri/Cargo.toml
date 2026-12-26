@@ -80,7 +80,7 @@ opener = "0.6"
 sysinfo = "0.30"
 local-ip-address = "0.6"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2", "charset", "system-proxy"] }
-hyper   = { version = "0.14", features = ["http1", "http2", "server"] }
+hyper   = { version = "0.14", features = ["http1", "server"] }
 # JSON-RPC + WebSocket server — external devs / JS SDK connect here
 axum        = { version = "0.6", features = ["ws"] }
 igd-next = { version = "0.16", features = ["aio_tokio"] }
@@ -161,6 +161,8 @@ wry = { path = "patches/wry" }
 libp2p-upnp = { path = "patches/libp2p-upnp" }
 libp2p-tls = { path = "patches/libp2p-tls" }
 libp2p-yamux = { path = "patches/libp2p-yamux" }
+libp2p-dns = { path = "patches/libp2p-dns" }
+libp2p-mdns = { path = "patches/libp2p-mdns" }
 libp2p-gossipsub = { path = "patches/libp2p-gossipsub" }
 libp2p-webrtc = { path = "patches/libp2p-webrtc" }
 webrtc-dtls = { path = "patches/webrtc-dtls" }

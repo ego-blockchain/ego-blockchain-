@@ -24,7 +24,7 @@ fn env(h: u64, fuel: u64) -> ExecEnv {
         fuel,
         allow_transfers: false,
         #[cfg(feature = "strict-field")]
-        strict: false,
+        strict: std::env::var("RULES").as_deref() == Ok("mainnet"),
     }
 }
 
@@ -177,6 +177,17 @@ const RAW: &[(&str, &str)] = &[
     ("texterror", "(module (func (export \"init\") (nonsense)))"),
 ];
 
+const DEPTH: &[(&str, &str)] = &[
+    ("depth-small", r#"(module (func $f (param i32) (if (local.get 0) (then (call $f (i32.sub (local.get 0) (i32.const 1))))))
+        (func (export "init")) (func (export "go") (param i32) (call $f (local.get 0))))"#),
+    ("depth-wide", r#"(module (func $f (param i32 i64 i64 i64 i64) (result i64)
+        (if (result i64) (local.get 0)
+          (then (i64.add (i64.mul (local.get 1) (local.get 2)) (i64.add (i64.xor (local.get 3) (local.get 4))
+            (call $f (i32.sub (local.get 0) (i32.const 1)) (local.get 2) (local.get 3) (local.get 4) (local.get 1)))))
+          (else (i64.const 5))))
+        (func (export "init")) (func (export "go") (param i32) (result i64) (call $f (local.get 0) (i64.const 1) (i64.const 2) (i64.const 3) (i64.const 4))))"#),
+];
+
 const COUNTER: &str = r#"contract Counter {
     pub fn init() {
         storage.set("count", 0);
@@ -214,6 +225,12 @@ fn main() {
             Err(_) => out.push_str(&format!("{name} NOT BUILT\n")),
         }
         play(&format!("{name}-text"), text.as_bytes(), &go(1), &mut out);
+    }
+    if first == 1 {
+        let depths: Vec<(&str, Vec<u8>)> = (1..=60u32).map(|k| ("go", (k * 1000).to_le_bytes().to_vec())).collect();
+        for (name, text) in DEPTH {
+            play(name, &wat::parse_str(text).unwrap(), &depths, &mut out);
+        }
     }
     match urego_compiler::compile(COUNTER) {
         Ok(c) => play("counter", &c, &[("bump", vec![]), ("bump", vec![]), ("count", vec![])], &mut out),

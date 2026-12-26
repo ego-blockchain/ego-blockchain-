@@ -16,8 +16,14 @@ const MAX_CROSS_CALL_FUEL: u64   = DEFAULT_CALL_FUEL;
 // ── Shared WASM engine + compiled-module cache ────────────────────────────────
 static WASM_ENGINES: [std::sync::OnceLock<Engine>; 2] = [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
 static MODULE_CACHE: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::HashMap<String, Module>>
+    std::sync::Mutex<std::collections::HashMap<String, Compiled>>
 > = std::sync::OnceLock::new();
+
+#[derive(Clone)]
+struct Compiled {
+    module: Module,
+    shares_memory: bool,
+}
 
 fn default_val(vt: &wasmtime::ValType) -> wasmtime::Val {
     if vt.is_i64()      { wasmtime::Val::I64(0) }
@@ -45,7 +51,27 @@ fn get_engine(strict: bool) -> &'static Engine {
 
 /// Returns a compiled Module for the given WASM bytes, reusing a cached
 /// version when the blake3 code-hash matches (avoids re-JIT per call).
-fn get_or_compile(wasm_bytes: &[u8], strict: bool) -> Result<Module, VmError> {
+const SHARED_MEMORY_OFF: &str =
+    "shared memory support is disabled for this engine -- see `Config::shared_memory`";
+
+fn shares_memory(code: &[u8]) -> bool {
+    use wasmparser::{Parser, Payload};
+    let Ok(code) = wat::parse_bytes(code) else { return false };
+    for part in Parser::new(0).parse_all(&code) {
+        match part {
+            Ok(Payload::MemorySection(list)) => return list.into_iter().flatten().any(|m| m.shared),
+            Ok(Payload::CodeSectionStart { .. }) | Err(_) => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn reason(e: &anyhow::Error, strict: bool) -> String {
+    if strict { e.root_cause().to_string() } else { e.to_string() }
+}
+
+fn get_or_compile(wasm_bytes: &[u8], strict: bool) -> Result<Compiled, VmError> {
     let code_hash = format!("{}{}", strict as u8, hex::encode(blake3::hash(wasm_bytes).as_bytes()));
     let cache = MODULE_CACHE
         .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
@@ -57,6 +83,7 @@ fn get_or_compile(wasm_bytes: &[u8], strict: bool) -> Result<Module, VmError> {
     let engine = get_engine(strict);
     let module = if strict { Module::from_binary(engine, wasm_bytes) } else { Module::new(engine, wasm_bytes) }
         .map_err(|e| VmError::CompileError(e.to_string()))?;
+    let module = Compiled { module, shares_memory: !strict && shares_memory(wasm_bytes) };
     let mut held = cache.lock().unwrap_or_else(|e| e.into_inner());
     if held.len() >= MODULE_CACHE_MAX {
         held.clear();
@@ -332,7 +359,7 @@ fn val_type_name(vt: &wasmtime::ValType) -> &'static str {
 }
 
 pub fn exported_functions(wasm_bytes: &[u8]) -> Result<Vec<String>, VmError> {
-    let module = get_or_compile(wasm_bytes, false)?;
+    let module = get_or_compile(wasm_bytes, false)?.module;
     let mut out = Vec::new();
     for export in module.exports() {
         let wasmtime::ExternType::Func(ft) = export.ty() else { continue };
@@ -413,12 +440,14 @@ fn result_bytes(results: &[wasmtime::Val]) -> Vec<u8> {
 }
 
 fn run_entrypoint(
-    module:     &Module,
+    compiled:   &Compiled,
     ctx:        HostCtx,
     entrypoint: &str,
     args:       &[u8],
     fuel:       u64,
 ) -> Result<(HostCtx, u64, Vec<u8>), VmError> {
+    let module = &compiled.module;
+    let strict = ctx.metered;
     let mut store = Store::new(module.engine(), ctx);
     store.set_fuel(fuel)
         .map_err(|e| VmError::ExecutionError(e.to_string()))?;
@@ -427,8 +456,13 @@ fn run_entrypoint(
 
     let linker = build_linker(module.engine())?;
 
-    let instance = linker.instantiate(&mut store, module)
-        .map_err(|e| VmError::InstantiationError(e.to_string()))?;
+    let ready = linker.instantiate_pre(module)
+        .map_err(|e| VmError::InstantiationError(reason(&e, strict)))?;
+    if compiled.shares_memory {
+        return Err(VmError::InstantiationError(SHARED_MEMORY_OFF.into()));
+    }
+    let instance = ready.instantiate(&mut store)
+        .map_err(|e| VmError::InstantiationError(reason(&e, strict)))?;
 
     if let Ok(set_args) = instance.get_typed_func::<(i32, i32), ()>(&mut store, "__set_args") {
         let mem = instance.get_memory(&mut store, "memory")
@@ -438,7 +472,7 @@ fn run_entrypoint(
         mem.write(&mut store, offset as usize, args)
             .map_err(|e| VmError::ExecutionError(e.to_string()))?;
         set_args.call(&mut store, (offset, args_len))
-            .map_err(|e| VmError::ExecutionError(e.to_string()))?;
+            .map_err(|e| VmError::ExecutionError(reason(&e, strict)))?;
     }
 
     let func = instance.get_func(&mut store, entrypoint)
@@ -506,7 +540,7 @@ fn run_entrypoint(
             if e.downcast_ref::<Trap>() == Some(&Trap::OutOfFuel) {
                 return Err(VmError::FuelExhausted);
             }
-            Err(VmError::ExecutionError(e.to_string()))
+            Err(VmError::ExecutionError(reason(e, strict)))
         }
     }
 }
