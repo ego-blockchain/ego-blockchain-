@@ -393,7 +393,7 @@ pub async fn shielded_scan_notes() -> Result<usize, EgoDesktopError> {
 fn require_open() -> Result<(), EgoDesktopError> {
     if !shielded::is_enabled() {
         return Err(EgoDesktopError::InvalidInput(
-            "The shielded pool is a testnet preview. Start Ego Desktop with EGO_SHIELDED_POOL=unaudited-testnet-only to use it.".into(),
+            "The shielded pool is turned off on this computer by the EGO_SHIELDED_POOL setting. Remove that setting and restart Ego Desktop to use it.".into(),
         ));
     }
     if !shielded_chain::rule_active_at_tip() {

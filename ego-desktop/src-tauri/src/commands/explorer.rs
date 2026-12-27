@@ -55,7 +55,7 @@ pub async fn get_network_stats() -> Result<NetworkStats, EgoDesktopError> {
             local_blocks: crate::chain_db::local_block_count(),
             local_transactions: crate::chain_db::local_tx_count(),
             node_count: node_count.max(1),
-            network: "Ego Testnet".into(),
+            network: if crate::net::NAME == "mainnet" { "Ego Mainnet" } else { "Ego Testnet" }.into(),
         })
     })
     .await

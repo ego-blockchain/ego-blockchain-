@@ -754,7 +754,7 @@ amount_out = (amount_in_with_fee × reserve_out)
 price_impact = 1 - (reserve_in / (reserve_in + amount_in))
 ```
 
-### Testnet pools
+### Example pools
 - **EGOC / EGUSD** — the primary pair, EGOC priced in the stablecoin
 - **EGOC / WBTC** — Bitcoin exposure via wrapped BTC
 - **EGOC / WETH** — Ethereum exposure via wrapped ETH
@@ -817,7 +817,7 @@ All cryptography mirrors the desktop: Ed25519 + Dilithium-2 signing, ML-KEM for 
 ### Stack
 `@ego-blockchain/sdk` for RPC and tx signing, `expo-secure-store` for keys, `expo-camera` for WalletConnect QR, `@noble/ed25519`, `aes-js`.
 
-Status: active development. TestFlight and Play Store open beta are planned once testnet stabilises."#
+Status: active development."#
 
     } else if q.contains("testnet deploy") || q.contains("run testnet") || q.contains("deploy testnet") || has_any_word(&q, &["docker", "vps"]) {
         r#"The testnet ships as a self-contained **Docker Compose** stack: a relay/seed node, four validators covering all 16 shards, and an nginx reverse proxy load-balancing across them.
@@ -880,10 +880,10 @@ The internet's infrastructure sits with a handful of centralized companies. Clou
 - **Consensus** — HotStuff BFT, 2f+1 quorum, 1–3s finality
 - **Crypto** — Ed25519 + Dilithium-2 (post-quantum signing) + Kyber-768 (post-quantum key exchange)
 - **Throughput** — 16 shards, 0.1s micro-slots, 100,000 TPS target
-- **Supply** — 100,000,000 EGOC maximum, with 100% of fees burned
+- **Supply** — 1,000,000,000 EGOC maximum
 
 ### Where it's at
-Testnet. The desktop app, Urego compiler, HTTP RPC and JS/TS SDK are all live and open-source. Ego Devices (the hardware nodes) are in development.
+The desktop app, Urego compiler, HTTP RPC and JS/TS SDK are all live and open-source. Ego Devices (the hardware nodes) are in development.
 
 Ask me about **earning**, **smart contracts**, **consensus**, **tokenomics**, or **what a dApp is**."#
 
@@ -907,9 +907,9 @@ Just open any of the tabs above to configure your node. Your **Deterministic Rew
     } else if q.contains("founder") || q.contains("artit") || q.contains("muhaxhiri") {
         "Artit Muhaxhiri is the founder of Ego Blockchain. He is a blockchain developer from Kosovo who previously built KosovaCoin and Roboti Besa."
     } else if q.contains("presale") || q.contains("seed") || q.contains("buy") {
-        "The Seed Round pre-sale is currently LIVE at $2.00 per EGOC (~18% discount vs. launch price). You can purchase using crypto (BTC, ETH, SOL, etc.) or card via Stripe. You'll receive an encrypted IOU file that will be credited at the Genesis Block."
+        "You buy EGOC on mainnet: open **Wallet** and press **Buy**. Pay by card or with crypto. The window shows the price and round right now, and the coins are sent to your wallet after the payment. Testnet coins are not for sale."
     } else if q.contains("tokenomics") || q.contains("supply") || q.contains("distribution") {
-        "Ego has a maximum supply of 100,000,000 EGOC.\n\nDistribution:\n- 40M Block emissions\n- 20M Liquidity & Treasury\n- 20M Investors / Seed\n- 10M Team\n- 10M Ecosystem\n\nBlock rewards halve every 2 years."
+        "Ego has a maximum supply of 1,000,000,000 EGOC.\n\nDistribution:\n- 300M Node rewards\n- 210M Block rewards\n- 200M Ecosystem\n- 150M Foundation\n- 140M Staking rewards\n\nBlock rewards halve every 4 years."
     } else if q.contains("genesis committee") || q.contains("committee") || q.contains("quorum")
         || q.contains("4 genesis") || q.contains("four genesis") {
         "Before block 1 there is no chain to read a validator set from, so the first set ships with the build: a list of four validators, each carrying an address AND a Dilithium public key.
@@ -936,7 +936,7 @@ STARKs are hash-based, which buys two things a pairing-based SNARK cannot: there
 
 A withdrawal proof is about 22 KB and verifies in roughly 4 ms. It stands in place of a signature: the withdrawal's sender field is the pool's own address, identical on every withdrawal, and the proof is what shows the spender owned a note without revealing which one.
 
-The circuit has had no external audit. Testnet only."
+The circuit has had no external audit, so treat it as experimental and only shield amounts you could afford to lose."
     } else if q.contains("consensus") || q.contains("bft") || q.contains("hotstuff") {
         "Ego uses HotStuff-style BFT, weighted by contribution rather than by headcount.
 
@@ -1053,7 +1053,7 @@ Two rules matter more than the rest. **`spent` means the committee agreed**, not
 ### Be realistic about the limits
 - **Amounts stay public.** They must be, or nodes could not check the pool balances. Only the *link* is hidden.
 - **Privacy comes from the crowd.** Your cover is everyone else holding notes of the size you spend. A near-empty pool gives little, and withdrawing right after depositing is linkable by timing. Wait, split across addresses and dates, and prefer denominations others hold. Large holders are the most exposed.
-- **Not audited.** No external review yet — testnet only, treat it as experimental.
+- **Not audited.** No external review yet, so treat it as experimental and only shield amounts you could afford to lose.
 - **Shielded-to-shielded transfers**, which would hide amounts too, are not built yet."#
     } else {
         r#"I am Ego AI. Ask me anything about Ego Blockchain — here's what I cover.
@@ -1071,7 +1071,7 @@ architecture & layers · consensus (HotStuff BFT) · sharding & TPS · block spe
 tokenomics · EGOC & EGUSD · DEX & AMM · oracle price feed · cross-chain bridge · DAO governance · privacy & shielded transactions
 
 ### Run it
-run a node · node types · testnet deployment · Ego Devices · mobile wallet · Messenger · EgoSafe
+run a node · node types · Ego Devices · mobile wallet · Messenger · EgoSafe
 
 ### Safety & integration
 **theft holds** · **developer API** (api.egoblockchain.com)
@@ -1091,6 +1091,9 @@ mod tests {
         assert!(answer("what happens if my coins are stolen", None).contains("Random committee"));
         assert!(answer("where is the developer api", None).contains("api.egoblockchain.com"));
         assert!(answer("hello", None).starts_with("Hello! I am Ego AI"));
+        let buy = answer("how do i buy egoc", None);
+        assert!(buy.contains("**Buy**") && !buy.contains("$2.00"), "{buy}");
+        assert!(answer("what is the max supply", None).contains("1,000,000,000"));
         assert!(answer("tell me more about it", Some("how does dao voting work")).contains("block 65,103"));
     }
 

@@ -1362,7 +1362,7 @@ const HostingPage: React.FC = () => {
       </div>
 
       <div className="bg-yellow-500/10 border border-yellow-500/30 rounded-xl px-4 py-3 text-xs text-yellow-200/90">
-        {isMainnet() ? 'Hosting is new and still being tested.' : 'Hosting runs on the Ego testnet and is still being tested.'} Keep your own copy of every site you publish here.
+        {isMainnet() ? 'Hosting is new.' : 'Hosting runs on the Ego testnet and is still being tested.'} Keep your own copy of every site you publish here.
       </div>
 
       <BrowserBar />

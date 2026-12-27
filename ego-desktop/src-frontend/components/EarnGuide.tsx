@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/tauri';
 import { useNavigate } from 'react-router-dom';
+import { isMainnet } from '../lib/network';
 
 export const EARN_GUIDE_SEEN_KEY = 'ego-earn-guide-seen-v1';
 
@@ -110,7 +111,7 @@ const EarnGuide: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onC
         <div className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-gray-700 bg-gray-800 px-6 py-5">
           <div>
             <h2 className="text-xl font-bold text-white">How your computer earns EGOC</h2>
-            <p className="mt-1 text-sm text-gray-400">The network pays nodes for what they give it. These are the rules it runs today, on the test network.</p>
+            <p className="mt-1 text-sm text-gray-400">The network pays nodes for what they give it. These are the rules it runs today{isMainnet() ? '.' : ', on the test network.'}</p>
           </div>
           <button onClick={onClose} className="shrink-0 rounded-lg px-2 py-1 text-gray-400 hover:bg-gray-700 hover:text-white" aria-label="Close">✕</button>
         </div>
@@ -215,7 +216,7 @@ const EarnGuide: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onC
               <p>Staking has a fixed budget of {num(g.stake_budget_per_day_egoc)} EGOC a day, halving every 4 years, so it lasts 120 years. Once everyone's staking would use more than that, every rate goes down as more people stake. {g.stake_live ? <>Right now: <b className="text-white">{num(g.stake_rate_plain_pct, 1)}%</b> for a plain stake, up to <b className="text-emerald-300">{num(g.stake_rate_best_pct, 1)}%</b> for an online node with {size(g.storage_points_cap / g.storage_points_per_gb)} on a one-year lock.</> : null} Stakers also pay 90% less in fees.</p>
             </Section>
 
-            <p className="px-1 text-xs text-gray-500">What you get depends on how many nodes are online, how much people buy and the EGOC price. These are test network coins.</p>
+            <p className="px-1 text-xs text-gray-500">What you get depends on how many nodes are online, how much people buy and the EGOC price.{isMainnet() ? '' : ' These are test network coins.'}</p>
           </div>
         )}
 

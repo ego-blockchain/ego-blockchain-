@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { isMainnet } from '../lib/network';
 import { invoke } from '@tauri-apps/api/tauri';
 import { useNavigate } from 'react-router-dom';
 import { useWallet } from '../App';
@@ -195,7 +196,7 @@ const StakingPage: React.FC = () => {
 
       <div className="flex items-center gap-2">
         <h1 className="text-xl font-bold">Staking</h1>
-        <span className="text-yellow-400 text-[10px] font-bold bg-yellow-400/15 px-1.5 py-px rounded">TEST</span>
+        {!isMainnet() && <span className="text-yellow-400 text-[10px] font-bold bg-yellow-400/15 px-1.5 py-px rounded">TEST</span>}
       </div>
 
       <div className="grid grid-cols-5 gap-3">
@@ -489,7 +490,7 @@ const StakingPage: React.FC = () => {
 
           <div className="bg-gray-800 rounded-2xl p-5 border border-gray-700">
             <h3 className="font-semibold mb-4 flex items-center gap-2">EGOC Tokenomics
-              <span className="text-yellow-400 text-[9px] font-bold bg-yellow-400/15 px-1.5 py-px rounded">TEST</span>
+              {!isMainnet() && <span className="text-yellow-400 text-[9px] font-bold bg-yellow-400/15 px-1.5 py-px rounded">TEST</span>}
             </h3>
             {tokenomics ? (
               <div className="space-y-3 text-sm">

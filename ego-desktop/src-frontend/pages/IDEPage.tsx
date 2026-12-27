@@ -412,7 +412,10 @@ function extractABI(source: string): string[] {
 
 function buildProjectFromTemplate(tpl: (typeof TEMPLATES)[number]): Project {
   const files: Record<string, ProjectFile> = {};
-  for (const [path, content] of Object.entries(tpl.files)) {
+  for (const [path, source] of Object.entries(tpl.files)) {
+    const content = path === 'ego.toml'
+      ? source.replace('testnet = "https://rpc.egoblockchain.com"', `${network().name} = "${rpcUrl()}"`)
+      : source;
     files[path] = { name: path.split('/').pop()!, content, language: getLanguage(path) };
   }
   return { name: tpl.name, files };
@@ -1465,7 +1468,7 @@ function RightPanel({
                   <div className="text-xs font-semibold text-green-400">
                     {deployLive ? '✓ Live on chain' : 'Deploy sent, waiting for its block…'}
                   </div>
-                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-green-800/60 text-green-300 border border-green-700/50">TESTNET</span>
+                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-green-800/60 text-green-300 border border-green-700/50">{isMainnet() ? 'MAINNET' : 'TESTNET'}</span>
                 </div>
                 {!deployLive && (
                   <div className="text-[10px] text-gray-400">

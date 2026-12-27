@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { listen } from '@tauri-apps/api/event';
 import { useWallet } from '../App';
 import { useConfirm } from '../hooks/useConfirm';
+import { isMainnet } from '../lib/network';
 import {
   api, assetMeta, errText, fmtAmount, fmtEgoc, fmtFiat, fmtNumber, fmtUnitPrice, isEgoc, isOpenStatus, MarketParams,
   marginLabel, methodLabel, OfferView, shortAddr, Side, STATUS_META, TradeView, unitPriceMicro, windowLabel,
@@ -322,7 +323,7 @@ export default function P2PPage() {
           </div>
           <div className="max-w-2xl rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-200">
             <b className="text-amber-100">P2P Trade is in beta.</b> Its escrow contracts have not had an outside security audit yet, and a bug could delay or lose coins.
-            Start with small amounts you can afford to lose and never trade large sums. EGOC is on the Ego test network for now; all other coins trade on their real networks, with real money.
+            Start with small amounts you can afford to lose and never trade large sums. {isMainnet() ? 'All coins here are real and trade on their real networks.' : 'EGOC is on the Ego test network for now; all other coins trade on their real networks, with real money.'}
           </div>
           <p className="text-sm text-gray-400 max-w-2xl">
             Buy and sell EGOC, USDT, USDC, ETH, BNB, TRX, POL, SOL and ADA directly with other people for cash, bank transfer or apps.

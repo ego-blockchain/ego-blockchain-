@@ -1528,13 +1528,13 @@ const WalletPage: React.FC = () => {
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
                             <span className="text-sm font-semibold">EGOC</span>
-                            <span className="text-yellow-400 text-[9px] font-bold bg-yellow-400/15 px-1 py-px rounded">TESTNET</span>
+                            {!isMainnet() && <span className="text-yellow-400 text-[9px] font-bold bg-yellow-400/15 px-1 py-px rounded">TESTNET</span>}
                           </div>
                           <div className="text-xs font-mono text-gray-400 truncate">{myAddress}</div>
                         </div>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
-                        <span className="text-xs px-2 py-1 rounded-lg bg-gray-700/60">{formatted} <span className="text-yellow-400/70">Test</span></span>
+                        <span className="text-xs px-2 py-1 rounded-lg bg-gray-700/60">{formatted}{!isMainnet() && <> <span className="text-yellow-400/70">Test</span></>}</span>
                         <button
                           onClick={() => copyChainAddress('EGOC', myAddress)}
                           className={`text-xs px-2 py-1 rounded-lg transition ${copiedChain === 'EGOC' ? 'bg-green-500/20 text-green-400' : 'bg-gray-700/60 hover:bg-gray-700'}`}

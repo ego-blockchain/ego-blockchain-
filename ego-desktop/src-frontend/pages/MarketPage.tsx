@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
+import { isMainnet } from '../lib/network';
 import { invoke } from '@tauri-apps/api/tauri';
 import { EGOC_PRICE_USD, EGOC_SUPPLY } from '../constants';
 import { useWallet } from '../App';
@@ -575,7 +576,7 @@ const MarketPage: React.FC = () => {
               <img src="/egoc.png" alt="EGOC" className="w-7 h-7 rounded-full object-contain shrink-0" style={{ background: '#0a0f1e' }} />
               <div className="flex-1 min-w-0">
                 <div className="text-xs font-semibold flex items-center gap-1.5">EGOC
-                  <span className="text-yellow-400 text-[9px] font-bold bg-yellow-400/15 px-1 py-px rounded">TEST</span>
+                  {!isMainnet() && <span className="text-yellow-400 text-[9px] font-bold bg-yellow-400/15 px-1 py-px rounded">TEST</span>}
                 </div>
                 <div className="text-[11px] text-gray-500">
                   {egocBalance.toLocaleString(undefined, { maximumFractionDigits: 4 })} EGOC
@@ -643,7 +644,7 @@ const MarketPage: React.FC = () => {
             <div className="text-left">
               <div className="flex items-center gap-1.5">
                 <span className="text-sm font-semibold">EGOC</span>
-                <span className="text-yellow-400 text-[9px] font-bold bg-yellow-400/15 px-1 py-px rounded">TEST</span>
+                {!isMainnet() && <span className="text-yellow-400 text-[9px] font-bold bg-yellow-400/15 px-1 py-px rounded">TEST</span>}
               </div>
               <div className="text-xs text-gray-500">Ego Coin</div>
             </div>

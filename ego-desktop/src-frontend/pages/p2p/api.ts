@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/tauri';
 import { requireConfirm } from '../../lib/totp';
+import { isMainnet } from '../../lib/network';
 
 export type Side = 'sell' | 'buy';
 export type Price = { fixed: number } | { margin_bps: number };
@@ -324,7 +325,7 @@ export interface AssetMeta {
 }
 
 export const ASSETS: AssetMeta[] = [
-  { id: 'EGOC', symbol: 'EGOC', chain: 'Ego test network', family: 'ego', color: '#d2eb2b', digits: 2 },
+  { id: 'EGOC', symbol: 'EGOC', get chain() { return isMainnet() ? 'Ego Network' : 'Ego test network'; }, family: 'ego', color: '#d2eb2b', digits: 2 },
   { id: 'USDT-TRC20', symbol: 'USDT', chain: 'Tron · TRC-20', family: 'tron', color: '#26A17B', digits: 2 },
   { id: 'USDT-ERC20', symbol: 'USDT', chain: 'Ethereum · ERC-20', family: 'evm', color: '#26A17B', digits: 2 },
   { id: 'USDT-BEP20', symbol: 'USDT', chain: 'BNB Chain · BEP-20', family: 'evm', color: '#26A17B', digits: 2 },
