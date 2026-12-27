@@ -19,10 +19,10 @@ mod imp {
 
     const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
-    fn open(write: bool) -> Result<RegKey, String> {
-        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        let access = if write { KEY_READ | KEY_WRITE } else { KEY_READ };
-        hkcu.open_subkey_with_flags(RUN_KEY, access)
+    fn open() -> Result<RegKey, String> {
+        RegKey::predef(HKEY_CURRENT_USER)
+            .create_subkey_with_flags(RUN_KEY, KEY_READ | KEY_WRITE)
+            .map(|(key, _)| key)
             .map_err(|e| format!("cannot open Run key: {e}"))
     }
 
@@ -30,7 +30,7 @@ mod imp {
     pub fn enable() -> Result<(), String> {
         let exe = exe_path()?;
         let value = format!("\"{}\" {}", exe.display(), HIDDEN_FLAG);
-        open(true)?
+        open()?
             .set_value(APP_KEY, &value)
             .map_err(|e| format!("cannot write Run key: {e}"))
     }

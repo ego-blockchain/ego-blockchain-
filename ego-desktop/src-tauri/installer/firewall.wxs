@@ -32,12 +32,16 @@
     <CustomAction Id="EgoFirewallDropOldApp" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
       ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall delete rule name="Ego Desktop (installed app)"' />
 
+    <CustomAction Id="EgoRemoveOldShortcuts" Directory="TARGETDIR" Execute="deferred" Impersonate="no" Return="ignore"
+      ExeCommand='"[System64Folder]cmd.exe" /c del /q "[ProgramMenuFolder]Ego Desktop\Ego Desktop.lnk" "[DesktopFolder]Ego Desktop.lnk" "[ProgramFiles64Folder]Ego Desktop\Uninstall Ego Desktop.lnk" &amp; rd "[ProgramMenuFolder]Ego Desktop" &amp; rd "[ProgramFiles64Folder]Ego Desktop"' />
+
     <CustomAction Id="EgoCloseOldApp" Directory="TARGETDIR" Execute="immediate" Return="ignore"
       ExeCommand='"[System64Folder]WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -Command "Get-Process -Name &apos;Ego Desktop&apos; -ErrorAction SilentlyContinue | Where-Object Path -like &apos;*\Ego Desktop\Ego Desktop.exe&apos; | Stop-Process -Force; Start-Sleep 2"' />
 
     <InstallExecuteSequence>
       <Custom Action="EgoCloseOldApp" Before="InstallValidate">EGOOLDTESTNET</Custom>
       <Custom Action="EgoFirewallDropOldApp" Before="EgoFirewallDropApp">EGOOLDTESTNET</Custom>
+      <Custom Action="EgoRemoveOldShortcuts" Before="EgoFirewallDropOldApp">EGOOLDTESTNET</Custom>
       <Custom Action="EgoFirewallDropApp" After="InstallFiles">NOT REMOVE~="ALL"</Custom>
       <Custom Action="EgoFirewallAddApp" After="EgoFirewallDropApp">NOT REMOVE~="ALL"</Custom>
       <Custom Action="EgoFirewallDropPhones" After="EgoFirewallAddApp">NOT REMOVE~="ALL"</Custom>
