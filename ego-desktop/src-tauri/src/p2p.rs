@@ -5623,6 +5623,22 @@ async fn refresh_dht_self(address: &str, endpoint: &str, name: &str) {
     }
 }
 
+const PAYMENT_WAIT_TRIES: usize = 4;
+
+async fn admit_rental(
+    id: &str,
+    claimed: &Option<crate::chain_db::ComputeReservation>,
+    renter: &str,
+    me: &str,
+    uses: bool,
+) -> Result<Result<crate::chain_db::ComputeReservation, String>, tokio::task::JoinError> {
+    let (id, claimed, renter, me) = (id.to_string(), claimed.clone(), renter.to_string(), me.to_string());
+    tokio::task::spawn_blocking(move || {
+        crate::compute_admission::admit(&id, claimed.as_ref(), &renter, &me, chrono::Utc::now().timestamp(), uses)
+    })
+    .await
+}
+
 /// Provider-side handler: invoked when an inbound libp2p compute-exec request
 /// arrives. Verifies the buyer's signed reservation attestation, then either
 /// runs the command (kind="EXEC") or gathers usage metrics (kind="METRICS").
@@ -5668,10 +5684,19 @@ async fn serve_compute_exec(req: ComputeExecRequest) -> ComputeExecResponse {
         let claimed = req.reservation.clone();
         let renter  = derived_bech32.clone();
         let me      = my_addr.clone();
-        match tokio::task::spawn_blocking(move || {
-            crate::compute_admission::admit(&id, claimed.as_ref(), &renter, &me, now)
-        }).await {
+        let uses    = req.kind != "METRICS";
+        let mut answer = admit_rental(&id, &claimed, &renter, &me, uses).await;
+        for _ in 0..PAYMENT_WAIT_TRIES {
+            if !uses || !matches!(&answer, Ok(Err(e)) if e.starts_with(crate::compute_admission::UNPAID)) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            answer = admit_rental(&id, &claimed, &renter, &me, uses).await;
+        }
+        match answer {
             Ok(Ok(r))  => r,
+            Ok(Err(e)) if e.starts_with(crate::compute_admission::UNPAID) =>
+                return ComputeExecResponse { ok: false, status: 402, body: e },
             Ok(Err(e)) => return ComputeExecResponse { ok: false, status: 403, body: e },
             Err(e)     => return ComputeExecResponse { ok: false, status: 500, body: e.to_string() },
         }
@@ -5905,7 +5930,7 @@ fn validate_tunnel_handshake(hs: &TunnelHandshake) -> Result<crate::chain_db::Co
         return Err("invalid Dilithium signature".into());
     }
 
-    crate::compute_admission::admit(&hs.reservation_id, hs.reservation.as_ref(), &derived, &my_addr, now)
+    crate::compute_admission::admit(&hs.reservation_id, hs.reservation.as_ref(), &derived, &my_addr, now, true)
 }
 
 /// Provider side: handle one inbound tunnel stream — read+verify the handshake,
@@ -8879,13 +8904,13 @@ async fn build_swarm(
                 ),
                 relay_client,
                 relay_server: relay::Behaviour::new(peer_id, relay::Config {
-                    max_reservations:          4096,
-                    max_reservations_per_peer: 64,
+                    max_reservations:          1024,
+                    max_reservations_per_peer: 4,
                     reservation_duration:      Duration::from_secs(3600),
-                    max_circuits:              4096,
-                    max_circuits_per_peer:     256,
-                    max_circuit_duration:      Duration::from_secs(7200),
-                    max_circuit_bytes:         u64::MAX,
+                    max_circuits:              512,
+                    max_circuits_per_peer:     16,
+                    max_circuit_duration:      Duration::from_secs(3600),
+                    max_circuit_bytes:         128 * 1024 * 1024,
                     ..Default::default()
                 }),
                 dcutr:    dcutr::Behaviour::new(peer_id),
@@ -19961,6 +19986,14 @@ mod compute_exec_tests {
         let stranger = ego_core::KeyPair::generate();
         let resp = serve_compute_exec(request(&stranger, &booked, "SPECS", "")).await;
         assert_eq!(resp.status, 403, "{}", resp.body);
+
+        crate::compute_admission::tests::PAID.lock().unwrap().insert(booked.reservation_id.clone(), 0);
+        for kind in ["METRICS", "SPECS"] {
+            let resp = serve_compute_exec(request(&renter, &booked, kind, "")).await;
+            assert_eq!(resp.status, 402, "{kind} on an unpaid rental: {}", resp.body);
+        }
+        crate::compute_admission::tests::PAID.lock().unwrap().insert(booked.reservation_id.clone(), 2_000);
+        tokio::time::sleep(std::time::Duration::from_secs(6)).await;
 
         let resp = serve_compute_exec(request(&renter, &booked, "METRICS", "")).await;
         assert!(resp.ok, "{}", resp.body);
