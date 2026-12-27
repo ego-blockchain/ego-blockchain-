@@ -7,8 +7,8 @@
     "withGlobalTauri": false
   },
   "package": {
-    "productName": "Ego Desktop",
-    "version": "0.3.722"
+    "productName": "Ego Desktop Testnet",
+    "version": "0.3.725"
   },
   "tauri": {
     "allowlist": {
@@ -98,7 +98,7 @@
       "copyright": "",
       "category": "DeveloperTool",
       "shortDescription": "Quantum-Safe Blockchain Desktop App",
-      "longDescription": "Ego Desktop - Experience quantum-safe blockchain technology with secure key generation, feeless transactions, encrypted file sharing, and blockchain earnings.",
+      "longDescription": "Ego Desktop Testnet - Experience quantum-safe blockchain technology with secure key generation, feeless transactions, encrypted file sharing, and blockchain earnings.",
       "deb": {
         "depends": []
       },
@@ -139,7 +139,7 @@
       {
         "fullscreen": false,
         "resizable": true,
-        "title": "Ego Desktop",
+        "title": "Ego Desktop Testnet",
         "width": 1200,
         "height": 805,
         "minWidth": 900,

@@ -7,7 +7,7 @@ The mainnet build (`npm run tauri-build-mainnet`, or a `mainnet-v*` tag in CI) r
 On each computer that will make the first blocks (at least 3):
 
 1. Install the mainnet build.
-2. Run it once in draft mode to create the wallet: `EGO_GENESIS_DRAFT=1 "Ego Desktop Mainnet" --server`. A draft run keeps its chain in `chain_rocksdb_draft`, never in the real chain folder. Stop it with Ctrl+C.
+2. Run it once in draft mode to create the wallet: `EGO_GENESIS_DRAFT=1 "Ego Desktop" --server`. A draft run keeps its chain in `chain_rocksdb_draft`, never in the real chain folder. Stop it with Ctrl+C.
 3. Write down the 24 words: `--recovery-phrase`.
 4. Print the node's line for the starting list: `--genesis-entry`.
 

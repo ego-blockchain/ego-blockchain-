@@ -2001,7 +2001,7 @@ const WalletPage: React.FC = () => {
               <h3 className="text-base font-bold">Buy EGOC</h3>
             </div>
             <p className="text-sm text-gray-200">Buy opens with the mainnet on January 1, 2027.</p>
-            <p className="text-sm text-gray-400">You pay a fixed price by card or crypto, and the coins arrive in your mainnet wallet right away. Buy is in Ego Desktop Mainnet, which you can download from egoblockchain.com at launch.</p>
+            <p className="text-sm text-gray-400">You pay a fixed price by card or crypto, and the coins arrive in your mainnet wallet right away. Buy is in the mainnet app, Ego Desktop, which you can download from egoblockchain.com at launch.</p>
             <button
               onClick={() => setShowBuySoon(false)}
               className="w-full rounded-xl py-2.5 text-sm font-semibold bg-gray-700 hover:bg-gray-600 transition-colors"

@@ -19,6 +19,7 @@ export async function loadNetwork(): Promise<void> {
 
 export const network = (): NetworkInfo => current;
 export const isMainnet = (): boolean => current.name === 'mainnet';
+export const appName = (): string => (isMainnet() ? 'Ego Desktop' : 'Ego Desktop Testnet');
 export const addrPrefix = (): string => current.addr_prefix;
 export const sysAddr = (rest: string): string => current.addr_prefix + rest;
 export const isOwnAddress = (s: string): boolean => s.startsWith(current.addr_prefix);

@@ -97,7 +97,7 @@ mod imp {
              Exec=\"{}\" {HIDDEN_FLAG}\n\
              Terminal=false\n\
              X-GNOME-Autostart-enabled=true\n",
-            if cfg!(feature = "mainnet") { "Ego Desktop Mainnet" } else { "Ego Desktop" },
+            crate::net::APP_NAME,
             exe.display()
         );
         std::fs::write(&path, entry).map_err(|e| format!("cannot write desktop entry: {e}"))

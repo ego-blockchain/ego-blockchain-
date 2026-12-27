@@ -1,6 +1,9 @@
 #[cfg(not(feature = "mainnet"))]
 mod id {
     pub const NAME: &str = "testnet";
+    pub const APP_NAME: &str = "Ego Desktop Testnet";
+    pub const APP_SLUG: &str = "ego-desktop-testnet";
+    pub const APP_ID: &str = "com.ego.desktop";
     pub const CHAIN_ID: u8 = 1;
     pub const HRP: &str = "egot";
     pub const ADDR_PREFIX: &str = "egot1";
@@ -30,6 +33,9 @@ mod id {
 #[cfg(feature = "mainnet")]
 mod id {
     pub const NAME: &str = "mainnet";
+    pub const APP_NAME: &str = "Ego Desktop";
+    pub const APP_SLUG: &str = "ego-desktop";
+    pub const APP_ID: &str = "com.ego.mainnet";
     pub const CHAIN_ID: u8 = 0;
     pub const HRP: &str = "ego";
     pub const ADDR_PREFIX: &str = "ego1";

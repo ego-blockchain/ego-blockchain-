@@ -1,10 +1,36 @@
 {
   "package": {
-    "productName": "Ego Desktop Mainnet"
+    "productName": "Ego Desktop"
   },
   "tauri": {
     "bundle": {
-      "identifier": "com.ego.mainnet"
-    }
+      "identifier": "com.ego.mainnet",
+      "longDescription": "Ego Desktop - Experience quantum-safe blockchain technology with secure key generation, feeless transactions, encrypted file sharing, and blockchain earnings.",
+      "windows": {
+        "wix": {
+          "fragmentPaths": [
+            "installer/firewall-mainnet.wxs"
+          ]
+        }
+      }
+    },
+    "windows": [
+      {
+        "fullscreen": false,
+        "resizable": true,
+        "title": "Ego Desktop",
+        "width": 1200,
+        "height": 805,
+        "minWidth": 900,
+        "minHeight": 605,
+        "center": true,
+        "decorations": false,
+        "transparent": false,
+        "alwaysOnTop": false,
+        "skipTaskbar": false,
+        "visible": false,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion"
+      }
+    ]
   }
 }

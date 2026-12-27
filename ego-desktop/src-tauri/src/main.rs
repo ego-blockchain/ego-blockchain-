@@ -102,7 +102,7 @@ use tauri::{CustomMenuItem, Menu, MenuItem, Submenu};
 #[cfg(target_os = "windows")]
 fn register_windows_notifications() {
     use std::os::windows::process::CommandExt;
-    let aumid = "com.ego.desktop";
+    let aumid = crate::net::APP_ID;
     let key = format!(r"HKCU\SOFTWARE\Classes\AppUserModelId\{}", aumid);
 
     // WinRT toast notifications require a PNG for IconUri — .ico silently fails to render.
@@ -122,7 +122,7 @@ fn register_windows_notifications() {
     // Register the AUMID so Windows trusts this process for toast notifications.
     // Must happen before Tauri's notification subsystem initialises.
     let _ = std::process::Command::new("reg")
-        .args(["add", &key, "/v", "DisplayName", "/t", "REG_EXPAND_SZ", "/d", "Ego Desktop", "/f"])
+        .args(["add", &key, "/v", "DisplayName", "/t", "REG_EXPAND_SZ", "/d", crate::net::APP_NAME, "/f"])
         .creation_flags(0x08000000)
         .output();
 
@@ -141,14 +141,20 @@ fn register_windows_notifications() {
         .unwrap_or_default();
 
     if let Ok(appdata) = std::env::var("APPDATA") {
-        let lnk = format!(r"{}\Microsoft\Windows\Start Menu\Programs\Ego Desktop.lnk", appdata);
+        let programs = format!(r"{}\Microsoft\Windows\Start Menu\Programs", appdata);
+        let lnk = format!(r"{}\{}.lnk", programs, crate::net::APP_NAME);
+        let old = format!(r"{}\Ego Desktop.lnk", programs);
         if !exe_path.is_empty() && !std::path::Path::new(&lnk).exists() {
             let script = format!(
                 "$ws=New-Object -ComObject WScript.Shell;\
                  $s=$ws.CreateShortcut('{lnk}');\
                  $s.TargetPath='{exe}';\
-                 $s.Description='Ego Desktop';\
-                 $s.Save()",
+                 $s.Description='{name}';\
+                 $s.Save();\
+                 if((Test-Path -LiteralPath '{old}') -and -not (Test-Path -LiteralPath $ws.CreateShortcut('{old}').TargetPath)){{\
+                 Remove-Item -LiteralPath '{old}' -Force}}",
+                name = crate::net::APP_NAME,
+                old = old.replace('\'', "''"),
                 lnk = lnk.replace('\'', "''"),
                 exe = exe_path.replace('\'', "''"),
             );

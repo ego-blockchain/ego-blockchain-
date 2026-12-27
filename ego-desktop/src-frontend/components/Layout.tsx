@@ -1,3 +1,4 @@
+import { appName } from '../lib/network';
 import React, { useState, useRef, useEffect } from 'react';
 import { Outlet, NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { invoke } from '@tauri-apps/api/tauri';
@@ -494,7 +495,7 @@ const UpdateBanner: React.FC = () => {
         <span className="text-lg shrink-0">⚠️</span>
         <div className="min-w-0 flex-1">
           <div className="text-sm font-semibold text-red-200">
-            Required update: install Ego Desktop v{info.latest} now
+            Required update: install {appName()} v{info.latest} now
           </div>
           <div className="text-xs text-red-100/80">
             Until you do, your node can't make blocks or earn. You're running v{info.current}.
@@ -515,7 +516,7 @@ const UpdateBanner: React.FC = () => {
       <span className="text-lg shrink-0">⬆️</span>
       <div className="min-w-0 flex-1">
         <div className="text-sm font-semibold text-blue-200">
-          Ego Desktop v{info.latest} is available
+          {appName()} v{info.latest} is available
         </div>
         <div className="text-xs text-gray-400 truncate">
           {info.notes || `You're running v${info.current}.`}

@@ -1,3 +1,4 @@
+import { appName } from '../lib/network';
 import React, { useState, useEffect, useCallback } from 'react';
 import { invoke } from '@tauri-apps/api/tauri';
 import { passwordProblem } from '../lib/password';
@@ -181,7 +182,7 @@ export function GlobalLockScreen({ children }: { children: React.ReactNode }) {
           ✕
         </button>
         <div className="w-16 h-16 bg-blue-500/20 text-blue-400 rounded-full flex items-center justify-center mx-auto mb-5 text-2xl">🔒</div>
-        <h2 className="text-2xl font-bold text-white mb-2">Ego Desktop Locked</h2>
+        <h2 className="text-2xl font-bold text-white mb-2">{appName()} Locked</h2>
         <p className="text-sm text-gray-400 mb-6">Enter your password to continue.</p>
         <div className="mb-4">
           <PasswordField value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" autoFocus className="w-full bg-gray-900 border border-gray-600 rounded-xl px-4 py-3 text-white outline-none focus:border-blue-500 transition" />

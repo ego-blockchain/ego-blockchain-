@@ -1,3 +1,4 @@
+import { appName } from '../lib/network';
 import React, { useState } from 'react';
 import { appWindow } from '@tauri-apps/api/window';
 import { open as openUrl } from '@tauri-apps/api/shell';
@@ -178,7 +179,7 @@ const TitleBar: React.FC = () => {
 
         {/* Drag region + title */}
         <div data-tauri-drag-region className="flex-1 h-full flex items-center justify-center">
-          <span className="text-xs text-gray-500 font-medium pointer-events-none">Ego Desktop</span>
+          <span className="text-xs text-gray-500 font-medium pointer-events-none">{appName()}</span>
         </div>
 
         {/* Donate button */}

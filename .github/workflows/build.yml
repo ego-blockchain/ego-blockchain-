@@ -25,7 +25,7 @@ on:
         type: boolean
         default: false
       mainnet:
-        description: 'Build the mainnet app (Ego Desktop Mainnet) instead of the testnet app'
+        description: 'Build the mainnet app (Ego Desktop) instead of the testnet app'
         required: false
         type: boolean
         default: false
@@ -41,25 +41,25 @@ env:
 
     | Platform | File |
     |----------|------|
-    | **Windows** | `Ego Desktop_*_x64_en-US.msi` |
-    | **macOS** (M1/M2/M3/M4) | `Ego Desktop_*_aarch64.dmg` |
-    | **macOS** (Intel) | `Ego Desktop_*_x64.dmg` |
-    | **Linux** | `Ego Desktop_*_amd64.AppImage` |
+    | **Windows** | `${{ (startsWith(github.ref_name, 'mainnet-v') || inputs.mainnet == true) && 'Ego.Desktop' || 'Ego.Desktop.Testnet' }}_*_x64_en-US.msi` |
+    | **macOS** (M1/M2/M3/M4) | `${{ (startsWith(github.ref_name, 'mainnet-v') || inputs.mainnet == true) && 'Ego.Desktop' || 'Ego.Desktop.Testnet' }}_*_aarch64.dmg` |
+    | **macOS** (Intel) | `${{ (startsWith(github.ref_name, 'mainnet-v') || inputs.mainnet == true) && 'Ego.Desktop' || 'Ego.Desktop.Testnet' }}_*_x64.dmg` |
+    | **Linux** | `${{ (startsWith(github.ref_name, 'mainnet-v') || inputs.mainnet == true) && 'ego-desktop' || 'ego-desktop-testnet' }}_*_amd64.AppImage` |
 
     ### Windows
     1. Download the `.msi` file and run it — follow the installer wizard.
 
     ### macOS
     1. Download the `.dmg` file.
-    2. Open it and drag **Ego Desktop** into your Applications folder.
+    2. Open it and drag **${{ (startsWith(github.ref_name, 'mainnet-v') || inputs.mainnet == true) && 'Ego Desktop' || 'Ego Desktop Testnet' }}** into your Applications folder.
     3. First launch: **right-click the app → Open → Open**.
     4. If the app still won't open, run this in Terminal:
        ```bash
-       xattr -dr com.apple.quarantine "/Applications/Ego Desktop.app"
+       xattr -dr com.apple.quarantine "/Applications/${{ (startsWith(github.ref_name, 'mainnet-v') || inputs.mainnet == true) && 'Ego Desktop' || 'Ego Desktop Testnet' }}.app"
        ```
 
     ### Linux
-    1. `chmod +x Ego.Desktop_*_amd64.AppImage && ./Ego.Desktop_*_amd64.AppImage`
+    1. `chmod +x ${{ (startsWith(github.ref_name, 'mainnet-v') || inputs.mainnet == true) && 'ego-desktop' || 'ego-desktop-testnet' }}_*_amd64.AppImage && ./${{ (startsWith(github.ref_name, 'mainnet-v') || inputs.mainnet == true) && 'ego-desktop' || 'ego-desktop-testnet' }}_*_amd64.AppImage`
 
 jobs:
   release:
@@ -77,10 +77,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}
           BODY: ${{ env.RELEASE_BODY }}
+          APP_TITLE: ${{ (startsWith(github.ref_name, 'mainnet-v') || inputs.mainnet == true) && 'Ego Desktop' || 'Ego Desktop Testnet' }}
         run: |
           ID=$(gh api "repos/${{ github.repository }}/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -1)
           if [ -z "$ID" ]; then
-            ID=$(gh api "repos/${{ github.repository }}/releases" -f tag_name="$TAG" -f name="Ego Desktop $TAG" -f body="$BODY" -F draft=true -F prerelease=false --jq .id)
+            ID=$(gh api "repos/${{ github.repository }}/releases" -f tag_name="$TAG" -f name="$APP_TITLE $TAG" -f target_commitish="$GITHUB_SHA" -f body="$BODY" -F draft=true -F prerelease=false --jq .id)
           fi
           [ -n "$ID" ] || { echo "no release id"; exit 1; }
           echo "id=$ID" >> "$GITHUB_OUTPUT"
@@ -137,7 +138,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ (inputs.version != '' && inputs.mainnet != true) && inputs.version || github.ref }}
+          ref: ${{ (inputs.version != '' && inputs.mainnet != true && github.ref_type != 'branch') && inputs.version || github.ref }}
 
       - name: Stop Spotlight indexing (keeps hdiutil from finding the DMG busy)
         run: sudo mdutil -a -i off || true
@@ -187,7 +188,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ (inputs.version != '' && inputs.mainnet != true) && inputs.version || github.ref }}
+          ref: ${{ (inputs.version != '' && inputs.mainnet != true && github.ref_type != 'branch') && inputs.version || github.ref }}
 
       - name: Stop Spotlight indexing (keeps hdiutil from finding the DMG busy)
         run: sudo mdutil -a -i off || true

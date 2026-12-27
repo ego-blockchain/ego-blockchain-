@@ -1,3 +1,4 @@
+import { appName } from './lib/network';
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { invoke } from '@tauri-apps/api/tauri';
@@ -100,7 +101,7 @@ const ConsentGate: React.FC<{ onAccept: () => void }> = ({ onAccept }) => {
         {}
         <div className="px-8 py-6 border-b border-gray-700 text-center">
           <img src="/ego_logo.png" alt="Ego" className="w-20 h-20 mx-auto mb-3 select-none rounded-full" draggable={false} />
-          <h1 className="text-xl font-bold text-white">Welcome to Ego Desktop</h1>
+          <h1 className="text-xl font-bold text-white">Welcome to {appName()}</h1>
           <p className="text-sm text-gray-400 mt-1">Quantum-Safe Blockchain Node</p>
         </div>
 
@@ -188,7 +189,7 @@ const ConsentGate: React.FC<{ onAccept: () => void }> = ({ onAccept }) => {
             disabled={!checked}
             className="w-full py-3 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed rounded-xl font-semibold text-sm transition-colors"
           >
-            Continue to Ego Desktop
+            Continue to {appName()}
           </button>
 
           <p className="text-xs text-gray-500 text-center">
@@ -300,7 +301,7 @@ function App() {
         <div className="flex-1 flex items-center justify-center">
           <div className="text-center space-y-4">
             <div className="text-5xl animate-pulse">{generatingKeys ? '🔑' : '⚡'}</div>
-            <div className="text-white font-semibold">Starting Ego Desktop…</div>
+            <div className="text-white font-semibold">Starting {appName()}…</div>
             {generatingKeys
               ? <div className="text-gray-400 text-sm">Generating quantum-safe keys — one-time setup, this may take a minute. Please do not close the app.</div>
               : <div className="text-gray-400 text-sm">Loading wallet…</div>

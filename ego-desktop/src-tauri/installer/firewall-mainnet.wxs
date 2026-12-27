@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <Upgrade Id="{DAF6BC0C-A98D-5EFA-BEDA-D1D738DA834E}">
+      <UpgradeVersion Property="EGOOLDMAINNET" Minimum="0.0.0" IncludeMinimum="yes" Maximum="0.3.724" IncludeMaximum="yes" OnlyDetect="no" />
+    </Upgrade>
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="EgoFirewallRules" Guid="6E1E5C4B-6A0F-4F7B-9C33-1E6E0C2B47A8">
+        <RegistryValue Root="HKLM" Key="Software\Ego Blockchain\Ego Desktop" Name="FirewallRules" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <CustomAction Id="EgoFirewallDropApp" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
+      ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall delete rule name="Ego Desktop (installed app)"' />
+    <CustomAction Id="EgoFirewallAddApp" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
+      ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall add rule name="Ego Desktop (installed app)" dir=in action=allow program="[INSTALLDIR]Ego Desktop.exe" enable=yes profile=any' />
+    <CustomAction Id="EgoFirewallDropPhones" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
+      ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall delete rule name="Ego Desktop phones TCP 47598"' />
+    <CustomAction Id="EgoFirewallAddPhones" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
+      ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall add rule name="Ego Desktop phones TCP 47598" dir=in action=allow protocol=TCP localport=47598 enable=yes profile=any' />
+    <CustomAction Id="EgoFirewallDropSites" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
+      ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall delete rule name="Ego Desktop websites TCP 47680,47643"' />
+    <CustomAction Id="EgoFirewallAddSites" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
+      ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall add rule name="Ego Desktop websites TCP 47680,47643" dir=in action=allow protocol=TCP localport=47680,47643 enable=yes profile=any' />
+    <CustomAction Id="EgoFirewallRemoveSites" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
+      ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall delete rule name="Ego Desktop websites TCP 47680,47643"' />
+    <CustomAction Id="EgoFirewallRemoveApp" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
+      ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall delete rule name="Ego Desktop (installed app)"' />
+    <CustomAction Id="EgoFirewallRemovePhones" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
+      ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall delete rule name="Ego Desktop phones TCP 47598"' />
+
+    <InstallExecuteSequence>
+      <Custom Action="EgoFirewallDropApp" After="InstallFiles">NOT REMOVE~="ALL"</Custom>
+      <Custom Action="EgoFirewallAddApp" After="EgoFirewallDropApp">NOT REMOVE~="ALL"</Custom>
+      <Custom Action="EgoFirewallDropPhones" After="EgoFirewallAddApp">NOT REMOVE~="ALL"</Custom>
+      <Custom Action="EgoFirewallAddPhones" After="EgoFirewallDropPhones">NOT REMOVE~="ALL"</Custom>
+      <Custom Action="EgoFirewallDropSites" After="EgoFirewallAddPhones">NOT REMOVE~="ALL"</Custom>
+      <Custom Action="EgoFirewallAddSites" After="EgoFirewallDropSites">NOT REMOVE~="ALL"</Custom>
+      <Custom Action="EgoFirewallRemoveApp" Before="RemoveFiles">REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="EgoFirewallRemovePhones" After="EgoFirewallRemoveApp">REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="EgoFirewallRemoveSites" After="EgoFirewallRemovePhones">REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+    </InstallExecuteSequence>
+  </Fragment>
+</Wix>

@@ -334,7 +334,7 @@ pub fn spawn_update_notifier() {
             if let Ok(info) = check_for_update().await {
                 if info.required {
                     crate::ui::notify(
-                        &format!("Required update: Ego Desktop {}", info.latest),
+                        &format!("Required update: {} {}", crate::net::APP_NAME, info.latest),
                         &format!(
                             "Your node can no longer make blocks or earn until you install version {}. {}",
                             info.latest, info.notes
@@ -348,7 +348,7 @@ pub fn spawn_update_notifier() {
                         info.notes.clone()
                     };
                     crate::ui::notify(
-                        &format!("Ego Desktop {} available", info.latest),
+                        &format!("{} {} available", crate::net::APP_NAME, info.latest),
                         &body,
                     );
                     remember_notified(&info.latest);
