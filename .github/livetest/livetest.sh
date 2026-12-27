@@ -134,6 +134,24 @@ wait_level() {
   return 1
 }
 
+join_late() {
+  local who=$((NODES + 1)) joined="" top mine
+  rm -rf "$WORK/n$who"
+  start "$who"
+  for t in $(seq 1 60); do
+    sleep 10
+    top=$(height 1); mine=$(height "$who")
+    [ -n "$joined" ] || { cat "$WORK/out_$who.log" "$WORK/n$who/ego.log" 2>/dev/null | grep -q "this node now holds the state certified" && joined=$((t * 10)); }
+    if [ -n "$joined" ] && [ -n "$top" ] && [ -n "$mine" ] && [ $((top - mine)) -le 3 ]; then break; fi
+  done
+  sleep 240
+  top=$(height 1); mine=$(height "$who")
+  cat "$WORK/out_$who.log" "$WORK/n$who/ego.log" 2>/dev/null | grep "StateCert" | cut -c1-240 | tail -12 | tee -a "$WORK/events.txt"
+  echo "$(date -u +%H:%M:%S) late node: checkpoint installed after ${joined:-never}s, now at ${mine:-none}, network at ${top:-none}" | tee -a "$WORK/events.txt"
+  stop "$who"
+  [ -n "$joined" ] && [ -n "$top" ] && [ -n "$mine" ] && [ $((top - mine)) -le 3 ]
+}
+
 marks="100 450 701 740 750 760 800 951 1001 1201 1301 1321 1381 1421 1461 1621 1700 1781 1941 2000"
 
 watch() {
@@ -161,6 +179,9 @@ watch() {
     if [ -n "$lo" ] && [ $((hi - lo)) -gt 30 ]; then echo "SPLIT low=$lo high=$hi:$(status_line)"; return 1; fi
     if [ -n "$lo" ] && [ "$lo" -ge 400 ] && event_once restart_below_750; then
       stop 4; sleep 90; start 4; wait_level 4 900 || return 1
+    fi
+    if [ -n "$lo" ] && [ "$lo" -ge 1400 ] && event_once late_join; then
+      join_late || { echo "LATE NODE DID NOT JOIN"; return 1; }
     fi
     if [ -n "$lo" ] && [ "$lo" -ge 1700 ] && event_once stop_during_beacon; then
       stop 3; sleep 180; start 3; wait_level 3 900 || return 1
@@ -191,7 +212,7 @@ report() {
         echo "$p: $(cat "$WORK/out_$i.log" "$WORK/n$i/ego.log" 2>/dev/null | grep -c -- "$p")"
       done
       cat "$WORK/out_$i.log" "$WORK/n$i/ego.log" 2>/dev/null | grep -E "\[Beacon\]" | tail -8
-      cat "$WORK/out_$i.log" "$WORK/n$i/ego.log" 2>/dev/null | grep -iE "state cert|checkpoint cert" | tail -5
+      cat "$WORK/out_$i.log" "$WORK/n$i/ego.log" 2>/dev/null | grep -E "StateCert" | tail -5
       echo '```'
     done
   } > "$WORK/report.md"
