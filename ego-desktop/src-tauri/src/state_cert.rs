@@ -856,14 +856,15 @@ mod tests {
             (20u64, "cf99c3e41f70588cb9a9481dac2e3cd602f96c222020e705a8651e8334685cc7".to_string()),
             (23u64, "151431b1ab7c8118d054ab83cefe0b61e9ab24e9ab94ee1a27300b92ac5eb627".to_string()),
             (26u64, "a51b5848c3209f3ca7d8e5817ece7dcd3889ce23f6336af6db7571e7165f510f".to_string()),
+            (52u64, "2d935280e859ff66c848a558d7aa07d691eb87e09a8b6fbd90e76b587cacffae".to_string()),
         ];
-        assert_eq!(anchors_with(None), built_in, "this release names checkpoints 1, 2, 3 and the fallback checkpoints 11, 13, 16, 20, 23 and 26 itself");
+        assert_eq!(anchors_with(None), built_in, "this release names checkpoints 1, 2, 3 and the fallback checkpoints 11, 13, 16, 20, 23, 26 and 52 itself");
         let mut with_four = built_in.clone();
         with_four.push((4, h.clone()));
         with_four.sort();
         assert_eq!(anchors_with(Some((4, h.clone()))), with_four);
-        assert_eq!(start_index(&anchors_with(Some((4, h.clone())))), Some(26), "a new node starts from the newest official checkpoint");
-        assert_eq!(start_index(&anchors_with(Some((27, h.clone())))), Some(27), "the website can name a newer one");
+        assert_eq!(start_index(&anchors_with(Some((4, h.clone())))), Some(52), "a new node starts from the newest official checkpoint");
+        assert_eq!(start_index(&anchors_with(Some((53, h.clone())))), Some(53), "the website can name a newer one");
         assert_eq!(anchors_with(Some((1, "cda691751e0b56e24ef1706b3af4e149c0a51f90c996d47b9fc4b85b7b2c200c".into()))), built_in, "the website naming the same one adds nothing");
         assert_eq!(anchors_with(Some((0, h.clone()))), built_in);
         assert_eq!(anchors_with(Some((4, "AB".repeat(32)))), built_in);
