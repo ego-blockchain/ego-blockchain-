@@ -495,19 +495,29 @@ pub fn offline_mode() -> bool {
 #[cfg(not(feature = "livetest"))]
 pub const RELAY_NODES: &[&str] = &[
     "/dns4/egorelay.egoblockchain.com/tcp/4001/p2p/12D3KooWFFjZdk4nhpsXKxa44eUsggQ9rAzELeVv34Eav8qA5t9y",
+    "/dns4/relay2.egoblockchain.com/tcp/4001/p2p/12D3KooWSf5RbBHGU7Fjx5MfkGM2P66Eq7UBv68wAKYsrMrPAKqb",
 ];
 #[cfg(feature = "livetest")]
 pub const RELAY_NODES: &[&str] = &[];
 
 const SEED_PEERS: &str = crate::net::SEED_PEERS;
-const SEED_DIALS_PER_TICK: usize = 12;
+const SEED_DIALS_PER_TICK: usize = 24;
 const SEED_WHEN_FEWER_PEERS_THAN: usize = 3;
+
+fn through_every_relay(seed: &str) -> Vec<String> {
+    let mut ways = vec![seed.to_string()];
+    if let Some((relay, peer)) = seed.split_once("/p2p-circuit/") {
+        ways.extend(RELAY_NODES.iter().filter(|r| **r != relay).map(|r| format!("{r}/p2p-circuit/{peer}")));
+    }
+    ways
+}
 
 pub fn seed_peers() -> Vec<Multiaddr> {
     SEED_PEERS
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
+        .flat_map(through_every_relay)
         .filter_map(|l| l.parse::<Multiaddr>().ok())
         .filter(|a| peer_id_from_multiaddr(a).is_some())
         .collect()
@@ -8413,7 +8423,7 @@ pub async fn start_p2p_server(app: Option<tauri::AppHandle<tauri::Wry>>) {
     }
     let mut pending_sends:    HashMap<PeerId, Vec<(P2PMessage, oneshot::Sender<Result<(), String>>)>> = HashMap::new();
     let mut outbound = Outbound::new();
-    let mut circuit_listener: Option<libp2p_core::transport::ListenerId> = None;
+    let mut circuit_listeners: HashMap<PeerId, libp2p_core::transport::ListenerId> = HashMap::new();
 
     // Compute-exec state — separate maps so a long-running shell command
     // doesn't block ordinary P2P messaging.
@@ -8622,7 +8632,7 @@ pub async fn start_p2p_server(app: Option<tauri::AppHandle<tauri::Wry>>) {
                     &mut external_addrs, &mut pending_sends, &mut outbound,
                     &mut pending_exec_sends, &mut exec_in_flight, &exec_resp_tx,
                     &mut swarm, &relay_addrs,
-                    &mut circuit_listener, &mut pending_dials,
+                    &mut circuit_listeners, &mut pending_dials,
                 ).await;
             }
 
@@ -8723,41 +8733,29 @@ pub async fn start_p2p_server(app: Option<tauri::AppHandle<tauri::Wry>>) {
                     }
                 }
 
-                if DIRECT_PEER_COUNT.load(Ordering::Relaxed) >= MIN_DIRECT_PEERS_RELAY_OPTIONAL
-                    && has_circuit_addr(&external_addrs)
-                {
-                    continue;
+                for relay_str in shuffled_relay_nodes() {
+                    let Ok(addr) = relay_str.parse::<Multiaddr>() else { continue };
+                    let Some(relay_pid) = peer_id_from_multiaddr(&addr) else { continue };
+                    if !swarm.is_connected(&relay_pid) {
+                        if can_dial_relay(relay_str) {
+                            eprintln!("[P2P] Relay {} not connected — redialling", relay_str);
+                            let _ = swarm.dial(addr);
+                        }
+                        continue;
+                    }
+                    if circuit_listeners.contains_key(&relay_pid) {
+                        continue;
+                    }
+                    let Ok(circuit) = format!("{relay_str}/p2p-circuit").parse::<Multiaddr>() else { continue };
+                    match swarm.listen_on(circuit) {
+                        Ok(lid) => {
+                            circuit_listeners.insert(relay_pid, lid);
+                            tracing::info!("Relay circuit registered via {}", relay_str);
+                        }
+                        Err(e) => tracing::warn!("Re-register failed on {}: {}", relay_str, e),
+                    }
                 }
                 if !has_circuit_addr(&external_addrs) {
-                    let mut circuit_registered = false;
-                    for relay_str in shuffled_relay_nodes() {
-                        if circuit_registered { break; }
-                        if let Ok(addr) = relay_str.parse::<Multiaddr>() {
-                            let relay_pid = peer_id_from_multiaddr(&addr);
-                            let connected = relay_pid
-                                .map(|p| swarm.is_connected(&p))
-                                .unwrap_or(false);
-                            if connected && circuit_listener.is_none() {
-                                let circuit_str = format!("{}/p2p-circuit", relay_str);
-                                if let Ok(caddr) = circuit_str.parse::<Multiaddr>() {
-                                    match swarm.listen_on(caddr) {
-                                        Ok(lid) => {
-                                            circuit_listener = Some(lid);
-                                            circuit_registered = true;
-                                            tracing::info!("Relay circuit registered via {}", relay_str);
-                                        }
-                                        Err(e) => tracing::warn!("Re-register failed on {}: {}", relay_str, e),
-                                    }
-                                }
-                            } else if !connected {
-                                if can_dial_relay(relay_str) {
-                                    eprintln!("[P2P] Relay {} not connected — redialling", relay_str);
-                                    let _ = swarm.dial(addr);
-                                }
-                            }
-                        }
-                    }
-
                     for endpoint in get_discovered_relay_nodes() {
                         if let Ok(addr) = endpoint.parse::<Multiaddr>() {
                             if let Some(relay_pid) = peer_id_from_multiaddr(&addr) {
@@ -9209,6 +9207,36 @@ fn build_circuit_addr(
         .ok()
 }
 
+fn is_own_relay(peer: &PeerId) -> bool {
+    let id = peer.to_string();
+    RELAY_NODES.iter().any(|r| r.ends_with(&id))
+}
+
+fn forget_relay_circuit(relay: &PeerId, external_addrs: &mut Vec<Multiaddr>) -> (bool, Option<Multiaddr>) {
+    let through = format!("/p2p/{relay}/p2p-circuit");
+    let before = external_addrs.len();
+    external_addrs.retain(|a| !a.to_string().contains(&through));
+    let left = external_addrs.iter().find(|a| a.to_string().contains("/p2p-circuit")).cloned();
+    (external_addrs.len() != before, left)
+}
+
+fn drop_relay_circuit(
+    relay:          &PeerId,
+    external_addrs: &mut Vec<Multiaddr>,
+    app:            Option<&tauri::AppHandle<tauri::Wry>>,
+    local_peer_id:  &PeerId,
+) {
+    let (lost, left) = forget_relay_circuit(relay, external_addrs);
+    match left {
+        Some(other) if lost => {
+            eprintln!("[P2P] Lost relay {relay} — still reachable through {other}");
+            inject_circuit(other, external_addrs, app, local_peer_id);
+        }
+        Some(_) => {}
+        None => RELAY_CIRCUIT_READY.store(false, Ordering::Relaxed),
+    }
+}
+
 fn inject_circuit(
     circuit:        Multiaddr,
     external_addrs: &mut Vec<Multiaddr>,
@@ -9252,19 +9280,16 @@ async fn handle_event(
     exec_resp_tx:       &mpsc::Sender<(request_response::ResponseChannel<ComputeExecResponse>, ComputeExecResponse)>,
     swarm:              &mut libp2p::Swarm<EgoBehaviour>,
     relay_addrs:        &HashMap<PeerId, Multiaddr>,
-    circuit_listener:   &mut Option<libp2p_core::transport::ListenerId>,
+    circuit_listeners:  &mut HashMap<PeerId, libp2p_core::transport::ListenerId>,
     pending_dials:      &mut HashMap<PeerId, Vec<oneshot::Sender<Result<PeerId, String>>>>,
 ) {
     match event {
         SwarmEvent::ListenerClosed { listener_id, reason, .. } => {
-            let is_circuit = circuit_listener.as_ref()
-                .map(|id| *id == listener_id)
-                .unwrap_or(false);
-            if is_circuit {
-                tracing::warn!("Circuit listener closed ({:?}) — will re-register", reason);
-                *circuit_listener = None;
-                RELAY_CIRCUIT_READY.store(false, Ordering::Relaxed);
-                external_addrs.retain(|a| !a.to_string().contains("/p2p-circuit"));
+            let relay = circuit_listeners.iter().find(|(_, id)| **id == listener_id).map(|(p, _)| *p);
+            if let Some(relay) = relay {
+                tracing::warn!("Circuit listener on {relay} closed ({:?}) — will re-register", reason);
+                circuit_listeners.remove(&relay);
+                drop_relay_circuit(&relay, external_addrs, app, swarm.local_peer_id());
             }
         }
 
@@ -9320,13 +9345,15 @@ async fn handle_event(
                 let circuit_str_clone = circuit_str.clone();
                 match circuit_str_clone.parse::<Multiaddr>() {
                     Ok(circuit_addr) => {
-                        if circuit_listener.is_some() {
+                        if circuit_listeners.contains_key(&peer_id)
+                            || (!is_own_relay(&peer_id) && !circuit_listeners.is_empty())
+                        {
                             eprintln!("[P2P] Relay already reserved — skipping duplicate ConnectionEstablished for {}", peer_id);
                         } else {
                         eprintln!("[P2P] Reserving relay slot: {}", circuit_str);
                         match swarm.listen_on(circuit_addr) {
                             Ok(lid) => {
-                                *circuit_listener = Some(lid);
+                                circuit_listeners.insert(peer_id, lid);
                                 eprintln!("[P2P] Relay reservation requested ✓");
                                 if let Some(full_circuit) = build_circuit_addr(
                                     relay_base, &peer_id, &our_peer_id,
@@ -9425,12 +9452,11 @@ async fn handle_event(
             if relay_addrs.contains_key(&peer_id) {
                 tracing::info!("Relay {} connection closed ({} remaining)", peer_id, num_established);
                 if num_established == 0 {
-                    tracing::warn!("All relay connections gone — clearing circuit");
-                    RELAY_CIRCUIT_READY.store(false, Ordering::Relaxed);
-                    external_addrs.retain(|a| !a.to_string().contains("/p2p-circuit"));
-                    if let Some(id) = circuit_listener.take() {
+                    tracing::warn!("Connection to relay {peer_id} gone — clearing its circuit");
+                    if let Some(id) = circuit_listeners.remove(&peer_id) {
                         swarm.remove_listener(id);
                     }
+                    drop_relay_circuit(&peer_id, external_addrs, app, swarm.local_peer_id());
                     if let Some(base_addr) = relay_addrs.get(&peer_id) {
                         let dial_str = format!("{}/p2p/{}", base_addr, peer_id);
                         if let Ok(ma) = dial_str.parse::<Multiaddr>() {
@@ -20499,12 +20525,26 @@ mod seed_peer_tests {
         let seeds = seed_peers();
         assert!(!seeds.is_empty(), "a release must ship seed peers");
         let lines = SEED_PEERS.lines().filter(|l| !l.trim().is_empty()).count();
-        assert_eq!(seeds.len(), lines, "every line of seed_peers.txt must parse");
-        let relay = RELAY_NODES[0];
-        for s in &seeds {
-            let text = s.to_string();
-            assert!(text.starts_with(relay) && text.contains("/p2p-circuit/p2p/"), "{text}");
+        assert_eq!(seeds.len(), lines * RELAY_NODES.len(), "every line of seed_peers.txt must parse, once for each relay");
+        for relay in RELAY_NODES {
+            let through = seeds.iter().filter(|s| s.to_string().starts_with(&format!("{relay}/p2p-circuit/p2p/"))).count();
+            assert_eq!(through, lines, "{relay}");
         }
+    }
+
+    #[test]
+    fn losing_one_relay_keeps_the_way_in_through_the_other() {
+        let me = PeerId::random();
+        let ids: Vec<PeerId> = RELAY_NODES.iter().map(|r| peer_id_from_multiaddr(&r.parse().unwrap()).unwrap()).collect();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.iter().all(is_own_relay) && !is_own_relay(&me));
+        let direct: Multiaddr = "/ip4/203.0.113.5/tcp/47393".parse().unwrap();
+        let circuit = |i: usize| -> Multiaddr { format!("{}/p2p-circuit/p2p/{me}", RELAY_NODES[i]).parse().unwrap() };
+        let mut known = vec![direct.clone(), circuit(0), circuit(1)];
+        assert_eq!(forget_relay_circuit(&ids[0], &mut known), (true, Some(circuit(1))));
+        assert_eq!(forget_relay_circuit(&ids[0], &mut known), (false, Some(circuit(1))));
+        assert_eq!(forget_relay_circuit(&ids[1], &mut known), (true, None));
+        assert_eq!(known, vec![direct]);
     }
 
     #[cfg(not(feature = "mainnet"))]
