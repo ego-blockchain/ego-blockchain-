@@ -14,26 +14,24 @@ env:
 jobs:
   build-and-deploy:
     name: Build Linux x64 (+ deploy when asked)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
 
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-unknown-linux-musl
 
-      - name: Install musl tools
-        run: sudo apt-get install -y musl-tools
+      - name: Install build tools
+        run: sudo apt-get install -y clang cmake protobuf-compiler
 
-      - name: Build ego-relay (static Linux binary)
-        run: cargo build --release -p ego-relay --target x86_64-unknown-linux-musl
+      - name: Build ego-relay (Ubuntu 22.04 binary)
+        run: cargo build --release -p ego-relay
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: ego-relay-linux
-          path: target/x86_64-unknown-linux-musl/release/ego-relay
+          path: target/release/ego-relay
 
       - name: Deploy to relay server
         env:
@@ -44,7 +42,7 @@ jobs:
         run: |
           echo "$SSH_KEY" > /tmp/relay_key && chmod 600 /tmp/relay_key
           scp -i /tmp/relay_key -o StrictHostKeyChecking=no \
-            target/x86_64-unknown-linux-musl/release/ego-relay \
+            target/release/ego-relay \
             $RELAY_USER@$RELAY_HOST:/tmp/ego-relay
           ssh -i /tmp/relay_key -o StrictHostKeyChecking=no $RELAY_USER@$RELAY_HOST 'bash -s' <<'REMOTE'
           set -e

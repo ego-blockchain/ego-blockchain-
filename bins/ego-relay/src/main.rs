@@ -166,7 +166,7 @@ async fn main() -> anyhow::Result<()> {
     swarm.listen_on(listen_addr)?;
 
     let public_addr: Multiaddr =
-        format!("/dns4/EgoRelay.egoblockchain.com/tcp/{}", LISTEN_PORT).parse()?;
+        format!("/dns4/{}/tcp/{}", std::env::var("RELAY_DNS_NAME").unwrap_or_else(|_| "EgoRelay.egoblockchain.com".into()), LISTEN_PORT).parse()?;
     swarm.add_external_address(public_addr);
 
     loop {
