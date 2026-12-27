@@ -66,7 +66,10 @@ const STYLES = `
 .bh-root { --lime:#b6f36a; --mint:#5eead4; --ink:#070b09; }
 .bh-panel { background: linear-gradient(180deg, #0d1411 0%, #080c0a 100%); border: 1px solid #1c2a23; border-radius: 18px; }
 .bh-glass { background: rgba(14,22,18,.72); border: 1px solid #1f2e27; border-radius: 14px; }
-.bh-card { background: rgba(7,11,9,.92); border: 1px solid #1f2e27; border-radius: 22px; box-shadow: 0 30px 80px -20px rgba(0,0,0,.8); }
+.bh-card { background: #070b09; position: relative; overflow: hidden; isolation: isolate; transform: translateZ(0); border: 1px solid #1f2e27; border-radius: 22px; box-shadow: 0 30px 80px -20px rgba(0,0,0,.8); }
+.bh-scroll::-webkit-scrollbar { width: 6px; }
+.bh-scroll::-webkit-scrollbar-track { background: transparent; }
+.bh-scroll::-webkit-scrollbar-thumb { background: #2a3b33; border-radius: 3px; }
 .bh-btn { background: linear-gradient(180deg,#c7f784,#9ad94f); color:#0a1206; font-weight:800; border-radius: 14px; box-shadow: 0 8px 24px -8px rgba(182,243,106,.6); transition: transform .15s, filter .15s; }
 .bh-btn:hover { filter: brightness(1.06); transform: translateY(-1px); }
 .bh-btn:active { transform: translateY(1px); }
@@ -582,9 +585,12 @@ const BlockHopPage: React.FC = () => {
     </>
   );
 
-  const card = (children: React.ReactNode) => (
-    <div className="bh-fade absolute inset-0 z-20 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,.35)' }}>
-      <div className="bh-card bh-rise w-full max-w-[330px] max-h-full overflow-y-auto p-5 flex flex-col items-center gap-3 text-center">{children}</div>
+  const card = (children: React.ReactNode, footer?: React.ReactNode) => (
+    <div className="bh-fade absolute inset-0 z-20 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,.6)' }}>
+      <div className="bh-card w-full max-w-[330px] max-h-full flex flex-col">
+        <div className="bh-scroll min-h-0 flex-1 overflow-y-auto p-5 flex flex-col items-center gap-3 text-center">{children}</div>
+        {footer && <div className="shrink-0 px-5 pb-4 pt-3 border-t border-[#1f2e27] flex flex-col items-center gap-2 text-center">{footer}</div>}
+      </div>
     </div>
   );
 
@@ -643,9 +649,9 @@ const BlockHopPage: React.FC = () => {
               )}
 
               {phase === 'ready' && card(
+                guideBody,
                 <>
-                  {guideBody}
-                  <button className="bh-btn w-full py-2.5 mt-1" onClick={play}>Play</button>
+                  <button className="bh-btn w-full py-2.5" onClick={play}>Play</button>
                   <div className="text-[11px] text-[#5f786c]">Space to start · Esc to pause</div>
                 </>
               )}
@@ -711,10 +717,12 @@ const BlockHopPage: React.FC = () => {
 
       {guideOpen && (
         <div className="bh-fade fixed inset-0 z-40 flex items-center justify-center bg-black/70 backdrop-blur-sm p-6" onClick={() => setGuideOpen(false)}>
-          <div className="bh-card bh-rise relative w-full max-w-[380px] max-h-[90vh] overflow-y-auto p-5 flex flex-col items-center gap-3 text-center" onClick={e => e.stopPropagation()}>
-            <button className="absolute top-3 right-3 h-7 w-7 rounded-full bg-[#132019] border border-[#2a3b33] text-[#cfe9d8] text-xs" onClick={() => setGuideOpen(false)}>✕</button>
-            {guideBody}
-            <button className="bh-btn w-full py-2.5 mt-1" onClick={() => setGuideOpen(false)}>Got it</button>
+          <div className="bh-card w-full max-w-[380px] max-h-[90vh] flex flex-col" onClick={e => e.stopPropagation()}>
+            <button className="absolute z-10 top-3 right-3 h-7 w-7 rounded-full bg-[#132019] border border-[#2a3b33] text-[#cfe9d8] text-xs" onClick={() => setGuideOpen(false)}>✕</button>
+            <div className="bh-scroll min-h-0 flex-1 overflow-y-auto p-5 flex flex-col items-center gap-3 text-center">{guideBody}</div>
+            <div className="shrink-0 px-5 pb-4 pt-3 border-t border-[#1f2e27]">
+              <button className="bh-btn w-full py-2.5" onClick={() => setGuideOpen(false)}>Got it</button>
+            </div>
           </div>
         </div>
       )}
