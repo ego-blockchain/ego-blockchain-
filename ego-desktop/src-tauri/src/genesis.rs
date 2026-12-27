@@ -93,6 +93,18 @@ pub fn validators() -> Vec<GenesisValidator> {
     validators_ref().to_vec()
 }
 
+pub fn pins() -> Vec<String> {
+    #[cfg(test)]
+    if NO_FOUNDERS.with(|c| c.get()) {
+        return Vec::new();
+    }
+    validators_ref()
+        .iter()
+        .filter_map(|v| hex::decode(&v.dilithium_pubkey).ok().filter(|k| !k.is_empty()))
+        .map(|k| blake3::hash(&k).to_hex().to_string())
+        .collect()
+}
+
 pub fn baked_in() -> Vec<GenesisValidator> {
     parse(BAKED_IN)
 }

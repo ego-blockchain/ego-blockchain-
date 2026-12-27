@@ -7,6 +7,7 @@ pub const STATE_CERT_FROM_HEIGHT: u64 = crate::net::at(32_650, 750);
 pub const CERT_DRAW_V2_FROM_HEIGHT: u64 = crate::net::at(32_815, STATE_CERT_FROM_HEIGHT);
 pub const CERT_RETRY_BLOCKS: u64 = 300;
 pub const CERT_FALLBACK_BLOCKS: u64 = 2_000;
+pub const CERT_LAST_RESORT_BLOCKS: u64 = 30_000;
 pub const CERT_COMMITTEE: usize = 128;
 pub const CERT_PQ_FROM_HEIGHT: u64 = crate::net::at(u64::MAX, STATE_CERT_FROM_HEIGHT);
 
@@ -55,6 +56,9 @@ pub const TX_STATE_CERT: &str = "state_cert";
 pub const TAG_BALANCE: u8 = 1;
 pub const TAG_META: u8 = 2;
 pub const TAG_CONTRACT: u8 = 3;
+#[cfg(feature = "mainnet")]
+pub const STATE_CERT_ANCHORS: &[(u64, &str)] = &[];
+#[cfg(not(feature = "mainnet"))]
 pub const STATE_CERT_ANCHORS: &[(u64, &str)] = &[
     (1, "cda691751e0b56e24ef1706b3af4e149c0a51f90c996d47b9fc4b85b7b2c200c"),
     (2, "cffc024048f1b24c2a3dcdb61f9cf763b38ef1f5c5d1548de3b550998ef50785"),
@@ -292,6 +296,14 @@ impl CertBody {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Backing {
+    pub signers: Vec<u32>,
+    pub sig: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dil: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct StateCert {
     pub body: CertBody,
     #[serde(default)]
@@ -300,6 +312,8 @@ pub struct StateCert {
     pub sig: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dil: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backing: Option<Backing>,
 }
 
 impl StateCert {
@@ -326,6 +340,7 @@ pub fn quorum(n: usize) -> usize {
     n * 2 / 3 + 1
 }
 
+#[cfg(test)]
 pub fn signers_for(prev: Option<&StateCert>, drawn: &[String]) -> Vec<String> {
     match prev {
         Some(c) if !c.body.next.is_empty() => c.body.next.clone(),
@@ -412,8 +427,109 @@ pub fn verify_cert(cert: &StateCert, keys: &[String]) -> Result<(), String> {
 
 pub fn assemble(body: &CertBody, votes: &[(String, String)], keys: &[String]) -> Option<StateCert> {
     let (signers, sig, dil) = committee_assemble(&body.message(), votes, keys)?;
-    let cert = StateCert { body: body.clone(), signers, sig, dil };
+    let cert = StateCert { body: body.clone(), signers, sig, dil, backing: None };
     verify_cert(&cert, keys).ok().map(|_| cert)
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SigningRule {
+    pub named: Vec<String>,
+    pub own: Vec<String>,
+    pub handover: bool,
+}
+
+impl SigningRule {
+    pub fn signers(&self) -> Vec<String> {
+        let mut seen = BTreeSet::new();
+        self.named.iter().chain(&self.own).filter(|k| seen.insert(k.as_str())).cloned().collect()
+    }
+
+    pub fn votes_needed(&self) -> usize {
+        [&self.named, &self.own].into_iter().filter(|k| !k.is_empty()).map(|k| quorum(k.len())).min().unwrap_or(usize::MAX)
+    }
+}
+
+pub fn backers_needed(n: usize) -> usize {
+    n / 3 + 1
+}
+
+fn backed_by(cert: &StateCert, named: &[String]) -> Result<(), String> {
+    let index = cert.body.index;
+    let Some(b) = &cert.backing else {
+        return Err(format!("certificate {index} changed signers without the backing of the committee before it"));
+    };
+    if b.signers.windows(2).any(|w| w[0] >= w[1]) || b.signers.iter().any(|p| *p as usize >= named.len()) {
+        return Err(format!("certificate {index} lists its backers out of order or out of range"));
+    }
+    if b.signers.len() < backers_needed(named.len()) {
+        return Err(format!("certificate {index} has {} of the {} backers it needs", b.signers.len(), backers_needed(named.len())));
+    }
+    committee_signatures_ok(&b.signers, &b.sig, &b.dil, named, &cert.body.message()).map_err(|e| format!("the backing of certificate {index} {e}"))
+}
+
+fn genesis_backs(cert: &StateCert, own: &[String], genesis: &[String]) -> Result<(), String> {
+    let found = cert
+        .signers
+        .iter()
+        .filter_map(|p| own.get(*p as usize).and_then(|k| split_entry(k).1))
+        .filter(|pin| genesis.iter().any(|g| g == pin))
+        .count();
+    if genesis.is_empty() || found < backers_needed(genesis.len()) {
+        return Err(format!("certificate {} is signed by {found} of the {} starting nodes it needs", cert.body.index, backers_needed(genesis.len())));
+    }
+    Ok(())
+}
+
+pub fn certified_under(cert: &StateCert, rule: &SigningRule, genesis: &[String]) -> Result<(), String> {
+    if !rule.named.is_empty() && cert.backing.is_none() {
+        let by_named = verify_cert(cert, &rule.named);
+        if by_named.is_ok() || rule.own.is_empty() {
+            return by_named;
+        }
+    }
+    verify_cert(cert, &rule.own)?;
+    if rule.handover && !rule.named.is_empty() {
+        return backed_by(cert, &rule.named);
+    }
+    if cert.backing.is_some() {
+        return Err(format!("certificate {} carries a backing nobody asked for", cert.body.index));
+    }
+    if rule.handover {
+        return genesis_backs(cert, &rule.own, genesis);
+    }
+    Ok(())
+}
+
+pub fn assemble_under(body: &CertBody, votes: &[(String, String)], rule: &SigningRule, genesis: &[String]) -> Option<StateCert> {
+    if !rule.named.is_empty() {
+        if let Some(cert) = assemble(body, votes, &rule.named) {
+            return Some(cert);
+        }
+    }
+    if rule.own.is_empty() {
+        return None;
+    }
+    let mut cert = assemble(body, votes, &rule.own)?;
+    if rule.handover && !rule.named.is_empty() {
+        let msg = body.message();
+        let backers: Vec<(String, String)> = rule
+            .named
+            .iter()
+            .filter_map(|k| votes.iter().find(|(s, g)| s == k && committee_vote_ok(&msg, s, g, &rule.named)).cloned())
+            .take(backers_needed(rule.named.len()))
+            .collect();
+        let (signers, sig, dil) = committee_assemble(&msg, &backers, &rule.named)?;
+        cert.backing = Some(Backing { signers, sig, dil });
+    }
+    certified_under(&cert, rule, genesis).ok().map(|_| cert)
+}
+
+fn link_rule(prev_next: &[String], cert: &StateCert) -> SigningRule {
+    if crate::net::is_mainnet() {
+        SigningRule { named: prev_next.to_vec(), own: cert.body.next.clone(), handover: true }
+    } else {
+        SigningRule { named: prev_next.to_vec(), ..SigningRule::default() }
+    }
 }
 
 pub fn is_anchor_hash(s: &str) -> bool {
@@ -429,7 +545,7 @@ pub fn anchors_with(published: Option<(u64, String)>) -> Vec<(u64, String)> {
 }
 
 pub fn start_index(anchors: &[(u64, String)]) -> Option<u64> {
-    anchors.last().map(|(i, _)| *i)
+    anchors.last().map(|(i, _)| *i).or_else(|| crate::net::is_mainnet().then_some(1))
 }
 
 pub fn verify_chain(certs: &[StateCert], anchors: &[(u64, String)]) -> Result<Option<StateCert>, String> {
@@ -458,8 +574,13 @@ pub fn verify_chain(certs: &[StateCert], anchors: &[(u64, String)]) -> Result<Op
                 return Err(format!("certificate {} does not move the chain forward", cert.body.index));
             }
             if !official {
-                verify_cert(cert, &p.body.next)?;
+                if p.body.next.is_empty() {
+                    return Err(format!("certificate {} has no committee that may sign it", cert.body.index));
+                }
+                certified_under(cert, &link_rule(&p.body.next, cert), &[])?;
             }
+        } else if !official {
+            certified_under(cert, &link_rule(&[], cert), &crate::genesis::pins())?;
         }
         prev = Some(cert.clone());
     }
@@ -483,15 +604,29 @@ pub fn last_index(ov: &Ov) -> u64 {
     ov.get(KEY_LAST).map(|v| u64_of(&v)).unwrap_or(0)
 }
 
-pub fn signers_of(ov: &Ov, index: u64, height: u64) -> Vec<String> {
+pub fn rule_of(ov: &Ov, index: u64, height: u64) -> SigningRule {
     let prev = if index > 1 { load_cert(ov, index - 1) } else { None };
     let open = load_open(ov).filter(|o| o.index == index);
     let drawn = open.as_ref().map(|o| o.next.clone()).unwrap_or_default();
-    let stuck = open.as_ref().map_or(false, |o| o.first_height > 0 && height >= o.first_height.saturating_add(CERT_FALLBACK_BLOCKS));
-    if stuck && !drawn.is_empty() {
-        return drawn;
+    let waited = |blocks: u64| open.as_ref().map_or(false, |o| o.first_height > 0 && height >= o.first_height.saturating_add(blocks));
+    let named = prev.map(|c| c.body.next).unwrap_or_default();
+    let mainnet = crate::net::is_mainnet();
+    let last_resort = waited(CERT_LAST_RESORT_BLOCKS);
+    if named.is_empty() {
+        let handover = mainnet && index == 1 && !last_resort && !crate::genesis::pins().is_empty();
+        return SigningRule { own: drawn, handover, ..SigningRule::default() };
     }
-    signers_for(prev.as_ref(), &drawn)
+    if drawn.is_empty() || !waited(CERT_FALLBACK_BLOCKS) {
+        return SigningRule { named, ..SigningRule::default() };
+    }
+    if mainnet {
+        return SigningRule { named, own: drawn, handover: !last_resort };
+    }
+    SigningRule { own: drawn, ..SigningRule::default() }
+}
+
+pub fn signers_of(ov: &Ov, index: u64, height: u64) -> Vec<String> {
+    rule_of(ov, index, height).signers()
 }
 
 pub fn draw_answering(ov: &Ov, height: u64) -> Vec<String> {
@@ -572,7 +707,7 @@ pub fn validate(ov: &Ov, block: &LedgerBlock, txs: &[LedgerTx]) -> Result<(), St
     if b.index != open.index || b.height != open.height || b.block_hash != open.block_hash || b.next != open.next {
         return Err(format!("state certificate {} does not match the checkpoint at block {}", b.index, open.height));
     }
-    verify_cert(&cert, &signers_of(ov, open.index, block.height))
+    certified_under(&cert, &rule_of(ov, open.index, block.height), &crate::genesis::pins())
 }
 
 pub fn apply_block(ov: &mut Ov, block: &LedgerBlock, txs: &[&LedgerTx], seed: &str) -> bool {
@@ -631,6 +766,7 @@ mod tests {
         (0..n).map(|i| (TAG_BALANCE, format!("k{i:08}").into_bytes(), (i as u64).to_le_bytes().to_vec())).collect()
     }
 
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     #[ignore]
     fn diag_saved_certificates() {
@@ -843,6 +979,80 @@ mod tests {
         assert!(verify_chain(&chain, &disagree).is_err(), "every official certificate on the way must match");
     }
 
+    #[cfg(feature = "mainnet")]
+    #[test]
+    fn mainnet_names_no_testnet_certificate_and_starts_from_its_own_first_one() {
+        assert!(anchors_with(None).is_empty());
+        assert_eq!(start_index(&anchors_with(None)), Some(1));
+        assert_eq!(start_index(&anchors_with(Some((9, "ab".repeat(32))))), Some(9), "the website may name a newer one");
+    }
+
+    #[test]
+    fn a_first_certificate_counts_when_enough_starting_nodes_signed_it() {
+        let c: Vec<_> = (100..105).map(hybrid).collect();
+        let own = hybrid_keys(&c);
+        let pin = |i: usize| split_entry(&own[i]).1.unwrap().to_string();
+        let b = body(1, own.clone());
+        let rule = SigningRule { own: own.clone(), handover: true, ..SigningRule::default() };
+        let votes = hybrid_votes(&b, &c);
+        let starting = vec![pin(0), pin(1), "cc".repeat(32)];
+        let cert = assemble_under(&b, &votes, &rule, &starting).unwrap();
+        assert!(cert.backing.is_none());
+        assert!(certified_under(&cert, &rule, &starting).is_ok());
+        assert!(assemble_under(&b, &votes[1..], &rule, &starting).is_none(), "one of three starting nodes is not enough");
+        assert!(certified_under(&cert, &rule, &["cc".repeat(32), "dd".repeat(32), "ee".repeat(32)]).is_err(), "strangers cannot start a chain of their own");
+        assert!(certified_under(&cert, &rule, &[]).is_err());
+    }
+
+    #[test]
+    fn a_change_of_signers_needs_a_third_of_the_committee_before() {
+        let before: Vec<_> = (110..116).map(hybrid).collect();
+        let after: Vec<_> = (120..124).map(hybrid).collect();
+        let named = hybrid_keys(&before);
+        let own = hybrid_keys(&after);
+        let b = body(7, own.clone());
+        let rule = SigningRule { named: named.clone(), own: own.clone(), handover: true };
+        assert_eq!(rule.signers().len(), 10);
+        assert_eq!(rule.votes_needed(), 3);
+        let mut votes = hybrid_votes(&b, &after);
+        assert!(assemble_under(&b, &votes, &rule, &[]).is_none(), "the new committee alone cannot take over");
+        votes.extend(hybrid_votes(&b, &before[..2]));
+        assert!(assemble_under(&b, &votes, &rule, &[]).is_none(), "two of six is not more than a third");
+        votes.extend(hybrid_votes(&b, &before[2..4]));
+        let cert = assemble_under(&b, &votes, &rule, &[]).unwrap();
+        assert_eq!(cert.backing.as_ref().unwrap().signers.len(), 3, "it carries no more backers than it needs");
+        assert!(certified_under(&cert, &rule, &[]).is_ok());
+        let round: StateCert = serde_json::from_str(&serde_json::to_string(&cert).unwrap()).unwrap();
+        assert_eq!(round, cert);
+
+        let mut bare = cert.clone();
+        bare.backing = None;
+        assert!(certified_under(&bare, &rule, &[]).is_err());
+        let last_resort = SigningRule { handover: false, ..rule.clone() };
+        assert!(certified_under(&bare, &last_resort, &[]).is_ok());
+        assert!(certified_under(&cert, &last_resort, &[]).is_err());
+        let mut fewer = cert.clone();
+        fewer.backing.as_mut().unwrap().signers.pop();
+        assert!(certified_under(&fewer, &rule, &[]).is_err());
+        let other = body(8, own.clone());
+        let mut moved = cert.clone();
+        let mut other_votes = hybrid_votes(&other, &after);
+        other_votes.extend(hybrid_votes(&other, &before[..3]));
+        moved.backing = assemble_under(&other, &other_votes, &rule, &[]).unwrap().backing;
+        assert!(certified_under(&moved, &rule, &[]).is_err(), "backing given to another certificate does not count");
+
+        votes.extend(hybrid_votes(&b, &before[4..]));
+        let by_named = assemble_under(&b, &votes, &rule, &[]).unwrap();
+        assert!(by_named.backing.is_none(), "when the named committee is back it simply signs");
+        assert!(certified_under(&by_named, &rule, &[]).is_ok());
+
+        let c1 = StateCert { body: body(6, named), ..StateCert::default() };
+        let joined = verify_chain(&[c1.clone(), cert.clone()], &[(6, c1.hash())]);
+        assert_eq!(joined.is_ok(), crate::net::is_mainnet(), "on mainnet a new node checks the change by itself");
+        assert!(verify_chain(&[c1.clone(), bare], &[(6, c1.hash())]).is_err());
+    }
+
+    #[cfg(not(feature = "mainnet"))]
     #[test]
     fn only_well_formed_published_certificates_are_used() {
         let h = "ab".repeat(32);
@@ -856,14 +1066,15 @@ mod tests {
             (20u64, "cf99c3e41f70588cb9a9481dac2e3cd602f96c222020e705a8651e8334685cc7".to_string()),
             (23u64, "151431b1ab7c8118d054ab83cefe0b61e9ab24e9ab94ee1a27300b92ac5eb627".to_string()),
             (26u64, "a51b5848c3209f3ca7d8e5817ece7dcd3889ce23f6336af6db7571e7165f510f".to_string()),
+            (52u64, "2d935280e859ff66c848a558d7aa07d691eb87e09a8b6fbd90e76b587cacffae".to_string()),
         ];
-        assert_eq!(anchors_with(None), built_in, "this release names checkpoints 1, 2, 3 and the fallback checkpoints 11, 13, 16, 20, 23 and 26 itself");
+        assert_eq!(anchors_with(None), built_in, "this release names checkpoints 1, 2, 3 and the fallback checkpoints 11, 13, 16, 20, 23, 26 and 52 itself");
         let mut with_four = built_in.clone();
         with_four.push((4, h.clone()));
         with_four.sort();
         assert_eq!(anchors_with(Some((4, h.clone()))), with_four);
-        assert_eq!(start_index(&anchors_with(Some((4, h.clone())))), Some(26), "a new node starts from the newest official checkpoint");
-        assert_eq!(start_index(&anchors_with(Some((27, h.clone())))), Some(27), "the website can name a newer one");
+        assert_eq!(start_index(&anchors_with(Some((4, h.clone())))), Some(52), "a new node starts from the newest official checkpoint");
+        assert_eq!(start_index(&anchors_with(Some((53, h.clone())))), Some(53), "the website can name a newer one");
         assert_eq!(anchors_with(Some((1, "cda691751e0b56e24ef1706b3af4e149c0a51f90c996d47b9fc4b85b7b2c200c".into()))), built_in, "the website naming the same one adds nothing");
         assert_eq!(anchors_with(Some((0, h.clone()))), built_in);
         assert_eq!(anchors_with(Some((4, "AB".repeat(32)))), built_in);
@@ -873,6 +1084,7 @@ mod tests {
 
     #[test]
     fn a_block_may_carry_only_the_certificate_the_open_checkpoint_asked_for() {
+        crate::genesis::leave_out_founders_for_tests();
         let c1: Vec<blst::min_pk::SecretKey> = (1..5).map(bls).collect();
         let from = STATE_CERT_FROM_HEIGHT;
         let blk = |h: u64, ts: i64| LedgerBlock { height: h, timestamp: ts, hash: format!("{h:064x}"), ..LedgerBlock::default() };
@@ -998,7 +1210,11 @@ mod tests {
         ov.put(KEY_OPEN.to_vec(), serde_json::to_vec(&open).unwrap());
         ov.commit_memory();
         assert_eq!(signers_of(&ov, 2, first + CERT_FALLBACK_BLOCKS - 1), keys(&gone), "until the wait is over the named committee must sign");
-        assert_eq!(signers_of(&ov, 2, first + CERT_FALLBACK_BLOCKS), keys(&here), "after it, the checkpoint's own draw may");
+        let after = rule_of(&ov, 2, first + CERT_FALLBACK_BLOCKS);
+        assert_eq!(after.own, keys(&here), "after it, the checkpoint's own draw may");
+        assert_eq!((after.named.clone(), after.handover), if crate::net::is_mainnet() { (keys(&gone), true) } else { (Vec::new(), false) });
+        let last = rule_of(&ov, 2, first + CERT_LAST_RESORT_BLOCKS);
+        assert_eq!((last.own, last.handover), (keys(&here), false));
     }
 
     #[test]

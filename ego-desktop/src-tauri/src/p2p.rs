@@ -6602,6 +6602,32 @@ pub(crate) fn below_checkpoint(height: u64, replay: bool) -> bool {
     !replay && !crate::net::is_mainnet() && height < crate::state_cert::STATE_CERT_FROM_HEIGHT
 }
 
+const JOIN_BY_CHECKPOINT_SECS: i64 = 180;
+
+pub(crate) fn waits_for_checkpoint(height: u64, best: u64, waited: i64) -> bool {
+    height <= 1
+        && best > crate::state_cert::STATE_CERT_FROM_HEIGHT.saturating_add(crate::chain_db::SNAPSHOT_BLOCK_WINDOW as u64)
+        && waited < JOIN_BY_CHECKPOINT_SECS
+}
+
+pub(crate) fn may_install_over(tip: u64) -> bool {
+    !crate::net::is_mainnet() || tip <= 1 || tip >= crate::state_cert::STATE_CERT_FROM_HEIGHT
+}
+
+fn waits_for_checkpoint_here(height: u64) -> bool {
+    static SINCE: AtomicI64 = AtomicI64::new(0);
+    if !crate::net::is_mainnet() || replays_old_history() {
+        return false;
+    }
+    let now = Utc::now().timestamp();
+    let best = network_tip();
+    if !waits_for_checkpoint(height, best, 0) {
+        return false;
+    }
+    let _ = SINCE.compare_exchange(0, now, Ordering::Relaxed, Ordering::Relaxed);
+    waits_for_checkpoint(height, best, now - SINCE.load(Ordering::Relaxed))
+}
+
 fn other_network_addr(addr: &Multiaddr) -> bool {
     use libp2p::multiaddr::Protocol;
     addr.iter().any(|p| matches!(p, Protocol::Tcp(port) | Protocol::Udp(port) if port == crate::net::OTHER_P2P_PORT))
@@ -6631,7 +6657,7 @@ pub async fn sync_chain_from_peers() {
     let now = chrono::Utc::now().timestamp_millis();
     let my_height = tokio::task::spawn_blocking(|| crate::chain_db::latest_block_info().0)
         .await.unwrap_or(0);
-    if tokio::task::spawn_blocking(move || below_checkpoint_here(my_height)).await.unwrap_or(false) {
+    if tokio::task::spawn_blocking(move || below_checkpoint_here(my_height) || waits_for_checkpoint_here(my_height)).await.unwrap_or(false) {
         static LAST_CERTS_ASK: AtomicI64 = AtomicI64::new(0);
         static LAST_JOIN_BROADCAST: AtomicI64 = AtomicI64::new(0);
         if now - LAST_JOIN_BROADCAST.load(Ordering::Relaxed) >= JOIN_BROADCAST_EVERY_MS {
@@ -15811,7 +15837,7 @@ async fn receive_state_certs(certs: Vec<crate::state_cert::StateCert>, server: S
         return;
     }
     let tip = crate::chain_db::local_chain_height();
-    if last.body.height < tip.saturating_add(STATE_SYNC_MIN_LEAD) {
+    if last.body.height < tip.saturating_add(STATE_SYNC_MIN_LEAD) || !may_install_over(tip) {
         return;
     }
     start_state_sync(last, server).await;
@@ -19858,6 +19884,18 @@ mod poison_tx_tests {
         assert!(!super::below_checkpoint(0, false));
         assert!(!super::below_checkpoint(455, false), "a node one block behind before the first certificate fetches the block");
         assert!(!super::must_start_over_before_install(455, false));
+    }
+
+    #[test]
+    fn an_empty_mainnet_node_gives_the_checkpoint_a_few_minutes_before_it_replays() {
+        let far = crate::state_cert::STATE_CERT_FROM_HEIGHT + crate::chain_db::SNAPSHOT_BLOCK_WINDOW as u64 + 1;
+        assert!(super::waits_for_checkpoint(0, far, 0));
+        assert!(!super::waits_for_checkpoint(0, far, super::JOIN_BY_CHECKPOINT_SECS), "with no checkpoint in sight it replays the blocks");
+        assert!(!super::waits_for_checkpoint(0, far - 1, 0), "a young chain is quicker to replay");
+        assert!(!super::waits_for_checkpoint(2, far, 0), "a node that already has blocks keeps going");
+        assert!(super::may_install_over(0));
+        assert!(super::may_install_over(crate::state_cert::STATE_CERT_FROM_HEIGHT));
+        assert_eq!(super::may_install_over(crate::state_cert::STATE_CERT_FROM_HEIGHT - 1), !crate::net::is_mainnet());
     }
 
     #[test]

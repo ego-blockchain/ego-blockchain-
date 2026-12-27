@@ -12179,12 +12179,16 @@ const DERIVED_PREFIXES: &[&[u8]] = &[b"n2", b"bhr:", b"ftotal:"];
 const STATE_INSTALL_PENDING: &[u8] = b"state_install_pending";
 
 pub fn state_cert_open() -> Option<(crate::state_cert::OpenCheckpoint, Vec<String>)> {
+    state_cert_open_rule().map(|(open, rule)| (open, rule.signers()))
+}
+
+fn state_cert_open_rule() -> Option<(crate::state_cert::OpenCheckpoint, crate::state_cert::SigningRule)> {
     let db = get_db().lock().unwrap_or_else(|e| e.into_inner());
     let next = local_chain_height_in(&db).saturating_add(1);
     let ov = crate::drs::Ov::new(db);
     let open = crate::state_cert::load_open(&ov)?;
-    let signers = crate::state_cert::signers_of(&ov, open.index, next);
-    Some((open, signers))
+    let rule = crate::state_cert::rule_of(&ov, open.index, next);
+    Some((open, rule))
 }
 
 pub fn state_cert_tx_for(
@@ -12195,11 +12199,12 @@ pub fn state_cert_tx_for(
     if height < crate::state_cert::STATE_CERT_FROM_HEIGHT {
         return None;
     }
-    let (open, signers) = state_cert_open()?;
-    let needed = crate::state_cert::quorum(signers.len());
+    let (open, rule) = state_cert_open_rule()?;
+    let needed = rule.votes_needed();
+    let genesis = crate::genesis::pins();
     pool.into_iter()
         .filter(|(b, v)| v.len() >= needed && b.index == open.index && b.height == open.height && b.block_hash == open.block_hash && b.next == open.next)
-        .find_map(|(body, votes)| crate::state_cert::assemble(&body, &votes, &signers))
+        .find_map(|(body, votes)| crate::state_cert::assemble_under(&body, &votes, &rule, &genesis))
         .and_then(|cert| serde_json::to_string(&cert).ok())
         .map(|args| crate::drs::batch_tx(crate::state_cert::TX_STATE_CERT, height, now, args))
 }
