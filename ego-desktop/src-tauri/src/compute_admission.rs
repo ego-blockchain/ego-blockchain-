@@ -3,7 +3,11 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 const CLOCK_SKEW_SECS: i64 = 300;
-const KEEP_ENDED_SECS: i64 = 86_400;
+const KEEP_ENDED_SECS: i64 = 30 * 86_400;
+const PAY_GRACE_MIN_SECS: i64 = 1_200;
+const PAY_GRACE_MAX_SECS: i64 = 7_200;
+const PAY_RECHECK_SECS: i64 = 5;
+pub const UNPAID: &str = "The payment for this rental has not arrived";
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Book {
@@ -70,16 +74,130 @@ pub fn admit(
     renter: &str,
     me: &str,
     now: i64,
+    uses_machine: bool,
 ) -> Result<ComputeReservation, String> {
     let _held = BOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut book = load();
-    let (admitted, fresh) = decide(&book, reservation_id, claimed, renter, me, now)?;
-    if fresh {
+    let (mut admitted, fresh) = decide(&book, reservation_id, claimed, renter, me, now)?;
+    if fresh && crate::chain_db::get_compute_reservation(reservation_id).is_some_and(|r| r.status != "active") {
+        return Err("This rental has ended.".into());
+    }
+    let starting = admitted.started_at.is_none() && uses_machine;
+    if starting {
+        let start = claimed
+            .and_then(|r| r.started_at)
+            .unwrap_or(now)
+            .clamp(now - PAY_GRACE_MIN_SECS, now);
+        let length = i64::try_from(admitted.duration_minutes).unwrap_or(i64::MAX).saturating_mul(60);
+        admitted.started_at = Some(start);
+        admitted.expires_at = start.saturating_add(length);
+    }
+    let since = if fresh { (admitted.created_at - CLOCK_SKEW_SECS).max(now - KEEP_ENDED_SECS) } else { admitted.created_at - CLOCK_SKEW_SECS };
+    if !paid_up(&admitted, since, now) {
+        return Err(format!("{UNPAID}. It can take a few seconds to be confirmed."));
+    }
+    if fresh || starting {
         book.admitted.retain(|_, r| r.expires_at.saturating_add(KEEP_ENDED_SECS) > now);
         book.admitted.insert(admitted.reservation_id.clone(), admitted.clone());
         store(&book)?;
     }
+    if starting {
+        let mut known = crate::chain_db::get_compute_reservation(reservation_id).unwrap_or_else(|| admitted.clone());
+        known.started_at = admitted.started_at;
+        known.expires_at = admitted.expires_at;
+        known.last_heartbeat_at = now;
+        crate::chain_db::upsert_compute_reservation(&known);
+    }
     Ok(admitted)
+}
+
+pub fn is_live(reservation_id: &str, now: i64) -> bool {
+    let _held = BOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    load().admitted.get(reservation_id).is_some_and(|r| r.expires_at > now)
+}
+
+pub fn unpaid_now(now: i64) -> Vec<String> {
+    let running: Vec<ComputeReservation> = {
+        let _held = BOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        load().admitted.into_values().filter(|r| r.expires_at > now && r.started_at.is_some()).collect()
+    };
+    running
+        .into_iter()
+        .filter(|r| !paid_up(r, r.created_at - CLOCK_SKEW_SECS, now))
+        .map(|r| r.reservation_id)
+        .collect()
+}
+
+#[derive(Clone, Copy)]
+struct Seen {
+    until: Option<i64>,
+    at: i64,
+}
+
+fn paid_up(res: &ComputeReservation, since: i64, now: i64) -> bool {
+    static SEEN: Mutex<BTreeMap<String, Seen>> = Mutex::new(BTreeMap::new());
+    let start = res.started_at.unwrap_or(now);
+    let key = format!("{}:{}", res.reservation_id, res.started_at.unwrap_or(0));
+    let known = SEEN.lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied();
+    let until = match known {
+        Some(k) if k.until.is_some_and(|u| u >= now) || (k.at..k.at + PAY_RECHECK_SECS).contains(&now) => k.until,
+        _ => {
+            let paid = paid_total(res, since);
+            let until = covered_until(res, paid, start);
+            let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+            if seen.len() >= 4_096 {
+                seen.clear();
+            }
+            seen.insert(key, Seen { until, at: now });
+            until
+        }
+    };
+    until.is_some_and(|u| now <= u.saturating_add(grace_secs(res.duration_minutes)))
+}
+
+fn period_minutes(duration: u64) -> u64 {
+    match duration {
+        0..=59 => duration.max(1),
+        60..=1_440 => 60,
+        _ => 1_440,
+    }
+}
+
+fn grace_secs(duration: u64) -> i64 {
+    (period_minutes(duration) as i64 * 60 / 4).clamp(PAY_GRACE_MIN_SECS, PAY_GRACE_MAX_SECS)
+}
+
+fn covered_until(res: &ComputeReservation, paid: u64, start: i64) -> Option<i64> {
+    let period = period_minutes(res.duration_minutes);
+    let rate = ((res.total_cost_uegoc as u128 * period as u128) / res.duration_minutes.max(1) as u128).max(1) as u64;
+    if paid >= res.total_cost_uegoc {
+        return Some(i64::MAX);
+    }
+    let periods = paid / rate;
+    (periods > 0).then(|| start.saturating_add((periods as i64).saturating_mul(period as i64 * 60)))
+}
+
+fn paid_total(res: &ComputeReservation, since: i64) -> u64 {
+    #[cfg(test)]
+    if let Some(paid) = tests::PAID.lock().unwrap_or_else(|e| e.into_inner()).get(&res.reservation_id) {
+        return *paid;
+    }
+    paid_in(&crate::chain_db::txs_since(&res.provider_address, since), res)
+}
+
+fn paid_in(txs: &[crate::ledger::LedgerTx], res: &ComputeReservation) -> u64 {
+    let prefix = format!("reservation_pay:{}:", res.reservation_id);
+    let mut seen = std::collections::BTreeSet::new();
+    txs.iter()
+        .filter(|tx| tx.from == res.buyer_address && tx.to == res.provider_address)
+        .filter(|tx| tx.memo.as_deref().is_some_and(|m| crate::commands::direct_pay::memo_body(m).starts_with(&prefix)))
+        .filter(|tx| seen.insert(tx.hash.as_str()))
+        .filter_map(|tx| match (res.paid_in_egusd, tx.tx_type.as_str()) {
+            (true, "credits_pay") => crate::chain_db::parse_credits_pay_memo(&tx.memo),
+            (false, "" | "transfer") => Some(tx.amount),
+            _ => None,
+        })
+        .fold(0u64, u64::saturating_add)
 }
 
 fn decide(
@@ -126,7 +244,11 @@ fn decide(
     {
         return Err("The rental length is outside what the offer allows.".into());
     }
-    if res.total_cost_uegoc < listed_price(offer, minutes, res.paid_in_egusd) {
+    let listed = listed_price(offer, minutes, res.paid_in_egusd);
+    if listed == 0 {
+        return Err("This machine has no price in the currency this rental names.".into());
+    }
+    if res.total_cost_uegoc < listed {
         return Err("The rental pays less than the listed price.".into());
     }
     if res.created_at < offer.created_at - CLOCK_SKEW_SECS || res.created_at > now + CLOCK_SKEW_SECS {
@@ -143,10 +265,19 @@ fn decide(
 
     let mut admitted = res.clone();
     admitted.expires_at = expires_at;
+    admitted.started_at = None;
     Ok((admitted, true))
 }
 
 fn listed_price(offer: &ComputeCapacityOffer, minutes: u64, in_credits: bool) -> u64 {
+    if in_credits && offer.price_per_gpu_hour_credits == 0 && offer.price_per_core_hour_credits == 0 {
+        let price_micro = (crate::p2p::get_egoc_price_usd() * 1_000_000.0) as u64;
+        if price_micro == 0 {
+            return 0;
+        }
+        let converted = crate::chain_db::credits_mint_amount(listed_price(offer, minutes, false), price_micro);
+        return (converted - converted / 10).max(1);
+    }
     let (per_gpu, per_core) = if in_credits {
         (offer.price_per_gpu_hour_credits, offer.price_per_core_hour_credits)
     } else {
@@ -159,8 +290,10 @@ fn listed_price(offer: &ComputeCapacityOffer, minutes: u64, in_credits: bool) ->
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+
+    pub static PAID: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
 
     const ME: &str = "egot1provider";
     const RENTER: &str = "egot1renter";
@@ -336,5 +469,101 @@ mod tests {
 
         b.admitted.get_mut("r1").unwrap().expires_at = NOW - 1;
         assert!(try_admit(&b, &changed).unwrap_err().contains("ended"));
+    }
+
+    fn payment(id: &str, amount: u64, kind: &str, memo: &str) -> crate::ledger::LedgerTx {
+        crate::ledger::LedgerTx {
+            hash: id.into(),
+            from: RENTER.into(),
+            to: ME.into(),
+            amount,
+            tx_type: kind.into(),
+            memo: Some(memo.into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_real_payments_for_this_rental_count() {
+        let r = rental("r1", "o1");
+        let good = payment("a", 2_400_000, "", "reservation_pay:r1:1");
+        let mut stranger = good.clone();
+        stranger.hash = "b".into();
+        stranger.from = "egot1other".into();
+        let mut elsewhere = good.clone();
+        elsewhere.hash = "c".into();
+        elsewhere.to = "egot1other".into();
+        let other_rental = payment("d", 9_000_000, "", "reservation_pay:r2:1");
+        let credits = payment("e", 0, "credits_pay", "credits_pay:120:reservation_pay:r1:1");
+        let odd_kind = payment("f", 9_000_000, "stake", "reservation_pay:r1:1");
+        let txs = [good.clone(), good, stranger, elsewhere, other_rental, credits, odd_kind];
+        assert_eq!(paid_in(&txs, &r), 2_400_000);
+
+        let mut in_credits = r;
+        in_credits.paid_in_egusd = true;
+        assert_eq!(paid_in(&txs, &in_credits), 120);
+    }
+
+    #[test]
+    fn a_token_payment_does_not_open_the_machine() {
+        let r = rental("r1", "o1");
+        assert_eq!(covered_until(&r, 0, NOW), None);
+        assert_eq!(covered_until(&r, 1, NOW), None);
+        assert_eq!(covered_until(&r, 2_399_999, NOW), None);
+        assert_eq!(covered_until(&r, 2_400_000, NOW), Some(NOW + 3_600));
+        assert_eq!(covered_until(&r, 4_800_000, NOW), Some(i64::MAX));
+    }
+
+    #[test]
+    fn a_made_up_period_does_not_lower_the_first_payment() {
+        let mut r = rental("r1", "o1");
+        r.period_minutes = 1;
+        r.period_rate_uegoc = 1;
+        assert_eq!(covered_until(&r, 40_000, NOW), None);
+    }
+
+    #[test]
+    fn a_rental_that_stops_paying_stops_after_the_grace() {
+        let mut r = rental("grace", "o1");
+        r.started_at = Some(NOW);
+        PAID.lock().unwrap().insert("grace".into(), 2_400_000);
+        assert!(paid_up(&r, 0, NOW));
+        assert!(paid_up(&r, 0, NOW + 3_600 + 1_100));
+        assert!(!paid_up(&r, 0, NOW + 3_600 + 1_300));
+        PAID.lock().unwrap().insert("grace".into(), 4_800_000);
+        assert!(paid_up(&r, 0, NOW + 3_600 + 1_400));
+    }
+
+    #[test]
+    fn the_app_pays_enough_for_every_length_it_offers() {
+        use crate::commands::direct_pay::period_amount;
+        for (minutes, hourly) in [(1, 60), (30, 2_400), (60, 2_400_000), (90, 7), (150, 2_400_000), (1_440, 5), (1_500, 2_401), (10_080, 13)] {
+            let period = if minutes < 60 { minutes } else if minutes <= 1_440 { 60 } else { 1_440 };
+            let total = (hourly * minutes / 60u64).max(1);
+            let mut r = rental("r1", "o1");
+            r.duration_minutes = minutes;
+            r.total_cost_uegoc = total;
+            let count = (minutes / period).max(1);
+            for rate in [hourly * period / 60, (total * period / minutes).max(1)] {
+                let mut paid = 0;
+                for n in 1..=count {
+                    paid += period_amount(total, rate, n, count);
+                    let until = covered_until(&r, paid, NOW).unwrap_or(0);
+                    assert!(until >= NOW + (n * period * 60) as i64, "{minutes} min, period {n}, rate {rate}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_free_claim_in_the_other_currency_is_refused() {
+        let mut b = Book::default();
+        let mut o = offer("o1");
+        o.price_per_gpu_hour_uegoc = 0;
+        o.price_per_core_hour_uegoc = 0;
+        b.offers.insert("o1".into(), o);
+        let mut r = rental("r1", "o1");
+        r.total_cost_uegoc = 0;
+        assert!(try_admit(&b, &r).unwrap_err().contains("no price"));
     }
 }

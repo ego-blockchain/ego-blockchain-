@@ -255,6 +255,7 @@ pub async fn compute_node_heartbeat() {
     
     tokio::task::spawn_blocking(crate::chain_db::prune_stale_compute_nodes).await.ok();
     tokio::task::spawn_blocking(crate::sandbox::reap_inactive).await.ok();
+    tokio::task::spawn_blocking(crate::sandbox::stop_unpaid).await.ok();
 
     // Auto-claim payment for provider reservations when a period has elapsed
     let owner_hb = owner.clone();

@@ -4,7 +4,7 @@ pub fn pay_memo(kind: &str, id: &str, period: u64) -> String {
     format!("{kind}:{id}:{period}")
 }
 
-fn memo_body(memo: &str) -> &str {
+pub(crate) fn memo_body(memo: &str) -> &str {
     memo.strip_prefix("credits_pay:")
         .and_then(|m| m.split_once(':').map(|(_, rest)| rest))
         .unwrap_or(memo)

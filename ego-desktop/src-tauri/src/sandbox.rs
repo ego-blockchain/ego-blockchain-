@@ -502,6 +502,17 @@ pub fn destroy(reservation_id: &str) {
     let _ = std::process::Command::new("docker").args(["volume", "rm", "-f", &volume_name(reservation_id)]).output();
 }
 
+pub fn stop_unpaid() {
+    if !docker_available() { return; }
+    for id in crate::compute_admission::unpaid_now(chrono::Utc::now().timestamp()) {
+        let name = container_name(&id);
+        if container_running(&name) {
+            let _ = std::process::Command::new("docker").args(["rm", "-f", &name]).output();
+            eprintln!("[Compute] rental {id} stopped: the next payment has not arrived");
+        }
+    }
+}
+
 /// Remove sandboxes whose reservation is no longer active (terminated, expired,
 /// or unknown). Called periodically so cleanup is robust to missed gossip.
 pub fn reap_inactive() {
@@ -520,9 +531,8 @@ pub fn reap_inactive() {
             Some(id) => id,
             None => continue,
         };
-        let active = crate::chain_db::get_compute_reservation(res_id)
-            .map(|r| r.status == "active" && r.expires_at > now)
-            .unwrap_or(false);
+        let active = crate::compute_admission::is_live(res_id, now)
+            && crate::chain_db::get_compute_reservation(res_id).map_or(true, |r| r.status == "active");
         if !active {
             destroy(res_id);
         }
