@@ -5,6 +5,7 @@ pub mod auth;
 pub mod totp;
 pub mod phrase_lock;
 pub mod wallet;
+pub mod game;
 pub mod pq_protect;
 pub mod coverage;
 pub mod storage;

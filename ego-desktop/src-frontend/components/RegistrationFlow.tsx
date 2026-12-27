@@ -1,3 +1,4 @@
+import { APP_NAME } from '../config';
 import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/tauri';
 import PasswordRules from './PasswordRules';
@@ -205,7 +206,7 @@ const RegistrationFlow: React.FC<Props> = ({ address, onComplete }) => {
             disabled={!checked}
             className="w-full py-3 bg-green-600 hover:bg-green-500 disabled:opacity-40 rounded-xl font-semibold text-sm transition"
           >
-            ✓ I've Written It Down — Enter Ego Desktop
+            ✓ I've Written It Down — Enter {APP_NAME}
           </button>
         </div>
       </div>

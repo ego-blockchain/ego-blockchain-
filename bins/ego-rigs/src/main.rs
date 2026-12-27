@@ -603,12 +603,16 @@ fn app_candidates() -> Vec<PathBuf> {
     let mut out = Vec::new();
     if cfg!(windows) {
         for base in ["ProgramFiles", "ProgramW6432", "LOCALAPPDATA"].iter().filter_map(|v| env_dir(v)) {
-            out.push(base.join("Ego Desktop").join("Ego Desktop.exe"));
-            out.push(base.join("Programs").join("Ego Desktop").join("Ego Desktop.exe"));
+            for name in ["Ego Desktop Testnet", "Ego Desktop"] {
+                out.push(base.join(name).join(format!("{name}.exe")));
+                out.push(base.join("Programs").join(name).join(format!("{name}.exe")));
+            }
         }
     } else if cfg!(target_os = "macos") {
         for base in [PathBuf::from("/Applications"), home().join("Applications")] {
-            out.push(base.join("Ego Desktop.app").join("Contents").join("MacOS").join("Ego Desktop"));
+            for name in ["Ego Desktop Testnet", "Ego Desktop"] {
+                out.push(base.join(format!("{name}.app")).join("Contents").join("MacOS").join(name));
+            }
             out.push(base.join("Ego Desktop.app").join("Contents").join("MacOS").join("ego-desktop"));
         }
     } else {

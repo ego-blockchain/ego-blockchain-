@@ -5,6 +5,12 @@ use std::sync::OnceLock;
 use ego_core::{Address, KeyPair};
 use std::collections::HashMap;
 
+pub const APP_NAME: &str = "Ego Desktop Testnet";
+#[cfg(any(target_os = "linux", test))]
+pub const APP_SLUG: &str = "ego-desktop-testnet";
+#[cfg(target_os = "windows")]
+pub const APP_ID: &str = "com.ego.desktop";
+
 static GLOBAL_APP_STATE: OnceLock<Arc<AppState>> = OnceLock::new();
 
 pub fn global_app_state() -> Arc<AppState> {
@@ -270,6 +276,10 @@ impl AppState {
 
     pub fn peer_last_seen(&self, address: &str) -> Option<i64> {
         self.peers.lock().unwrap().get(address).map(|p| p.last_seen)
+    }
+
+    pub fn heard_anyone_since(&self, cutoff: i64) -> bool {
+        self.peers.lock().unwrap().values().any(|p| p.last_seen >= cutoff)
     }
 
     pub fn upsert_peer(&self, mut info: PeerInfo) {

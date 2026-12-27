@@ -5,7 +5,6 @@ import { useWallet } from '../App';
 import qrcode from 'qrcode-generator';
 import Pagination from '../components/Pagination';
 import PhoneAccessBanner from '../components/PhoneAccessBanner';
-import PqProtectBanner from '../components/PqProtectBanner';
 import { txDisplayAmount, EGOC_PRICE_USD } from '../constants';
 
 import { RPC_URL, txUrl, blockUrl, addressUrl } from '../config';
@@ -485,6 +484,7 @@ const WalletPage: React.FC = () => {
   const [isLiveMode, setIsLiveMode]         = useState(false);
   const [mainnetAddress, setMainnetAddress] = useState('');
   const [showPresale, setShowPresale]           = useState(false);
+  const [showBuySoon, setShowBuySoon]           = useState(false);
   const [presaleRecords, setPresaleRecords]     = useState<any[]>([]);
   const [showPresaleRecords, setShowPresaleRecords] = useState(false);
   const [presalePayAsset, setPresalePayAsset]   = useState(SWAP_ASSETS[2]); // BTC default
@@ -1455,7 +1455,7 @@ const WalletPage: React.FC = () => {
           })}
           {/* Pre-Sale — animated gradient button */}
           <button
-            onClick={openPresale}
+            onClick={() => setShowBuySoon(true)}
             className="relative rounded-xl py-2.5 text-sm font-bold overflow-hidden"
             style={{ color: '#fff' }}
           >
@@ -1467,7 +1467,7 @@ const WalletPage: React.FC = () => {
                 animation: 'presaleBtnShift 3s ease infinite',
               }}
             />
-            <span className="relative z-10 drop-shadow-sm">Pre-Sale</span>
+            <span className="relative z-10 drop-shadow-sm">Buy</span>
           </button>
         </div>
         <style>{`
@@ -1481,7 +1481,6 @@ const WalletPage: React.FC = () => {
 
       <PhoneAccessBanner />
 
-      <PqProtectBanner />
 
       {}
       <div className="bg-gray-800/60 rounded-2xl border border-gray-700/50 overflow-hidden">
@@ -1981,6 +1980,25 @@ const WalletPage: React.FC = () => {
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {showBuySoon && (
+        <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4 backdrop-blur-sm" onClick={e => { if (e.target === e.currentTarget) setShowBuySoon(false); }}>
+          <div className="bg-gray-800 rounded-2xl w-full max-w-md border border-gray-700 shadow-2xl p-6 space-y-4">
+            <div className="flex items-center gap-3">
+              <img src="/egoc.png" className="w-8 h-8 rounded-full shrink-0" onError={e => { (e.target as HTMLImageElement).style.display = 'none'; }} />
+              <h3 className="text-base font-bold">Buy EGOC</h3>
+            </div>
+            <p className="text-sm text-gray-200">Buy opens with the mainnet on January 1, 2027.</p>
+            <p className="text-sm text-gray-400">You pay a fixed price by card or crypto, and the coins arrive in your mainnet wallet right away. Buy is in the mainnet app, Ego Desktop, which you can download from egoblockchain.com at launch.</p>
+            <button
+              onClick={() => setShowBuySoon(false)}
+              className="w-full rounded-xl py-2.5 text-sm font-semibold bg-gray-700 hover:bg-gray-600 transition-colors"
+            >
+              OK
+            </button>
+          </div>
         </div>
       )}
 

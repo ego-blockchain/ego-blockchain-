@@ -367,6 +367,10 @@ pub(crate) fn verified_cached_file(cid: &str) -> Option<Vec<u8>> {
     read_cached_file(cid).filter(|d| crate::commands::hosting::cid_of(d) == cid)
 }
 
+pub fn has_cached(cid: &str) -> bool {
+    cached_path(cid).is_some_and(|p| p.exists())
+}
+
 pub fn cached_file(cid: &str) -> Option<Vec<u8>> {
     if !sharing() {
         return None;
@@ -439,7 +443,7 @@ pub fn on_seed_record(key: &str, value: &[u8]) {
     seeds().lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_string(), (addrs, now()));
 }
 
-fn known_seeds(name: &str) -> Vec<String> {
+pub(crate) fn known_seeds(name: &str) -> Vec<String> {
     let now = now();
     seeds()
         .lock()
@@ -450,7 +454,7 @@ fn known_seeds(name: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn ask_seeds(name: &str) {
+pub(crate) fn ask_seeds(name: &str) {
     if let Some(tx) = crate::p2p::DHT_CMD_TX.get() {
         let _ = tx.try_send(crate::p2p::DhtCommand::GetPeers { key: format!("{SEED_KEY_PREFIX}{name}") });
     }

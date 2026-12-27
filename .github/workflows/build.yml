@@ -35,25 +35,25 @@ env:
 
     | Platform | File |
     |----------|------|
-    | **Windows** | `Ego Desktop_*_x64_en-US.msi` |
-    | **macOS** (M1/M2/M3/M4) | `Ego Desktop_*_aarch64.dmg` |
-    | **macOS** (Intel) | `Ego Desktop_*_x64.dmg` |
-    | **Linux** | `Ego Desktop_*_amd64.AppImage` |
+    | **Windows** | `Ego.Desktop.Testnet_*_x64_en-US.msi` |
+    | **macOS** (M1/M2/M3/M4) | `Ego.Desktop.Testnet_*_aarch64.dmg` |
+    | **macOS** (Intel) | `Ego.Desktop.Testnet_*_x64.dmg` |
+    | **Linux** | `ego-desktop-testnet_*_amd64.AppImage` |
 
     ### Windows
     1. Download the `.msi` file and run it — follow the installer wizard.
 
     ### macOS
     1. Download the `.dmg` file.
-    2. Open it and drag **Ego Desktop** into your Applications folder.
+    2. Open it and drag **Ego Desktop Testnet** into your Applications folder.
     3. First launch: **right-click the app → Open → Open**.
     4. If the app still won't open, run this in Terminal:
        ```bash
-       xattr -dr com.apple.quarantine "/Applications/Ego Desktop.app"
+       xattr -dr com.apple.quarantine "/Applications/Ego Desktop Testnet.app"
        ```
 
     ### Linux
-    1. `chmod +x Ego.Desktop_*_amd64.AppImage && ./Ego.Desktop_*_amd64.AppImage`
+    1. `chmod +x ego-desktop-testnet_*_amd64.AppImage && ./ego-desktop-testnet_*_amd64.AppImage`
 
 jobs:
   release:
@@ -74,7 +74,7 @@ jobs:
         run: |
           ID=$(gh api "repos/${{ github.repository }}/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -1)
           if [ -z "$ID" ]; then
-            ID=$(gh api "repos/${{ github.repository }}/releases" -f tag_name="$TAG" -f name="Ego Desktop $TAG" -f body="$BODY" -F draft=true -F prerelease=false --jq .id)
+            ID=$(gh api "repos/${{ github.repository }}/releases" -f tag_name="$TAG" -f name="Ego Desktop Testnet $TAG" -f target_commitish="$GITHUB_SHA" -f body="$BODY" -F draft=true -F prerelease=false --jq .id)
           fi
           [ -n "$ID" ] || { echo "no release id"; exit 1; }
           echo "id=$ID" >> "$GITHUB_OUTPUT"
@@ -130,7 +130,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.version != '' && inputs.version || github.ref }}
+          ref: ${{ github.ref }}
 
       - name: Stop Spotlight indexing (keeps hdiutil from finding the DMG busy)
         run: sudo mdutil -a -i off || true
@@ -179,7 +179,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.version != '' && inputs.version || github.ref }}
+          ref: ${{ github.ref }}
 
       - name: Stop Spotlight indexing (keeps hdiutil from finding the DMG busy)
         run: sudo mdutil -a -i off || true

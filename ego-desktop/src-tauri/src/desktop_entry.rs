@@ -1,14 +1,16 @@
 #[cfg(target_os = "linux")]
-const MARKER: &str = ".desktop_launcher_done";
+const MARKER: &str = ".desktop_launcher_named";
 #[cfg(target_os = "linux")]
-const ENTRY_NAME: &str = "ego-desktop.desktop";
+const OLD_ENTRY: &str = "ego-desktop.desktop";
 
 #[cfg(any(target_os = "linux", test))]
 pub fn entry_text(exec: &str, icon: &str) -> String {
     format!(
-        "[Desktop Entry]\nType=Application\nName=Ego Desktop\nComment=Quantum-Safe Blockchain Desktop App\nExec=\"{}\" %U\nIcon={}\nTerminal=false\nCategories=Network;Finance;\nStartupWMClass=ego-desktop\n",
+        "[Desktop Entry]\nType=Application\nName={}\nComment=Quantum-Safe Blockchain Desktop App\nExec=\"{}\" %U\nIcon={}\nTerminal=false\nCategories=Network;Finance;\nStartupWMClass={}\n",
+        crate::app::APP_NAME,
         exec.replace('"', "\\\""),
-        icon
+        icon,
+        crate::app::APP_SLUG
     )
 }
 
@@ -43,10 +45,24 @@ pub fn ensure_launchers() {
         "ego-desktop".to_string()
     };
     let text = entry_text(&exec, &icon);
+    let entry = format!("{}.desktop", crate::app::APP_SLUG);
+    let drop_old = |dir: &std::path::Path| {
+        let path = dir.join(OLD_ENTRY);
+        let gone = std::fs::read_to_string(&path).ok().is_some_and(|t| {
+            t.lines()
+                .find_map(|l| l.strip_prefix("Exec=\""))
+                .and_then(|l| l.split('"').next())
+                .is_some_and(|p| !std::path::Path::new(p).exists())
+        });
+        if entry != OLD_ENTRY && gone {
+            let _ = std::fs::remove_file(path);
+        }
+    };
 
     if appimage.is_some() {
         let apps = home.join(".local/share/applications");
-        if std::fs::create_dir_all(&apps).is_ok() && std::fs::write(apps.join(ENTRY_NAME), &text).is_ok() {
+        if std::fs::create_dir_all(&apps).is_ok() && std::fs::write(apps.join(&entry), &text).is_ok() {
+            drop_old(&apps);
             let _ = std::process::Command::new("update-desktop-database").arg(&apps).status();
             eprintln!("[Desktop] added Ego Desktop to the applications menu");
         }
@@ -61,7 +77,8 @@ pub fn ensure_launchers() {
         .filter(|p| !p.as_os_str().is_empty() && *p != home)
         .unwrap_or_else(|| home.join("Desktop"));
     if desktop.is_dir() {
-        let path = desktop.join(ENTRY_NAME);
+        drop_old(&desktop);
+        let path = desktop.join(&entry);
         if std::fs::write(&path, &text).is_ok() {
             let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
             let _ = std::process::Command::new("gio")

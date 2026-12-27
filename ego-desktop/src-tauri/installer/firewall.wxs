@@ -1,16 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Fragment>
+    <Upgrade Id="{A1FCA469-4618-53E0-8DF7-F738A21EFE21}">
+      <UpgradeVersion Property="EGOOLDTESTNET" Minimum="0.0.0" IncludeMinimum="yes" Maximum="0.3.724" IncludeMaximum="yes" OnlyDetect="no" />
+    </Upgrade>
     <DirectoryRef Id="INSTALLDIR">
-      <Component Id="EgoFirewallRules" Guid="6E1E5C4B-6A0F-4F7B-9C33-1E6E0C2B47A8">
-        <RegistryValue Root="HKLM" Key="Software\Ego Blockchain\Ego Desktop" Name="FirewallRules" Type="integer" Value="1" KeyPath="yes" />
+      <Component Id="EgoFirewallRules" Guid="B8C0D7B2-52B4-4C1E-9A57-3F0A6D1E7255">
+        <RegistryValue Root="HKLM" Key="Software\Ego Blockchain\Ego Desktop Testnet" Name="FirewallRules" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </DirectoryRef>
 
     <CustomAction Id="EgoFirewallDropApp" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
-      ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall delete rule name="Ego Desktop (installed app)"' />
+      ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall delete rule name="Ego Desktop Testnet (installed app)"' />
     <CustomAction Id="EgoFirewallAddApp" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
-      ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall add rule name="Ego Desktop (installed app)" dir=in action=allow program="[INSTALLDIR]Ego Desktop.exe" enable=yes profile=any' />
+      ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall add rule name="Ego Desktop Testnet (installed app)" dir=in action=allow program="[INSTALLDIR]Ego Desktop Testnet.exe" enable=yes profile=any' />
     <CustomAction Id="EgoFirewallDropPhones" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
       ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall delete rule name="Ego Desktop phones TCP 47398"' />
     <CustomAction Id="EgoFirewallAddPhones" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
@@ -22,11 +25,19 @@
     <CustomAction Id="EgoFirewallRemoveSites" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
       ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall delete rule name="Ego Desktop websites TCP 47480,47443"' />
     <CustomAction Id="EgoFirewallRemoveApp" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
-      ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall delete rule name="Ego Desktop (installed app)"' />
+      ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall delete rule name="Ego Desktop Testnet (installed app)"' />
     <CustomAction Id="EgoFirewallRemovePhones" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
       ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall delete rule name="Ego Desktop phones TCP 47398"' />
 
+    <CustomAction Id="EgoFirewallDropOldApp" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
+      ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall delete rule name="Ego Desktop (installed app)"' />
+
+    <CustomAction Id="EgoCloseOldApp" Directory="TARGETDIR" Execute="immediate" Return="ignore"
+      ExeCommand='"[System64Folder]WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -Command "Get-Process -Name &apos;Ego Desktop&apos; -ErrorAction SilentlyContinue | Where-Object Path -like &apos;*\Ego Desktop\Ego Desktop.exe&apos; | Stop-Process -Force; Start-Sleep 2"' />
+
     <InstallExecuteSequence>
+      <Custom Action="EgoCloseOldApp" Before="InstallValidate">EGOOLDTESTNET</Custom>
+      <Custom Action="EgoFirewallDropOldApp" Before="EgoFirewallDropApp">EGOOLDTESTNET</Custom>
       <Custom Action="EgoFirewallDropApp" After="InstallFiles">NOT REMOVE~="ALL"</Custom>
       <Custom Action="EgoFirewallAddApp" After="EgoFirewallDropApp">NOT REMOVE~="ALL"</Custom>
       <Custom Action="EgoFirewallDropPhones" After="EgoFirewallAddApp">NOT REMOVE~="ALL"</Custom>

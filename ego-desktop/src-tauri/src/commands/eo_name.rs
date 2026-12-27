@@ -104,6 +104,11 @@ pub async fn eo_db_usage(name: String) -> Result<crate::site_db::Usage, EgoDeskt
 }
 
 #[tauri::command]
+pub async fn site_copies(name: String, refresh: bool) -> Result<crate::site_copies::SiteCopies, EgoDesktopError> {
+    crate::site_copies::check(name, refresh).await.map_err(EgoDesktopError::InvalidInput)
+}
+
+#[tauri::command]
 pub fn eo_site_url(name: String) -> String {
     crate::eo_web::url(name.trim().trim_end_matches(".eo"))
 }

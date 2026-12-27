@@ -93,10 +93,11 @@ mod imp {
         let entry = format!(
             "[Desktop Entry]\n\
              Type=Application\n\
-             Name=Ego Desktop\n\
+             Name={}\n\
              Exec=\"{}\" {HIDDEN_FLAG}\n\
              Terminal=false\n\
              X-GNOME-Autostart-enabled=true\n",
+            crate::app::APP_NAME,
             exe.display()
         );
         std::fs::write(&path, entry).map_err(|e| format!("cannot write desktop entry: {e}"))
