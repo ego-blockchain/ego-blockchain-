@@ -65,6 +65,7 @@ pub const STATE_CERT_ANCHORS: &[(u64, &str)] = &[
     (20, "cf99c3e41f70588cb9a9481dac2e3cd602f96c222020e705a8651e8334685cc7"),
     (23, "151431b1ab7c8118d054ab83cefe0b61e9ab24e9ab94ee1a27300b92ac5eb627"),
     (26, "a51b5848c3209f3ca7d8e5817ece7dcd3889ce23f6336af6db7571e7165f510f"),
+    (52, "2d935280e859ff66c848a558d7aa07d691eb87e09a8b6fbd90e76b587cacffae"),
 ];
 const KEY_DAY: &[u8] = b"sc:day";
 const KEY_OPEN: &[u8] = b"sc:open";
