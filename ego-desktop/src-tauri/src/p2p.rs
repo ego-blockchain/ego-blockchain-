@@ -6614,13 +6614,26 @@ pub(crate) fn may_install_over(tip: u64) -> bool {
     !crate::net::is_mainnet() || tip <= 1 || tip >= crate::state_cert::STATE_CERT_FROM_HEIGHT
 }
 
+const LEARN_TIP_SECS: i64 = 45;
+
+pub(crate) fn learns_tip_first(height: u64, best: u64, waited: i64) -> bool {
+    height <= 1 && best <= 1 && waited < LEARN_TIP_SECS
+}
+
 fn waits_for_checkpoint_here(height: u64) -> bool {
+    static STARTED: AtomicI64 = AtomicI64::new(0);
     static SINCE: AtomicI64 = AtomicI64::new(0);
     if !crate::net::is_mainnet() || replays_old_history() {
         return false;
     }
     let now = Utc::now().timestamp();
     let best = network_tip();
+    if height <= 1 {
+        let _ = STARTED.compare_exchange(0, now, Ordering::Relaxed, Ordering::Relaxed);
+        if learns_tip_first(height, best, now - STARTED.load(Ordering::Relaxed)) {
+            return true;
+        }
+    }
     if !waits_for_checkpoint(height, best, 0) {
         return false;
     }
@@ -9900,7 +9913,7 @@ async fn handle_event(
                                     LAST_GAP_REQ.store(now, Ordering::Relaxed);
                                     if height > local_tip + crate::chain_db::SNAPSHOT_BLOCK_WINDOW as u64 {
                                         request_snapshot_from_peers(local_tip).await;
-                                    } else {
+                                    } else if !tokio::task::spawn_blocking(move || waits_for_checkpoint_here(local_tip)).await.unwrap_or(false) {
                                         request_gap_backfill(local_tip, &source_pid).await;
                                     }
                                 }
@@ -19893,6 +19906,10 @@ mod poison_tx_tests {
         assert!(!super::waits_for_checkpoint(0, far, super::JOIN_BY_CHECKPOINT_SECS), "with no checkpoint in sight it replays the blocks");
         assert!(!super::waits_for_checkpoint(0, far - 1, 0), "a young chain is quicker to replay");
         assert!(!super::waits_for_checkpoint(2, far, 0), "a node that already has blocks keeps going");
+        assert!(super::learns_tip_first(0, 0, 0), "an empty node hears how long the chain is before it asks for blocks");
+        assert!(!super::learns_tip_first(0, 0, super::LEARN_TIP_SECS), "a silent network does not hold it back for long");
+        assert!(!super::learns_tip_first(0, 9, 0), "a short chain is fetched at once");
+        assert!(!super::learns_tip_first(2, 0, 0), "a node with blocks never waits");
         assert!(super::may_install_over(0));
         assert!(super::may_install_over(crate::state_cert::STATE_CERT_FROM_HEIGHT));
         assert_eq!(super::may_install_over(crate::state_cert::STATE_CERT_FROM_HEIGHT - 1), !crate::net::is_mainnet());

@@ -152,6 +152,27 @@ join_late() {
   [ -n "$joined" ] && [ -n "$top" ] && [ -n "$mine" ] && [ $((top - mine)) -le 3 ]
 }
 
+chain_root() {
+  cat "$WORK/out_$1.log" "$WORK/n$1/ego.log" 2>/dev/null | grep -oE "chain state at block [0-9]+ fingerprinted: [0-9]+ chunks, root [0-9a-f]+" | head -1
+}
+
+replay_agrees() {
+  local who=$((NODES + 2)) want got=""
+  rm -rf "$WORK/n$who"
+  want=$(chain_root 1)
+  export EGO_ARCHIVE=1
+  start "$who"
+  unset EGO_ARCHIVE
+  for t in $(seq 1 60); do
+    sleep 10
+    got=$(chain_root "$who")
+    [ -n "$got" ] && break
+  done
+  echo "$(date -u +%H:%M:%S) replayed: ${got:-nothing} | network: ${want:-nothing}" | tee -a "$WORK/events.txt"
+  stop "$who"
+  [ -n "$want" ] && [ "$got" = "$want" ]
+}
+
 marks="100 450 701 740 750 760 800 951 1001 1201 1301 1321 1381 1421 1461 1621 1700 1781 1941 2000"
 
 watch() {
@@ -182,6 +203,7 @@ watch() {
     fi
     if [ -n "$lo" ] && [ "$lo" -ge 1400 ] && event_once late_join; then
       join_late || { echo "LATE NODE DID NOT JOIN"; return 1; }
+      replay_agrees || { echo "REPLAYED STATE DIFFERS"; return 1; }
     fi
     if [ -n "$lo" ] && [ "$lo" -ge 1700 ] && event_once stop_during_beacon; then
       stop 3; sleep 180; start 3; wait_level 3 900 || return 1

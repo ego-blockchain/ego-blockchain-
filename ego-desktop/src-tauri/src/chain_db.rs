@@ -1101,7 +1101,7 @@ fn fits_on_tip(height: u64, tip: u64) -> Result<(), String> {
     Err(format!("this node is already at #{tip}, and a missing older block is history to store, not state to apply on top of the newer state"))
 }
 
-fn local_chain_height_in(db: &DB) -> u64 {
+pub(crate) fn local_chain_height_in(db: &DB) -> u64 {
     db.cf_handle(CF_META)
         .and_then(|cf| db.get_cf(cf, META_LATEST_HEIGHT).ok().flatten())
         .map(|v| read_u64_le(&v))

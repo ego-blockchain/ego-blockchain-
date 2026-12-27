@@ -7,7 +7,7 @@ use crate::shielded::{
 use ego_stark::merkle::IncrementalTree;
 use rocksdb::{Direction, IteratorMode, WriteBatch, DB};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 pub const SHIELDED_POOL_ADDR: &str = sys_addr!("shieldedpool000000000000000000000000000");
 pub const FEATURE_SHIELDED_POOL: &str = "shielded_pool";
@@ -21,6 +21,8 @@ const KEY_LEAF: &[u8] = b"shielded:leaf:";
 const KEY_CIDX: &[u8] = b"shielded:cidx:";
 const KEY_NF: &[u8] = b"shielded:nf:";
 const KEY_HIST: &[u8] = b"shielded:hist:";
+const HIST_KEEP_BLOCKS: u64 = 256;
+const REBUILD_TRIES: u32 = 5;
 
 pub fn rule_active(height: u64) -> bool {
     if let Ok(v) = std::env::var("EGO_SHIELDED_POOL_HEIGHT") {
@@ -283,14 +285,25 @@ fn pool_write_lock() -> &'static std::sync::Mutex<()> {
 }
 
 pub fn rebuild_from_chain() -> Result<PoolState, String> {
+    for _ in 0..REBUILD_TRIES {
+        if let Some(state) = rebuild_at_tip()? {
+            return Ok(state);
+        }
+    }
+    Err("new blocks kept arriving while the pool was being checked".into())
+}
+
+fn rebuild_at_tip() -> Result<Option<PoolState>, String> {
     let floor = chain_db::pruned_below();
     if floor > 1 {
         return Err(format!(
             "this node holds no blocks below {floor}, so the pool cannot be rebuilt from its own history"
         ));
     }
-    let tip = chain_db::local_chain_height();
-    let mut state = PoolState::empty();
+    let tip = {
+        let db = chain_db::get_db().lock().unwrap_or_else(|e| e.into_inner());
+        chain_db::local_chain_height_in(&db)
+    };
     let _guard = pool_write_lock().lock().unwrap_or_else(|e| e.into_inner());
     // Replaying a history with holes in it produces a confident wrong answer: the deposits
     // that were pruned away simply do not appear, so the pool concludes it holds nothing
@@ -300,10 +313,7 @@ pub fn rebuild_from_chain() -> Result<PoolState, String> {
             "block {missing} is not on this node, so replaying the chain would undercount the pool"
         ));
     }
-    let mut leaves: Vec<(u64, [u8; 32])> = Vec::new();
-    let mut nullifiers: Vec<[u8; 32]> = Vec::new();
-    let mut seen_commitments: HashSet<[u8; 32]> = HashSet::new();
-    let mut seen_nullifiers: HashSet<[u8; 32]> = HashSet::new();
+    let mut replay = PoolReplay::new();
 
     for height in 1..=tip {
         let txs = chain_db::get_txs_for_block(height);
@@ -321,80 +331,102 @@ pub fn rebuild_from_chain() -> Result<PoolState, String> {
                 ));
             }
         }
-        for tx in &txs {
-            if is_deposit(tx) {
-                let Some(commitment) = parse_shield_memo(&tx.memo) else {
-                    state.strand(tx.amount);
-                    continue;
-                };
-                if !is_denomination(tx.amount) || !seen_commitments.insert(commitment) {
-                    state.strand(tx.amount);
-                    continue;
-                }
-                let leaf = leaf_for(&commitment, tx.amount);
-                let index = state.insert(leaf)?;
-                leaves.push((index, leaf));
-                state.balance_uegoc = state.balance_uegoc.saturating_add(tx.amount);
-                state.note_added(tx.amount);
-            } else if is_unshield(tx) {
-                let Ok(body) = parse_unshield_body(&tx.call_args) else { continue };
-                // A note is spent once, and its nullifier is what says so. Deposits have
-                // been guarded against being replayed twice since the commitment check went
-                // in; withdrawals were not, so a transaction appearing twice in the history
-                // — which a reorg re-including it produces — was subtracted twice while the
-                // pool's address had only been debited once. The pool then reported less
-                // than it held, and every later block re-reported the same gap.
-                let already = body.spends.iter().any(|sp| {
-                    sp.nullifier_bytes().map(|n| seen_nullifiers.contains(&n)).unwrap_or(false)
-                });
-                if already {
-                    continue;
-                }
-                for sp in &body.spends {
-                    if let Ok(n) = sp.nullifier_bytes() {
-                        seen_nullifiers.insert(n);
-                        nullifiers.push(n);
-                    }
-                    state.note_spent(sp.amount_uegoc);
-                }
-                state.balance_uegoc = state.balance_uegoc.saturating_sub(tx.amount);
-            }
-        }
+        replay.add(height, &txs)?;
     }
 
     let db = chain_db::get_db().lock().unwrap_or_else(|e| e.into_inner());
-    let Some(cf) = db.cf_handle(CF_META) else { return Err("no meta column family".into()) };
-    let mut batch = WriteBatch::default();
-    for item in db.iterator_cf(cf, IteratorMode::From(KEY_LEAF, Direction::Forward)) {
-        let Ok((k, _)) = item else { break };
-        if !k.starts_with(KEY_LEAF) { break; }
-        batch.delete_cf(cf, k.as_ref());
+    if chain_db::local_chain_height_in(&db) != tip {
+        return Ok(None);
     }
-    for item in db.iterator_cf(cf, IteratorMode::From(KEY_CIDX, Direction::Forward)) {
-        let Ok((k, _)) = item else { break };
-        if !k.starts_with(KEY_CIDX) { break; }
-        batch.delete_cf(cf, k.as_ref());
+    replay.store(&db)?;
+    Ok(Some(replay.state))
+}
+
+struct PoolReplay {
+    state: PoolState,
+    entries: BTreeMap<Vec<u8>, Vec<u8>>,
+    seen_commitments: HashSet<[u8; 32]>,
+    seen_nullifiers: HashSet<[u8; 32]>,
+}
+
+impl PoolReplay {
+    fn new() -> Self {
+        Self {
+            state: PoolState::empty(),
+            entries: BTreeMap::new(),
+            seen_commitments: HashSet::new(),
+            seen_nullifiers: HashSet::new(),
+        }
     }
-    for (index, leaf) in &leaves {
-        batch.put_cf(cf, leaf_key(*index), leaf);
+
+    fn add(&mut self, height: u64, txs: &[LedgerTx]) -> Result<(), String> {
+        for tx in txs {
+            if is_deposit(tx) {
+                let Some(commitment) = parse_shield_memo(&tx.memo) else {
+                    self.state.strand(tx.amount);
+                    continue;
+                };
+                if !is_denomination(tx.amount) || !self.seen_commitments.insert(commitment) {
+                    self.state.strand(tx.amount);
+                    continue;
+                }
+                let leaf = leaf_for(&commitment, tx.amount);
+                let index = self.state.insert(leaf)?;
+                self.entries.insert(leaf_key(index), leaf.to_vec());
+                self.entries.insert(cidx_key(&commitment), index.to_be_bytes().to_vec());
+                self.state.balance_uegoc = self.state.balance_uegoc.saturating_add(tx.amount);
+                self.state.note_added(tx.amount);
+            } else if is_unshield(tx) {
+                let Ok(body) = parse_unshield_body(&tx.call_args) else { continue };
+                let nullifiers = unshield_nullifiers(tx);
+                if nullifiers.iter().any(|n| self.seen_nullifiers.contains(n)) {
+                    continue;
+                }
+                for n in nullifiers {
+                    self.seen_nullifiers.insert(n);
+                    self.entries.insert(nf_key(&n), u64_le(height).to_vec());
+                }
+                for sp in &body.spends {
+                    self.state.note_spent(sp.amount_uegoc);
+                }
+                self.state.balance_uegoc = self.state.balance_uegoc.saturating_sub(tx.amount);
+            }
+        }
+        Ok(())
     }
-    for height in 1..=tip {
-        for tx in chain_db::get_txs_for_block(height) {
-            if is_deposit(&tx) {
-                if let Some(c) = parse_shield_memo(&tx.memo) {
-                    if let Some((i, _)) = leaves.iter().find(|(_, l)| *l == leaf_for(&c, tx.amount)) {
-                        batch.put_cf(cf, cidx_key(&c), i.to_be_bytes());
-                    }
+
+    fn store(&self, db: &DB) -> Result<(), String> {
+        let Some(cf) = db.cf_handle(CF_META) else { return Err("no meta column family".into()) };
+        let mut batch = WriteBatch::default();
+        for prefix in [KEY_LEAF, KEY_CIDX] {
+            for item in db.iterator_cf(cf, IteratorMode::From(prefix, Direction::Forward)) {
+                let Ok((k, _)) = item else { break };
+                if !k.starts_with(prefix) {
+                    break;
+                }
+                if !self.entries.contains_key(k.as_ref()) {
+                    batch.delete_cf(cf, k.as_ref());
                 }
             }
         }
+        for (k, v) in &self.entries {
+            if db.get_cf(cf, k).ok().flatten().as_ref() != Some(v) {
+                batch.put_cf(cf, k, v);
+            }
+        }
+        if read_state(db) != self.state || self.state == PoolState::empty() {
+            put_state(cf, &mut batch, &self.state);
+        }
+        db.write(batch).map_err(|e| format!("pool rebuild write: {e}"))
     }
-    for n in &nullifiers {
-        batch.put_cf(cf, nf_key(n), u64_le(0));
+}
+
+fn put_state(cf: &rocksdb::ColumnFamily, batch: &mut WriteBatch, state: &PoolState) {
+    if *state == PoolState::empty() {
+        batch.delete_cf(cf, KEY_STATE);
+    } else {
+        batch.put_cf(cf, KEY_STATE, encode(state));
     }
-    batch.put_cf(cf, KEY_STATE, &encode(&state));
-    db.write(batch).map_err(|e| format!("pool rebuild write: {e}"))?;
-    Ok(state)
 }
 
 pub struct PoolRepair {
@@ -1085,10 +1117,14 @@ pub fn apply_block(db: &DB, batch: &mut WriteBatch, height: u64, txs: &[&LedgerT
         }
     }
     if changed {
-        let encoded = encode(&state);
-        batch.put_cf(cf, KEY_STATE, &encoded);
-        batch.put_cf(cf, hist_key(height), &encoded);
-        prune_history(db, batch, crate::chain_db::finality_floor_height(db));
+        put_state(cf, batch, &state);
+        batch.put_cf(cf, hist_key(height), encode(&state));
+        let floor = if crate::net::is_mainnet() {
+            height.saturating_sub(HIST_KEEP_BLOCKS)
+        } else {
+            crate::chain_db::finality_floor_height(db)
+        };
+        prune_history(db, batch, floor);
     }
 }
 
@@ -1216,7 +1252,7 @@ pub fn rollback(db: &DB, batch: &mut WriteBatch, from_height: u64, removed: &[Le
     }
 
     if current != restored {
-        batch.put_cf(cf, KEY_STATE, encode(&restored));
+        put_state(cf, batch, &restored);
     }
 }
 
@@ -1455,6 +1491,82 @@ mod tests {
             assert!(!state.is_known_root(r), "an aged root must be refused");
             assert!(!model.is_known_root(r));
         }
+    }
+
+    fn pool_entries(db: &DB) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let cf = db.cf_handle(CF_META).unwrap();
+        db.iterator_cf(cf, IteratorMode::Start)
+            .flatten()
+            .filter(|(k, _)| k.starts_with(b"shielded:"))
+            .map(|(k, v)| (k.to_vec(), v.to_vec()))
+            .collect()
+    }
+
+    #[test]
+    fn checking_the_pool_at_startup_changes_nothing_a_block_wrote() {
+        let _g = DB_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("EGO_SHIELDED_POOL_HEIGHT", "0");
+        let dir = tempfile::tempdir().unwrap();
+        let mut opts = rocksdb::Options::default();
+        opts.create_if_missing(true);
+        opts.create_missing_column_families(true);
+        let db = DB::open_cf(&opts, dir.path(), [CF_META]).unwrap();
+
+        PoolReplay::new().store(&db).unwrap();
+        assert!(pool_entries(&db).is_empty(), "a pool nobody used leaves no record, so every node agrees");
+        let cf = db.cf_handle(CF_META).unwrap();
+        db.put_cf(cf, KEY_STATE, encode(&PoolState::empty())).unwrap();
+        PoolReplay::new().store(&db).unwrap();
+        assert!(pool_entries(&db).is_empty(), "the empty record an older start wrote is cleared");
+
+        let notes: Vec<Note> = (1..=3).map(|i| note(1_000_000, i)).collect();
+        let body = UnshieldBody {
+            spends: vec![UnshieldSpend {
+                root: "00".repeat(32),
+                nullifier: "11".repeat(32),
+                amount_uegoc: 1_000_000,
+                fee_uegoc: 1_000,
+                proof: "22".repeat(8),
+            }],
+            recipient: sys_addr!("qw508d6qejxtdg4y5r3zarvary0c5xw7k").to_string(),
+            amount_uegoc: 1_000_000,
+            fee_uegoc: 1_000,
+        };
+        let withdrawal = LedgerTx {
+            hash: body.tx_hash(),
+            from: SHIELDED_POOL_ADDR.into(),
+            to: body.recipient.clone(),
+            amount: 1_000_000,
+            tx_type: TX_UNSHIELD.into(),
+            call_args: serde_json::to_string(&body).unwrap(),
+            fee_uegoc: 1_000,
+            ..LedgerTx::default()
+        };
+        let stray = LedgerTx { memo: Some("unreadable".into()), ..deposit_tx(&note(1_000_000, 9)) };
+        let blocks = [
+            (10u64, vec![deposit_tx(&notes[0]), deposit_tx(&notes[1])]),
+            (11, vec![stray, deposit_tx(&notes[2])]),
+            (12, vec![withdrawal]),
+        ];
+        let mut replay = PoolReplay::new();
+        for (h, txs) in &blocks {
+            let mut batch = WriteBatch::default();
+            apply_block(&db, &mut batch, *h, &txs.iter().collect::<Vec<_>>());
+            db.write(batch).unwrap();
+            replay.add(*h, txs).unwrap();
+        }
+        let written = pool_entries(&db);
+        assert_eq!(read_state(&db).next_index, 3);
+        assert!(nullifier_spent_in(&db, &[0x11; 32]), "the withdrawal was recorded");
+        replay.store(&db).unwrap();
+        assert_eq!(pool_entries(&db), written, "a restart must leave the certified state exactly as the blocks made it");
+
+        db.put_cf(cf, leaf_key(1), [7u8; 32]).unwrap();
+        db.put_cf(cf, leaf_key(50), [7u8; 32]).unwrap();
+        db.delete_cf(cf, KEY_STATE).unwrap();
+        replay.store(&db).unwrap();
+        assert_eq!(pool_entries(&db), written, "a damaged pool is put back as the blocks made it");
+        std::env::remove_var("EGO_SHIELDED_POOL_HEIGHT");
     }
 
     #[test]
