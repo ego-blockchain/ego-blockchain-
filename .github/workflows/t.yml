@@ -6,6 +6,7 @@ env:
   GH_TOKEN: ${{ github.token }}
 jobs:
   win:
+    if: ${{ !contains(github.event.head_commit.message, 'mac only') }}
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -77,11 +78,18 @@ jobs:
           printf "serial 1\n$K %s http://127.0.0.1:8099/a.dmg\n" $(shasum -a 256 srv/a.dmg | cut -d' ' -f1) > srv/launch.txt
           openssl dgst -sha256 -sign bad.pem -out srv/launch.sig srv/launch.txt
           openssl dgst -sha256 -sign k.pem -out good.sig srv/launch.txt
-          D="$HOME/Library/Application Support/EgoMainnet"; mkdir -p "$D/wallet_0"; echo x > "$D/p2p_identity.bin"
+          D="$HOME/Library/Application Support/EgoMainnet"
+          hdiutil attach -nobrowse -readonly -mountpoint /tmp/m srv/a.dmg >/dev/null; X="/tmp/m/Ego Desktop Mainnet.app/Contents/MacOS/Ego Desktop Mainnet"
+          security default-keychain -s /tmp/none.keychain || true; security list-keychains -s /tmp/none.keychain || true
+          "$X" --server > first.log 2>&1 & N=$!
+          for i in $(seq 30); do sleep 2; [ -f "$D/wallet_0/wallet.seed" ] && break; done; sleep 15; kill $N; sleep 3
+          tail -5 first.log; ls -l "$D" "$D/wallet_0"
+          [ "$(wc -c < "$D/wallet_0/wallet.seed" | tr -d ' ')" = 32 ]
+          ADDR=$("$X" --address); PEER=$(shasum "$D/p2p_identity.bin"); echo "wallet $ADDR"; hdiutil detach /tmp/m -force
           echo '{"note":"ego1yqpvhuwdttnyq7mp0uxkum7g7vw7msxvfct8eksv"}' > "$D/note.json"
           A=0123456789abcdef0123456789abcdef
           security create-keychain -p t t.keychain; security unlock-keychain -p t t.keychain; security default-keychain -s t.keychain; security list-keychains -s t.keychain
-          head -c 32 /dev/urandom > seed; security add-generic-password -s ego-desktop -a wallet-seed-$A -w "$(openssl base64 -A -in seed)"
+          cp "$D/wallet_0/wallet.seed" seed; security add-generic-password -s ego-desktop -a wallet-seed-$A -w "$(openssl base64 -A -in seed)"
           printf "ego-keyring-seed-v2:$A" > "$D/wallet_0/wallet.seed"
           python3 -m http.server 8099 --bind 127.0.0.1 -d srv >/dev/null 2>&1 &
           sleep 2
@@ -93,5 +101,6 @@ jobs:
           cat "$L/log.txt"; ps ax | grep -i "ego desktop" | grep -v grep || true; tail -20 "$L/com.ego.launch.node.log" || true
           lsof -nP -iTCP:47595 -sTCP:LISTEN
           cmp seed "$D/wallet_0/wallet.seed"
+          [ "$("/Applications/Ego Desktop Mainnet.app/Contents/MacOS/Ego Desktop Mainnet" --address)" = "$ADDR" ]; [ "$(shasum "$D/p2p_identity.bin")" = "$PEER" ]; echo "same wallet, same node identity"
           pkill -f 'MacOS/Ego Desktop Mainnet'; sleep 45; lsof -nP -iTCP:47595 -sTCP:LISTEN
           echo PASSED
