@@ -10,7 +10,7 @@ stop() { echo "NOT SET UP: $1"; exit 1; }
 
 [ "$(id -u)" != 0 ] || stop "Run this without sudo."
 [ -f "$DATA/p2p_identity.bin" ] || stop "The founder wallet folder is not on this Mac account."
-grep -rqsF --include='*.json' "$FOUNDER" "$DATA" || stop "The founder wallet $FOUNDER was not found."
+grep -qsF "$FOUNDER" "$DATA/wallets.json" || stop "The founder wallet $FOUNDER was not found."
 [ -w /Applications ] || stop "This Mac account cannot install apps."
 if [ -d "/Applications/$APP.app" ] && [ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "/Applications/$APP.app/Contents/Info.plist" 2>/dev/null)" = com.ego.desktop ]; then
   stop "The old testnet app \"Ego Desktop\" is still in Applications. Install Ego Desktop Testnet 0.3.725 from egoblockchain.com/download, start it, move the old app to the Trash, then paste this command again."
