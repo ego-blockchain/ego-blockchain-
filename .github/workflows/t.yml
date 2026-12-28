@@ -1,0 +1,97 @@
+name: Founder installer test
+on: push
+permissions:
+  contents: write
+env:
+  GH_TOKEN: ${{ github.token }}
+jobs:
+  win:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: prepare
+        shell: bash
+        run: |
+          mkdir srv && gh release download mainnet-rehearsal1 -R $GITHUB_REPOSITORY -p '*.msi' -O srv/a.msi
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out k.pem
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out bad.pem
+          M=$(openssl rsa -in k.pem -noout -modulus | cut -d= -f2 | xxd -r -p | base64 -w0)
+          sed -i "s|^\$Modulus = .*|\$Modulus = '$M'|; s|^\$App = 'Ego Desktop'|\$App = 'Ego Desktop Mainnet'|; s|^\$Base = .*|\$Base = 'http://127.0.0.1:8099'|; s|Start-Sleep 300|Start-Sleep 10|" setup.ps1
+          printf 'serial 1\nwin %s http://127.0.0.1:8099/a.msi\n' $(sha256sum srv/a.msi | cut -d' ' -f1) > srv/launch.txt
+          openssl dgst -sha256 -sign bad.pem -out srv/launch.sig srv/launch.txt
+          openssl dgst -sha256 -sign k.pem -out good.sig srv/launch.txt
+      - name: run
+        shell: powershell
+        run: |
+          $d = "$env:APPDATA\EgoMainnet"; New-Item -ItemType Directory $d | Out-Null
+          'x' | Out-File "$d\p2p_identity.bin"
+          '{"note":"ego1yz4mwaut2q5rswqqs60zg9lmukr2sdm5pct0zw6n"}' | Out-File "$d\note.json" -Encoding ascii
+          Start-Process python -ArgumentList '-m http.server 8099 --bind 127.0.0.1 -d srv' -WindowStyle Hidden
+          Start-Sleep 3
+          try { powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 } catch { "$_" }
+          $L = "$env:ProgramFiles\EgoLaunch"
+          Get-ScheduledTask EgoLaunch* | Format-Table TaskName,State
+          if ((Get-ScheduledTask EgoLaunchInstall).State -ne 'Running') {
+            'interactive task not possible on this runner, using S4U'
+            foreach ($n in 'EgoLaunchInstall','EgoLaunchNode') { $t = Get-ScheduledTask $n; $t.Principal.LogonType = 'S4U'; $t | Set-ScheduledTask | Out-Null }
+            Start-ScheduledTask EgoLaunchInstall
+          }
+          Start-Sleep 30
+          Get-Content "$L\log.txt"
+          if (Test-Path "$L\done.txt") { throw 'accepted a bad signature' }
+          Copy-Item good.sig srv\launch.sig -Force
+          for ($i = 0; $i -lt 40; $i++) { Start-Sleep 10; if (Get-NetTCPConnection -State Listen -LocalPort 47595 -ErrorAction SilentlyContinue) { break } }
+          Get-Content "$L\log.txt"
+          Get-ScheduledTask EgoLaunch* | Format-Table TaskName,State
+          Get-Process Ego* | Format-Table Id,Path
+          Get-Content "$d\ego.log" -Tail 15 -ErrorAction SilentlyContinue
+          if (-not (Get-NetTCPConnection -State Listen -LocalPort 47595 -ErrorAction SilentlyContinue)) { throw 'node is not running' }
+          Get-Process Ego* | Stop-Process -Force; Start-Sleep 60
+          if (-not (Get-Process Ego*)) { throw 'node did not come back' }
+          'PASSED'
+  mac:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-15]
+    steps:
+      - uses: actions/checkout@v4
+      - name: run
+        run: |
+          set -e
+          mkdir srv; [ $(uname -m) = arm64 ] && { P='*aarch64.dmg'; K=mac-arm64; } || { P='*x64.dmg'; K=mac-x64; }
+          gh release download mainnet-rehearsal1 -R $GITHUB_REPOSITORY -p "$P" -O srv/a.dmg
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out k.pem; openssl pkey -in k.pem -pubout -out p.pem
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out bad.pem
+          python3 - <<'P'
+          import re
+          s=open('setup.sh').read()
+          s=re.sub(r'-----BEGIN PUBLIC KEY-----.*?-----END PUBLIC KEY-----',open('p.pem').read().strip(),s,flags=re.S)
+          s=s.replace('APP="Ego Desktop"','APP="Ego Desktop Mainnet"',1).replace('sleep 300','sleep 10')
+          s=re.sub(r'BASE="https[^"]*"','BASE="http://127.0.0.1:8099"',s,count=1)
+          open('setup.sh','w').write(s)
+          P
+          printf "serial 1\n$K %s http://127.0.0.1:8099/a.dmg\n" $(shasum -a 256 srv/a.dmg | cut -d' ' -f1) > srv/launch.txt
+          openssl dgst -sha256 -sign bad.pem -out srv/launch.sig srv/launch.txt
+          openssl dgst -sha256 -sign k.pem -out good.sig srv/launch.txt
+          D="$HOME/Library/Application Support/EgoMainnet"; mkdir -p "$D/wallet_0"; echo x > "$D/p2p_identity.bin"
+          echo '{"note":"ego1yqpvhuwdttnyq7mp0uxkum7g7vw7msxvfct8eksv"}' > "$D/note.json"
+          A=0123456789abcdef0123456789abcdef
+          security create-keychain -p t t.keychain; security unlock-keychain -p t t.keychain; security default-keychain -s t.keychain; security list-keychains -s t.keychain
+          head -c 32 /dev/urandom > seed; security add-generic-password -s ego-desktop -a wallet-seed-$A -w "$(openssl base64 -A -in seed)"
+          printf "ego-keyring-seed-v2:$A" > "$D/wallet_0/wallet.seed"
+          python3 -m http.server 8099 --bind 127.0.0.1 -d srv >/dev/null 2>&1 &
+          sleep 2
+          bash setup.sh
+          cmp seed "$D/wallet_0/wallet.seed"; ls -l "$D/wallet_0"
+          L="$HOME/Library/EgoLaunch"; sleep 25; cat "$L/log.txt"; [ ! -f "$L/done.txt" ]
+          cp good.sig srv/launch.sig
+          for i in $(seq 40); do sleep 10; lsof -nP -iTCP:47595 -sTCP:LISTEN >/dev/null 2>&1 && break; done
+          cat "$L/log.txt"; ps ax | grep -i "ego desktop" | grep -v grep || true; tail -20 "$L/com.ego.launch.node.log" || true
+          lsof -nP -iTCP:47595 -sTCP:LISTEN
+          cmp seed "$D/wallet_0/wallet.seed"
+          pkill -f 'MacOS/Ego Desktop Mainnet'; sleep 45; lsof -nP -iTCP:47595 -sTCP:LISTEN
+          echo PASSED
