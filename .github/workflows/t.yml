@@ -80,7 +80,7 @@ jobs:
           openssl dgst -sha256 -sign k.pem -out good.sig srv/launch.txt
           D="$HOME/Library/Application Support/EgoMainnet"
           hdiutil attach -nobrowse -readonly -mountpoint /tmp/m srv/a.dmg >/dev/null; X="/tmp/m/Ego Desktop Mainnet.app/Contents/MacOS/Ego Desktop Mainnet"
-          security default-keychain -s /tmp/none.keychain || true; security list-keychains -s /tmp/none.keychain || true
+          security create-keychain -p t x.keychain; security default-keychain -s x.keychain; security list-keychains -s x.keychain; security delete-keychain x.keychain; security default-keychain || true
           "$X" --server > first.log 2>&1 & N=$!
           for i in $(seq 30); do sleep 2; [ -f "$D/wallet_0/wallet.seed" ] && break; done; sleep 15; kill $N; sleep 3
           tail -5 first.log; ls -l "$D" "$D/wallet_0"
