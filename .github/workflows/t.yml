@@ -27,7 +27,7 @@ jobs:
         run: |
           $d = "$env:APPDATA\EgoMainnet"; New-Item -ItemType Directory $d | Out-Null
           'x' | Out-File "$d\p2p_identity.bin"
-          '{"note":"ego1yz4mwaut2q5rswqqs60zg9lmukr2sdm5pct0zw6n"}' | Out-File "$d\note.json" -Encoding ascii
+          '{"active_id":"wallet_0","wallets":[{"id":"wallet_0","name":"Main Wallet","address":"ego1yz4mwaut2q5rswqqs60zg9lmukr2sdm5pct0zw6n","created_at":1}]}' | Out-File "$d\wallets.json" -Encoding ascii
           Start-Process python -ArgumentList '-m http.server 8099 --bind 127.0.0.1 -d srv' -WindowStyle Hidden
           Start-Sleep 3
           try { powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 } catch { "$_" }
@@ -86,7 +86,7 @@ jobs:
           tail -5 first.log; ls -l "$D" "$D/wallet_0"
           [ "$(wc -c < "$D/wallet_0/wallet.seed" | tr -d ' ')" = 32 ]
           ADDR=$("$X" --address); PEER=$(shasum "$D/p2p_identity.bin"); echo "wallet $ADDR"; hdiutil detach /tmp/m -force
-          echo '{"note":"ego1yqpvhuwdttnyq7mp0uxkum7g7vw7msxvfct8eksv"}' > "$D/note.json"
+          W=$(sed -n 's/^FOUNDER=.*/&/p' setup.sh); sed -i '' "s|^FOUNDER=.*|FOUNDER=\"$ADDR\"|" setup.sh; grep -c "$ADDR" "$D/wallets.json"
           A=0123456789abcdef0123456789abcdef
           security create-keychain -p t t.keychain; security unlock-keychain -p t t.keychain; security default-keychain -s t.keychain; security list-keychains -s t.keychain
           cp "$D/wallet_0/wallet.seed" seed; security add-generic-password -s ego-desktop -a wallet-seed-$A -w "$(openssl base64 -A -in seed)"

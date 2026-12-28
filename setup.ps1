@@ -9,7 +9,8 @@ $me = [Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not ([Security.Principal.WindowsPrincipal]$me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { Stop-Setup 'Open PowerShell with "Run as administrator" and paste the command again.' }
 $data = Join-Path $env:APPDATA 'EgoMainnet'
 if (-not (Test-Path "$data\p2p_identity.bin")) { Stop-Setup "The founder wallet folder $data is not on this Windows account." }
-if (-not (Get-ChildItem $data -Recurse -Depth 2 -Filter *.json | Select-String -SimpleMatch $Founder -List)) { Stop-Setup "The founder wallet $Founder was not found in $data." }
+$list = Get-Content "$data\wallets.json" -Raw | ConvertFrom-Json
+if (($list.wallets | Where-Object { $_.id -eq $list.active_id }).address -ne $Founder) { Stop-Setup "The founder wallet $Founder is not the active mainnet wallet on this Windows account." }
 $old = Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\* -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq 'Ego Desktop' -and [version]$_.DisplayVersion -le [version]'0.3.724' }
 if ($old) { Stop-Setup 'The old testnet app "Ego Desktop" is still installed. Install Ego Desktop Testnet 0.3.725 from egoblockchain.com/download, start it, then paste this command again.' }
 
