@@ -1,0 +1,22 @@
+name: Snapshot tool
+on:
+  push:
+    branches: [snapshot-tool]
+jobs:
+  win:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup component add llvm-tools-preview
+      - run: npm install && npm run build
+        working-directory: ego-desktop
+      - run: cargo build --release --bin ego-desktop --features custom-protocol
+        working-directory: ego-desktop/src-tauri
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snaptool
+          path: ego-desktop/src-tauri/target/release/*.exe
