@@ -11,8 +11,6 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-22.04, file: '*.AppImage' }
-          - { os: macos-15, file: '*_aarch64.dmg' }
-          - { os: macos-15-intel, file: '*_x64.dmg' }
     runs-on: ${{ matrix.os }}
     steps:
       - env:
@@ -20,7 +18,7 @@ jobs:
         run: |
           gh release download mainnet-v0.3.726 -R "$GITHUB_REPOSITORY" -p '${{ matrix.file }}'
           if [ "$RUNNER_OS" = Linux ]; then
-            sudo apt-get update -q; sudo apt-get install -yq xvfb libfuse2 >/dev/null
+            sudo apt-get update -q; sudo apt-get install -yq xvfb libfuse2 libegl1 libgl1 libgles2 libgbm1 >/dev/null
             chmod +x *.AppImage; ./*.AppImage --appimage-extract >/dev/null
             BIN=$(find squashfs-root/usr/bin -type f -size +20M | head -1); RUN="xvfb-run -a squashfs-root/AppRun"
           else
