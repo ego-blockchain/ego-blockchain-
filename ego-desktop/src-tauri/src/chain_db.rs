@@ -165,6 +165,9 @@ pub fn get_db() -> DbWrapper {
         } else {
             db
         };
+        if !cfg!(test) {
+            crate::state_sync::drop_leftovers(local_chain_height_in(&db));
+        }
         stamp_rules_version(&db);
         migrate_drs_index(&db);
         migrate_drs_v2(&db);
@@ -11986,7 +11989,7 @@ pub fn latest_state_checkpoint_height() -> u64 {
     STATE_CHECKPOINTS.iter().map(|(h, _)| *h).max().unwrap_or(0)
 }
 
-fn state_checkpoint_dir() -> std::path::PathBuf {
+pub(crate) fn state_checkpoint_dir() -> std::path::PathBuf {
     base_data_dir().join("state_checkpoints")
 }
 

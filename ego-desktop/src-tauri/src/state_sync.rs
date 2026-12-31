@@ -276,6 +276,32 @@ fn prune_dirs() {
     }
 }
 
+pub fn drop_unreached(dir: &std::path::Path, tip: u64) -> usize {
+    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+    let mut dropped = 0;
+    for e in rd.filter_map(|e| e.ok()) {
+        let name = e.file_name();
+        let Some(height) = name.to_str().and_then(|n| n.strip_suffix(".json").unwrap_or(n).parse::<u64>().ok()) else { continue };
+        if height <= tip {
+            continue;
+        }
+        let path = e.path();
+        let gone = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        match gone {
+            Ok(()) => dropped += 1,
+            Err(err) => eprintln!("[StateCert] could not remove {path:?}, left from another chain copy: {err}"),
+        }
+    }
+    dropped
+}
+
+pub fn drop_leftovers(tip: u64) {
+    let dropped = drop_unreached(&root_dir(), tip) + drop_unreached(&crate::chain_db::state_checkpoint_dir(), tip);
+    if dropped > 0 {
+        eprintln!("[StateCert] removed {dropped} saved states above block {tip}, left from another chain copy");
+    }
+}
+
 pub fn staging_dir() -> PathBuf {
     crate::ledger::base_data_dir().join("state_sync_staging")
 }
@@ -291,6 +317,25 @@ pub fn staged_path_in(dir: &std::path::Path, part: u8, index: u64) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_states_above_the_tip_are_dropped_at_start() {
+        let dir = std::env::temp_dir().join(format!("ego-state-left-{}-{}", std::process::id(), rand::random::<u32>()));
+        for h in [750u64, 5_347, 20_953] {
+            let d = dir.join(format!("{h:012}"));
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("state.json"), b"{}").unwrap();
+        }
+        std::fs::write(dir.join("10000.json"), b"{}").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"x").unwrap();
+        assert_eq!(drop_unreached(&dir, 5_347), 2);
+        assert!(dir.join("000000000750").exists() && dir.join("000000005347").exists());
+        assert!(!dir.join("000000020953").exists() && !dir.join("10000.json").exists());
+        assert_eq!(drop_unreached(&dir, 0), 2);
+        assert!(dir.join("notes.txt").exists());
+        assert_eq!(drop_unreached(&dir.join("missing"), 0), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn a_served_chunk_is_exactly_what_the_fingerprint_covers() {
