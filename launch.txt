@@ -1,0 +1,4 @@
+serial 1
+win 7c1c7cc8dbe3d61b1dd73f31542f2ce44fc12cd868147a43d2311305afe03818 https://github.com/ego-blockchain/ego-blockchain-/releases/download/mainnet-v0.3.726/Ego.Desktop_0.3.726_x64_en-US.msi
+mac-x64 3f51adbddc61107d05429218de28f61e6dbd63154524749291497dfa1c0af5ed https://github.com/ego-blockchain/ego-blockchain-/releases/download/mainnet-v0.3.726/Ego.Desktop_0.3.726_x64.dmg
+mac-arm64 2909a7cd88e9fa153c14ef459167f357b4896bf54c90fb050d4b874203e70552 https://github.com/ego-blockchain/ego-blockchain-/releases/download/mainnet-v0.3.726/Ego.Desktop_0.3.726_aarch64.dmg
