@@ -11,12 +11,14 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-22.04, file: '*.AppImage' }
+          - { os: macos-15, file: '*_aarch64.dmg' }
+          - { os: macos-15-intel, file: '*_x64.dmg' }
     runs-on: ${{ matrix.os }}
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download mainnet-v0.3.726 -R "$GITHUB_REPOSITORY" -p '${{ matrix.file }}'
+          gh release download mainnet-v0.3.727 -R "$GITHUB_REPOSITORY" -p '${{ matrix.file }}'
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get update -q; sudo apt-get install -yq xvfb libfuse2 libegl1 libgl1 libgles2 libgbm1 >/dev/null
             chmod +x *.AppImage; ./*.AppImage --appimage-extract >/dev/null
@@ -25,10 +27,46 @@ jobs:
             hdiutil attach -nobrowse -mountpoint /tmp/ego *.dmg >/dev/null; cp -R "/tmp/ego/Ego Desktop.app" .
             BIN="Ego Desktop.app/Contents/MacOS/Ego Desktop"; RUN=""
           fi
-          for s in b588547d6f5c59e2b0f3bf0df0a0a470833136050e3977fffe76cc05c786f208 8fb71b8ff4f9109fb957b067ae295d38693d23e77878afb6bf32a0f393e7b49a 0.3.726; do grep -aqF "$s" "$BIN" && echo "HAS $s" || { echo "MISSING $s"; exit 1; }; done
+          for s in b588547d6f5c59e2b0f3bf0df0a0a470833136050e3977fffe76cc05c786f208 8fb71b8ff4f9109fb957b067ae295d38693d23e77878afb6bf32a0f393e7b49a 0.3.727; do grep -aqF "$s" "$BIN" && echo "HAS $s" || { echo "MISSING $s"; exit 1; }; done
           export EGO_DATA_DIR="$PWD/data"; mkdir -p data/state_certs/000000000750 data/state_checkpoints; echo '{}' > data/state_certs/000000000750/state.json; echo '{}' > data/state_checkpoints/20000.json
           if [ -n "$RUN" ]; then $RUN --server > out.log 2>&1 & else "$BIN" --server > out.log 2>&1 & fi
           P=$!; sleep 60; kill -0 $P && echo "STILL RUNNING" || { cat out.log; exit 1; }
           sed 's/\x1b\[[0-9;]*m//g' out.log | cut -c1-220 | grep -E "Genesis|removed|panicked|peer ID|ACCEPTED|Seeded|finalized" | head -30
           [ ! -e data/state_certs/000000000750 ] && [ ! -e data/state_checkpoints/20000.json ] && echo "LEFTOVERS GONE"
           grep -q panicked out.log && exit 1 || true
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Update from 0.3.726, then start
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Continue'; $bad = 0
+          function Check($what, $ok) { if ($ok) { "PASS  $what" } else { "FAIL  $what"; $script:bad++ } }
+          function Apps { Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' -EA SilentlyContinue | Where-Object DisplayName -like 'Ego Desktop*' | ForEach-Object { "$($_.DisplayName) $($_.DisplayVersion)" } }
+          New-Item -ItemType Directory old, new | Out-Null
+          gh release download mainnet-v0.3.726 -R $env:GITHUB_REPOSITORY -p '*.msi' -D old
+          gh release download mainnet-v0.3.727 -R $env:GITHUB_REPOSITORY -p '*.msi' -D new
+          $old = (Get-Item old\*.msi).FullName; $new = (Get-Item new\*.msi).FullName
+          $env:EGO_DATA_DIR = "$pwd\data"; New-Item -ItemType Directory data | Out-Null
+          $exe = 'C:\Program Files\Ego Desktop\Ego Desktop.exe'
+          $p = Start-Process msiexec -ArgumentList "/i `"$old`" /qn /norestart" -Wait -PassThru; Check '0.3.726 installs' ($p.ExitCode -eq 0)
+          $run = Start-Process $exe -ArgumentList '--hidden' -PassThru; Start-Sleep 30
+          Check '0.3.726 runs' (-not $run.HasExited)
+          $wallet = Get-ChildItem data -Recurse -Filter 'wallet.seed' | Select-Object -First 1
+          $before = if ($wallet) { (Get-FileHash $wallet.FullName).Hash } else { 'none' }
+          $p = Start-Process msiexec -ArgumentList "/i `"$new`" /qn /norestart" -Wait -PassThru; Check '0.3.727 updates over it' ($p.ExitCode -eq 0)
+          Apps
+          Check 'only 0.3.727 is listed' ((@(Apps) -join ',') -eq 'Ego Desktop 0.3.727')
+          Check 'the running app was closed for the update' ($run.HasExited)
+          $run = Start-Process $exe -ArgumentList '--hidden' -PassThru; Start-Sleep 60
+          Check '0.3.727 starts and stays up' (-not $run.HasExited)
+          $after = if ($wallet) { (Get-FileHash $wallet.FullName).Hash } else { 'none' }
+          "wallet file: $(if ($wallet) { $wallet.Name } else { 'not found' })"
+          Check 'the wallet file did not change' ($before -eq $after)
+          Get-ChildItem data -Recurse -Filter ego.log | ForEach-Object { Select-String -Path $_.FullName -Pattern 'panicked','Genesis','ACCEPTED' | Select-Object -First 10 | ForEach-Object { $_.Line } }
+          Check 'no crash in the log' (-not (Get-ChildItem data -Recurse -Filter ego.log | Select-String -Pattern 'panicked'))
+          if ($bad) { exit 1 }
+          exit 0
