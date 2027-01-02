@@ -1302,16 +1302,16 @@ const WalletPage: React.FC = () => {
   return (
     <div className="p-6 max-w-3xl mx-auto space-y-5">
       {}
-      <div className={`rounded-2xl p-6 shadow-xl transition-all duration-500 ${isLiveMode ? 'bg-gradient-to-br from-gray-900 via-gray-800 to-gray-900 border border-gray-700' : 'bg-gradient-to-br from-blue-600 via-blue-700 to-purple-700'}`}>
+      <div className="rounded-2xl p-6 shadow-xl bg-gradient-to-br from-blue-600 via-blue-700 to-purple-700">
         <div className="flex justify-between items-start mb-4">
           <div>
-            <div className={`text-xs mb-1 ${isLiveMode ? 'text-gray-400' : 'text-blue-200'}`}>Total Balance</div>
+            <div className="text-xs mb-1 text-blue-200">Total Balance</div>
             <div className="flex items-baseline gap-2">
               <div className="text-4xl font-black tracking-tight">
                 {isLiveMode ? '0.00 EGOC' : formatted}
               </div>
             </div>
-            {isLiveMode && <div className="text-sm mt-1 text-gray-500">≈ $0.00 USD</div>}
+            {isLiveMode && <div className="text-sm mt-1 text-blue-200">≈ $0.00 USD</div>}
             {!isLiveMode && balance && balance.pending_out_uegoc > 0 && (
               <div className="text-xs mt-1 text-yellow-300 font-medium">
                 {(balance.pending_out_uegoc / 1_000_000).toFixed(2)} EGOC pending · available {((balance.uegoc - balance.pending_out_uegoc) / 1_000_000).toFixed(2)} EGOC
@@ -1369,7 +1369,7 @@ const WalletPage: React.FC = () => {
               {isLiveMode ? '🟢 Mainnet' : '🟡 Testnet'}
             </button>
             )}
-            <div className={`text-xs text-right ${isLiveMode ? 'text-gray-500' : 'text-blue-300'}`}>
+            <div className="text-xs text-right text-blue-300">
               {isLiveMode ? 'Coming soon' : `Ego Chain · ${formatVersion(appVersion)}`}
             </div>
           </div>
@@ -1391,20 +1391,20 @@ const WalletPage: React.FC = () => {
         )}
         {isLiveMode && (
           <div className="mb-5 space-y-1.5">
-            <div className="text-xs text-gray-400">Your mainnet address</div>
+            <div className="text-xs text-blue-200">Your mainnet address</div>
             <div className="flex items-center gap-2">
-              <div className="flex-1 min-w-0 rounded-lg px-3 py-2 font-mono text-xs truncate bg-white/5 border border-gray-700 text-gray-200">
+              <div className="flex-1 min-w-0 rounded-lg px-3 py-2 font-mono text-xs truncate bg-white/10 text-blue-100">
                 {mainnetAddress || 'Loading address…'}
               </div>
               <button
                 onClick={() => mainnetAddress && copyChainAddress('mainnet', mainnetAddress)}
                 disabled={!mainnetAddress}
-                className="shrink-0 px-3 py-2 rounded-lg text-xs font-bold bg-white/10 hover:bg-white/20 text-gray-200 disabled:opacity-40"
+                className="shrink-0 px-3 py-2 rounded-lg text-xs font-bold bg-white/15 hover:bg-white/25 text-white disabled:opacity-40"
               >
                 {copiedChain === 'mainnet' ? 'Copied' : 'Copy'}
               </button>
             </div>
-            <div className="text-[11px] text-gray-500">
+            <div className="text-[11px] text-blue-200">
               Pre-sale purchases, grants and testnet rewards are credited to this address in the genesis block. It comes from your recovery phrase, so it stays the same on every device you restore it on.
             </div>
           </div>
