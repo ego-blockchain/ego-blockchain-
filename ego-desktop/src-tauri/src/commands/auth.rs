@@ -46,6 +46,30 @@ pub struct ImportKeypairRequest {
 #[derive(serde::Serialize)]
 pub struct PinStatus {
     pub has_pin: bool,
+    pub restored: bool,
+    pub founder: bool,
+}
+
+fn pin_status(ledger: &Ledger) -> PinStatus {
+    PinStatus {
+        has_pin: !ledger.security_pin_hash.is_empty(),
+        restored: ledger.restored,
+        founder: founder_must_stay(&ledger.address, crate::chain_db::finalized_height()),
+    }
+}
+
+fn founder_must_stay(address: &str, height: u64) -> bool {
+    crate::net::is_mainnet() && height < crate::genesis::FOUNDERS_RETIRE_AT && crate::genesis::is_member(address)
+}
+
+fn refuse_leaving_founder() -> Result<(), EgoDesktopError> {
+    if founder_must_stay(&Ledger::load().address, crate::chain_db::finalized_height()) {
+        return Err(EgoDesktopError::InvalidInput(format!(
+            "This computer helps start the network with its current wallet. Another wallet can be used here after block {}.",
+            crate::genesis::FOUNDERS_RETIRE_AT
+        )));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Serialize, Deserialize, Default)]
@@ -76,13 +100,13 @@ pub async fn save_app_settings(settings: AppSettings) -> Result<(), String> {
 #[tauri::command]
 pub async fn get_pin_status(_state: tauri::State<'_, crate::app::AppState>) -> Result<PinStatus, String> {
     let ledger = Ledger::load();
-    Ok(PinStatus { has_pin: !ledger.security_pin_hash.is_empty() })
+    Ok(pin_status(&ledger))
 }
 
 #[tauri::command]
 pub async fn get_password_status() -> Result<PinStatus, String> {
     let ledger = Ledger::load();
-    Ok(PinStatus { has_pin: !ledger.security_pin_hash.is_empty() })
+    Ok(pin_status(&ledger))
 }
 
 #[tauri::command]
@@ -612,6 +636,7 @@ pub async fn create_wallet(
     state: State<'_, AppState>,
     app_handle: tauri::AppHandle,
 ) -> Result<WalletInfo, EgoDesktopError> {
+    refuse_leaving_founder()?;
     let mut registry = load_registry();
 
     if registry.wallets.len() >= 6 {
@@ -664,9 +689,15 @@ pub async fn import_wallet(
     method:     String,
     value:      String,
     extra_password: Option<String>,
+    password:   Option<String>,
     state:      State<'_, AppState>,
     app_handle: tauri::AppHandle,
 ) -> Result<WalletInfo, EgoDesktopError> {
+    refuse_leaving_founder()?;
+    let password_hash = match password.as_deref() {
+        Some(p) => Some(hash_pin_argon2(&strong_password(p)?)?),
+        None => None,
+    };
     let mut registry = load_registry();
     if registry.wallets.len() >= 6 {
         return Err(EgoDesktopError::InvalidInput("Maximum 6 wallets allowed".into()));
@@ -708,11 +739,28 @@ pub async fn import_wallet(
         if n.is_empty() { format!("Wallet {}", registry.wallets.len() + 1) } else { n.to_string() }
     };
 
+    let (address, mainnet_addr) = tokio::task::spawn_blocking(move || wallet_addresses(&seed))
+        .await
+        .map_err(|e| EgoDesktopError::CryptoError(format!("Import panicked: {e}")))??;
+
+    if let Some(hash) = &password_hash {
+        if let Some(known) = registry.wallets.iter().find(|w| w.address == address) {
+            registry.active_id = known.id.clone();
+            save_registry(&registry).map_err(EgoDesktopError::WalletError)?;
+            let mut ledger = Ledger::load();
+            restored_with_password(&mut ledger, hash.clone());
+            ledger.save().map_err(EgoDesktopError::WalletError)?;
+            record_successful_pin_for(&address);
+            return open_active_wallet_after_change(&state, false, app_handle).await;
+        }
+    }
+
     // Switch active dir so wallet files are written to the new slot
     registry.active_id = wallet_id.clone();
     save_registry(&registry).map_err(EgoDesktopError::WalletError)?;
 
-    let address = tokio::task::spawn_blocking(move || {
+    let new_address = address.clone();
+    tokio::task::spawn_blocking(move || {
         use crate::ledger::{save_seed, data_dir};
         fs::create_dir_all(data_dir())
             .map_err(|e| EgoDesktopError::FileSystemError(format!("Create dir: {e}")))?;
@@ -723,22 +771,14 @@ pub async fn import_wallet(
                 .map_err(|e| EgoDesktopError::FileSystemError(format!("Write recovery words: {e}")))?;
         }
 
-        let keypair = KeyPair::from_bytes(&seed)
-            .map_err(|e| EgoDesktopError::CryptoError(format!("Keypair: {e}")))?;
-        let address = keypair
-            .derive_bech32_address(crate::net::CHAIN_ID as u32, AddressType::EOA, crate::net::HRP)
-            .map_err(|e| EgoDesktopError::CryptoError(format!("Address: {e}")))?;
-        let mainnet_addr = keypair
-            .derive_bech32_address(0, AddressType::EOA, "ego")
-            .unwrap_or_default();
-
         let mut ledger = crate::ledger::Ledger::default();
-        ledger.address = address.clone();
+        ledger.address = new_address;
         ledger.mainnet_address = mainnet_addr;
         ledger.phrase_protected = words_entropy.is_some();
-        ledger.save().map_err(EgoDesktopError::WalletError)?;
-
-        Ok::<String, EgoDesktopError>(address)
+        if let Some(hash) = password_hash {
+            restored_with_password(&mut ledger, hash);
+        }
+        ledger.save().map_err(EgoDesktopError::WalletError)
     })
     .await
     .map_err(|e| EgoDesktopError::CryptoError(format!("Import panicked: {e}")))??;
@@ -752,6 +792,24 @@ pub async fn import_wallet(
     save_registry(&registry).map_err(EgoDesktopError::WalletError)?;
 
     open_active_wallet_after_change(&state, false, app_handle).await
+}
+
+fn wallet_addresses(seed: &[u8; 32]) -> Result<(String, String), EgoDesktopError> {
+    let keypair = KeyPair::from_bytes(seed)
+        .map_err(|e| EgoDesktopError::CryptoError(format!("Keypair: {e}")))?;
+    let address = keypair
+        .derive_bech32_address(crate::net::CHAIN_ID as u32, AddressType::EOA, crate::net::HRP)
+        .map_err(|e| EgoDesktopError::CryptoError(format!("Address: {e}")))?;
+    let mainnet_addr = keypair
+        .derive_bech32_address(0, AddressType::EOA, "ego")
+        .unwrap_or_default();
+    Ok((address, mainnet_addr))
+}
+
+fn restored_with_password(ledger: &mut Ledger, hash: String) {
+    ledger.security_pin_hash = hash;
+    ledger.security_pin_salt.clear();
+    ledger.restored = true;
 }
 
 // ── switch_wallet ─────────────────────────────────────────────────────────────
@@ -770,6 +828,9 @@ pub async fn switch_wallet(
         )));
     }
 
+    if registry.active_id != wallet_id {
+        refuse_leaving_founder()?;
+    }
     registry.active_id = wallet_id;
     save_registry(&registry).map_err(EgoDesktopError::WalletError)?;
 
@@ -2417,5 +2478,48 @@ mod backup_envelope_tests {
         let bytes = serde_json::to_vec(&env).unwrap();
         assert!(serde_json::from_slice::<BackupEnvelope>(&bytes).is_ok());
         assert!(serde_json::from_slice::<BackupEnvelope>(b"\x01\x02not json").is_err());
+    }
+}
+
+#[cfg(test)]
+mod sign_up_tests {
+    use super::*;
+
+    #[test]
+    fn a_founder_keeps_its_wallet_until_the_founders_retire() {
+        let founder = crate::genesis::baked_in().first().map(|v| v.address.clone()).unwrap_or_default();
+        let retire = crate::genesis::FOUNDERS_RETIRE_AT;
+        assert_eq!(founder_must_stay(&founder, 0), crate::net::is_mainnet());
+        assert_eq!(founder_must_stay(&founder, retire - 1), crate::net::is_mainnet());
+        assert!(!founder_must_stay(&founder, retire));
+        assert!(!founder_must_stay("ego1someoneelse", 0));
+        assert!(!founder_must_stay("", 0));
+    }
+
+    #[test]
+    fn a_restored_wallet_opens_with_the_password_chosen_at_sign_up() {
+        let mut ledger = Ledger::default();
+        ledger.security_pin_salt = "old".into();
+        let hash = hash_pin_argon2(&strong_password("Correct1Horse").unwrap()).unwrap();
+        restored_with_password(&mut ledger, hash);
+        assert!(pin_matches(&ledger, "Correct1Horse"));
+        assert!(!pin_matches(&ledger, "correct1horse"));
+        let status = pin_status(&ledger);
+        assert!(status.has_pin && status.restored);
+
+        let saved = serde_json::to_string(&ledger).unwrap();
+        assert!(serde_json::from_str::<Ledger>(&saved).unwrap().restored);
+        let mut older: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        older.as_object_mut().unwrap().remove("restored");
+        assert!(!serde_json::from_value::<Ledger>(older).unwrap().restored);
+    }
+
+    #[test]
+    fn the_same_seed_always_gives_the_same_wallet() {
+        let (a, main_a) = wallet_addresses(&[7u8; 32]).unwrap();
+        let (b, main_b) = wallet_addresses(&[7u8; 32]).unwrap();
+        assert_eq!((&a, &main_a), (&b, &main_b));
+        assert!(a.starts_with(crate::net::HRP) && main_a.starts_with("ego1"));
+        assert_ne!(a, wallet_addresses(&[8u8; 32]).unwrap().0);
     }
 }

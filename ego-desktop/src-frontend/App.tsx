@@ -243,7 +243,9 @@ function App() {
       setWallet(info);
       await loadRegistry();
 
-      const done = localStorage.getItem('ego-registered-account') === 'true'
+      const status = await invoke<{ has_pin: boolean; restored?: boolean }>('get_password_status').catch(() => null);
+      const done = !!(status?.has_pin && status.restored)
+        || localStorage.getItem('ego-registered-account') === 'true'
         || Object.keys(localStorage).some(k => k.startsWith('ego-registered-') && localStorage.getItem(k) === 'true');
 
       if (done) localStorage.setItem('ego-registered-account', 'true');
@@ -347,6 +349,7 @@ function App() {
               <RegistrationFlow
                 address={wallet.address}
                 onComplete={() => setRegistered(true)}
+                onRestored={initWallet}
               />
             </div>
           </div>

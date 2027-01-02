@@ -917,6 +917,8 @@ pub struct Ledger {
     pub totp_last_step: i64,
     #[serde(default)]
     pub phrase_protected: bool,
+    #[serde(default)]
+    pub restored: bool,
     /// Individual stake positions. Each keeps its own start date and lock so a
     /// top-up never inherits interest the earlier coins earned, and an old
     /// position's unlock date is not moved by adding a new one.
