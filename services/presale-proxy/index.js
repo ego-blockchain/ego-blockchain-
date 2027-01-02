@@ -18,28 +18,11 @@ const PORT           = parseInt(process.env.PORT || '3031', 10);
 // Nothing may hardcode a price again: the app reads it from /presale/config.
 const EGOC_PRICE_USD = parseFloat(process.env.EGOC_PRICE_USD || '0.008');
 
-// Advancing a tier is a restart of this service, not an app release.
-const PRESALE_TIER_INDEX = parseInt(process.env.PRESALE_TIER_INDEX || '0', 10);
 const PRESALE_LAUNCH_USD = parseFloat(process.env.PRESALE_LAUNCH_USD || '0.02');
 const PRESALE_TIERS = [
   { label: 'Seed',    price: 0.008, cap: 40_000_000 },
   { label: 'Private', price: 0.012, cap: 40_000_000 },
 ];
-// These must match the routes the website actually serves — /success and
-// /cancel in src/App.js. A URL with no matching route renders a blank SPA
-// shell, which looks exactly like a broken payment to the buyer.
-const SUCCESS_URL    = withSessionPlaceholder(
-  process.env.SUCCESS_URL || 'https://egoblockchain.com/success'
-);
-const CANCEL_URL     = process.env.CANCEL_URL  || 'https://egoblockchain.com/cancel';
-
-// The success page reads ?session_id= to verify the payment, and Stripe only
-// substitutes {CHECKOUT_SESSION_ID} if we ask for it. Append it when an
-// override forgets, so the page always has something to verify with.
-function withSessionPlaceholder(url) {
-  if (url.includes('{CHECKOUT_SESSION_ID}')) return url;
-  return url + (url.includes('?') ? '&' : '?') + 'session_id={CHECKOUT_SESSION_ID}';
-}
 // Comma-separated allowlist of browser origins permitted to call this proxy.
 // Empty/unset → '*' is sent but a warning is logged (set this before launch).
 const ALLOWED_ORIGINS = (process.env.PRESALE_ORIGIN || '')
@@ -304,37 +287,9 @@ const server = http.createServer(async (req, res) => {
   console.log(req.method, url);
 
   try {
-    // POST /presale/checkout
-    if (req.method === 'POST' && url === '/presale/checkout') {
-      const body = await parseBody(req);
-      // SECURITY: the EGOC amount is ALWAYS derived server-side from the USD
-      // paid at the fixed price. Any client-supplied egoc_amount is ignored —
-      // otherwise a buyer could pay $10 and claim arbitrary EGOC.
-      const usd_amount = Number(body.usd_amount);
-      if (!Number.isFinite(usd_amount) || usd_amount < 10) {
-        res.writeHead(400); res.end(JSON.stringify({ error: 'Invalid amount (minimum $10)' })); return;
-      }
-      if (usd_amount > MAX_USD) {
-        res.writeHead(400); res.end(JSON.stringify({ error: `Amount exceeds maximum ($${MAX_USD})` })); return;
-      }
-      const egoc_amount = usd_amount / EGOC_PRICE_USD;
-      const cents = Math.max(Math.round(usd_amount * 100), 50);
-      const session = await stripeRequest('POST', '/v1/checkout/sessions', {
-        'mode':                                             'payment',
-        'line_items[0][price_data][currency]':             'usd',
-        'line_items[0][price_data][product_data][name]':   `EGOC Seed Round — ${Math.floor(egoc_amount)} EGOC @ $${EGOC_PRICE_USD}`,
-        'line_items[0][price_data][unit_amount]':          cents,
-        'line_items[0][quantity]':                         '1',
-        'payment_method_types[0]':                         'card',
-        'success_url':                                     SUCCESS_URL,
-        'cancel_url':                                      CANCEL_URL,
-        'metadata[egoc_amount]':                           String(egoc_amount),
-        'metadata[egoc_price_usd]':                        String(EGOC_PRICE_USD),
-        'metadata[round]':                                 'ego-presale-seed-round',
-      });
-      if (session.error) { res.writeHead(400); res.end(JSON.stringify({ error: session.error.message })); return; }
-      res.writeHead(200);
-      res.end(JSON.stringify({ session_id: session.id, checkout_url: session.url, egoc_amount, usd_amount }));
+    if (url === '/presale/checkout' || url === '/presale/config') {
+      res.writeHead(410);
+      res.end(JSON.stringify({ error: 'The presale has ended. EGOC is now sold only in Ego Desktop for mainnet, under Wallet → Buy.' }));
       return;
     }
 
@@ -360,31 +315,6 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // GET /presale/config — the price the app must quote and allocate at.
-    // Served from the same constant /presale/checkout prices against, so the
-    // two cannot disagree.
-    if (req.method === 'GET' && url === '/presale/config') {
-      const idx  = Math.min(Math.max(PRESALE_TIER_INDEX, 0), PRESALE_TIERS.length - 1);
-      const tier = PRESALE_TIERS[idx];
-      // The env price wins over the tier table — the checkout endpoint uses it,
-      // so reporting anything else here would recreate the mismatch.
-      const price = EGOC_PRICE_USD;
-      res.writeHead(200);
-      res.end(JSON.stringify({
-        price_usd:    price,
-        launch_usd:   PRESALE_LAUNCH_USD,
-        discount_pct: PRESALE_LAUNCH_USD > 0
-          ? Math.round((1 - price / PRESALE_LAUNCH_USD) * 100)
-          : 0,
-        tier_label:   tier.label,
-        tier_index:   idx,
-        tier_count:   PRESALE_TIERS.length,
-        tiers:        PRESALE_TIERS,
-      }));
-      return;
-    }
-
-    // POST /ramp/session — returns a hosted-widget URL to open in the browser
     if (req.method === 'POST' && url === '/ramp/session') {
       const body    = await parseBody(req);
       const side    = body.side === 'sell' ? 'sell' : 'buy';
