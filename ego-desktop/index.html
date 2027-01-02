@@ -5,24 +5,13 @@
     <link rel="icon" type="image/png" href="/egoc.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Ego Desktop</title>
+    <link rel="stylesheet" href="/boot.css" />
   </head>
   <body>
     <!-- Painted before any script runs and replaced the moment React mounts. The window
          is transparent so it can have rounded corners, which means a frontend that fails
          to start leaves nothing on screen at all: the app looks shut while the node runs
          behind it. This is what stands there instead, and what stays if the script dies. -->
-    <style>
-      html, body { margin: 0; background: #111827; }
-      #boot { position: fixed; inset: 0; background: #111827; border-radius: 10px;
-              display: flex; align-items: center; justify-content: center;
-              font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: #e5e7eb; }
-      #boot .in { text-align: center; }
-      #boot .sp { font-size: 42px; animation: bp 1.6s ease-in-out infinite; }
-      #boot .er { display: none; color: #fca5a5; font-size: 12.5px; max-width: 46ch;
-                  margin: 14px auto 0; white-space: pre-wrap; text-align: left; }
-      @keyframes bp { 50% { opacity: .35 } }
-      @media (prefers-reduced-motion: reduce) { #boot .sp { animation: none } }
-    </style>
     <div id="root">
       <div id="boot"><div class="in">
         <div class="sp">&#9889;</div>

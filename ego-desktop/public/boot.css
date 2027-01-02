@@ -1,0 +1,10 @@
+html, body { margin: 0; background: #111827; }
+#boot { position: fixed; inset: 0; background: #111827; border-radius: 10px;
+        display: flex; align-items: center; justify-content: center;
+        font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: #e5e7eb; }
+#boot .in { text-align: center; }
+#boot .sp { font-size: 42px; animation: bp 1.6s ease-in-out infinite; }
+#boot .er { display: none; color: #fca5a5; font-size: 12.5px; max-width: 46ch;
+            margin: 14px auto 0; white-space: pre-wrap; text-align: left; }
+@keyframes bp { 50% { opacity: .35 } }
+@media (prefers-reduced-motion: reduce) { #boot .sp { animation: none } }

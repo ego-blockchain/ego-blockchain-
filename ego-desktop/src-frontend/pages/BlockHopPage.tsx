@@ -580,7 +580,7 @@ const BlockHopPage: React.FC = () => {
           { big: `${egoc(capU || 50_000_000, 0)} EGOC`, small: 'most a wallet can win a day, both games' },
           { big: '10 m', small: 'smallest run that pays (0.1 EGOC)' },
         ]}
-        foot={`1 m = 1 point, ${day?.points_per_egoc ?? 100} points = 1 EGOC, sent when the run ends. A 300 m climb pays 3 EGOC. Your wallet needs at least ${egoc(day?.min_balance_uegoc ?? 100_000_000, 0)} EGOC. ${day && !potU ? `Paid from the game pool, up to ${egoc(day.ceiling_uegoc ?? 0, 0)} EGOC a day for all players.` : `Same ${egoc(potU || 1_000_000_000, 0)} EGOC daily pot as Node Link.`}`}
+        foot={`1 m = 1 point, ${day?.points_per_egoc ?? 100} points = 1 EGOC, sent when the run ends. A 300 m climb pays 3 EGOC. Your wallet needs at least ${egoc(day?.min_balance_uegoc ?? 100_000_000, 0)} EGOC. ${isMainnet() && !potU ? `Paid from the game pool${day?.ceiling_uegoc ? `, up to ${egoc(day.ceiling_uegoc, 0)} EGOC a day for all players` : ''}.` : `Same ${egoc(potU || 1_000_000_000, 0)} EGOC daily pot as Node Link.`}`}
       />
     </>
   );
@@ -600,7 +600,7 @@ const BlockHopPage: React.FC = () => {
       <div className="max-w-[1320px] w-full mx-auto flex-1 min-h-0 flex flex-col">
         <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
           <div className="leading-tight">
-            <div className="text-[10px] tracking-[.3em] text-lime-300/80 font-semibold">ENDLESS CLIMB · {(day?.net || 'testnet').toUpperCase()}</div>
+            <div className="text-[10px] tracking-[.3em] text-lime-300/80 font-semibold">ENDLESS CLIMB · {(day?.net || NET()).toUpperCase()}</div>
             <h1 className="text-xl font-black text-white">Block <span style={{ color: '#b6f36a' }}>Hop</span></h1>
           </div>
           <div className="flex flex-wrap items-stretch gap-2">
@@ -701,7 +701,7 @@ const BlockHopPage: React.FC = () => {
                 <div className="h-full rounded-full" style={{ width: `${capU ? Math.min(100, (earned / capU) * 100) : 0}%`, background: 'linear-gradient(90deg,#5eead4,#b6f36a)' }} />
               </div>
               <div className="text-[11px] text-[#7d968a] mt-2 leading-snug">
-                1 m = 1 point, 100 points = 1 EGOC after every run · shared with Node Link · {potU ? `${egoc(leftU)} of ${egoc(potU, 0)} EGOC left in today's pot` : `paid from the game pool, up to ${egoc(day?.ceiling_uegoc ?? 0, 0)} EGOC a day for all players`}
+                1 m = 1 point, 100 points = 1 EGOC after every run · shared with Node Link · {potU ? `${egoc(leftU)} of ${egoc(potU, 0)} EGOC left in today's pot` : `paid from the game pool${day?.ceiling_uegoc ? `, up to ${egoc(day.ceiling_uegoc, 0)} EGOC a day for all players` : ''}`}
               </div>
             </div>
             <div className="bh-panel p-4 flex-1 min-h-0 flex flex-col">

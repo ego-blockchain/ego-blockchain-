@@ -239,7 +239,7 @@ function Intro({ onClose, info }: { onClose: () => void; info: DayInfo }) {
               { big: `${egoc(info.cap_uegoc, 0)} EGOC`, small: 'most a wallet can win a day, both games' },
               { big: '+50%', small: 'after 5 days in a row (+10% a day)' },
             ]}
-            foot={`${rate} points = 1 EGOC, sent seconds after each win. Levels never run out. Your wallet needs at least ${egoc(info.min_balance_uegoc, 0)} EGOC. ${info.pot_uegoc ? `${egoc(info.pot_uegoc, 0)} EGOC a day for all players, first come first served.` : `Paid from the game pool, up to ${egoc(info.ceiling_uegoc ?? 0, 0)} EGOC a day for all players.`}`}
+            foot={`${rate} points = 1 EGOC, sent seconds after each win. Levels never run out. Your wallet needs at least ${egoc(info.min_balance_uegoc, 0)} EGOC. ${info.pot_uegoc ? `${egoc(info.pot_uegoc, 0)} EGOC a day for all players, first come first served.` : `Paid from the game pool${info.ceiling_uegoc ? `, up to ${egoc(info.ceiling_uegoc, 0)} EGOC a day for all players` : ''}.`}`}
           />
         </div>
         <button className="nl-btn w-full mt-6 py-3" onClick={onClose}>Let's play</button>

@@ -302,3 +302,12 @@ code {
 [data-theme="light"] .bg-gray-800.rounded-2xl.border.border-gray-700 {
   box-shadow: 0 20px 25px -5px rgb(0 0 0 / 0.12), 0 8px 10px -6px rgb(0 0 0 / 0.1);
 }
+
+[data-theme="light"] .nl-root .text-white,
+[data-theme="light"] .bh-root .text-white,
+[data-theme="light"] .nl-root .hover\:text-white:hover,
+[data-theme="light"] .bh-root .hover\:text-white:hover { color: rgb(255 255 255); }
+[data-theme="light"] .nl-root .text-amber-200,
+[data-theme="light"] .bh-root .text-amber-200 { color: rgb(253 230 138); }
+[data-theme="light"] .nl-root .text-amber-300,
+[data-theme="light"] .bh-root .text-amber-300 { color: rgb(252 211 77); }

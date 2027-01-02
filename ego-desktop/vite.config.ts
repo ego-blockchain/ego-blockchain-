@@ -2,8 +2,17 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { resolve } from 'path';
 
+const noInlineStyle = {
+  name: 'no-inline-style',
+  transformIndexHtml(html: string, ctx: { bundle?: unknown }) {
+    if (ctx.bundle && /<style[\s>]/i.test(html)) {
+      throw new Error('A <style> block in an HTML page makes the installed app drop every style the pages add, such as the games. Put it in public/*.css.');
+    }
+  },
+};
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), noInlineStyle],
   optimizeDeps: {
     include: ['monaco-editor/esm/vs/editor/editor.worker'],
   },
