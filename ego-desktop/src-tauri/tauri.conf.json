@@ -8,7 +8,7 @@
   },
   "package": {
     "productName": "Ego Desktop Testnet",
-    "version": "0.3.726"
+    "version": "0.3.727"
   },
   "tauri": {
     "allowlist": {

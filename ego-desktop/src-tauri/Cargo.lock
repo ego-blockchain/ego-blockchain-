@@ -2385,7 +2385,7 @@ dependencies = [
 
 [[package]]
 name = "ego-desktop"
-version = "0.3.726"
+version = "0.3.727"
 dependencies = [
  "aes-gcm",
  "anyhow",
