@@ -6772,7 +6772,7 @@ pub fn holder_label(addr: &str) -> Option<&'static str> {
         FOUNDATION_ADDR => Some("Foundation"),
         STAKING_POOL_ADDR => Some("Staking rewards pool"),
         STAKING_ADDR => Some("Staked coins"),
-        FAUCET_ADDR_FULL => Some("Testnet faucet"),
+        FAUCET_ADDR_FULL if crate::tokenomics::is_testnet() => Some("Testnet faucet"),
         COMPUTE_ESCROW_ADDR => Some("Compute escrow"),
         RESERVATION_ESCROW_ADDR => Some("Reservation escrow"),
         CLUSTER_ESCROW_ADDR => Some("Cluster escrow"),
@@ -6780,7 +6780,7 @@ pub fn holder_label(addr: &str) -> Option<&'static str> {
         a if a == crate::shielded_chain::SHIELDED_POOL_ADDR => Some("Shielded pool"),
         a if a == crate::market_chain::MARKET_ESCROW_ADDR => Some("P2P trade escrow"),
         a if crate::pool_chain::pool_label(a).is_some() => crate::pool_chain::pool_label(a),
-        a if a == crate::claim_chain::CLAIM_POOL_ADDR => Some("Testnet coins to claim"),
+        a if a == crate::claim_chain::CLAIM_POOL_ADDR => Some("Coins to claim"),
         a if a == crate::game_chain::GAME_ADDR => Some("Games"),
         _ => None,
     };
@@ -14286,6 +14286,15 @@ mod holders_tests {
         let count = |lo: u64| h.groups.iter().find(|g| g.min_egoc == lo).unwrap().wallets;
         assert_eq!((count(0), count(1), count(100_000)), (1, 1, 1));
         assert_eq!(h.groups.last().unwrap().max_egoc, None);
+    }
+
+    #[cfg(feature = "mainnet")]
+    #[test]
+    fn mainnet_holders_never_mention_the_testnet_or_a_faucet() {
+        for addr in [FAUCET_ADDR_FULL, crate::claim_chain::CLAIM_POOL_ADDR, NODE_POOL_ADDR, crate::game_chain::GAME_ADDR] {
+            let label = holder_label(addr).expect("a pool has a name").to_lowercase();
+            assert!(!label.contains("testnet") && !label.contains("faucet"), "{label}");
+        }
     }
 
     #[test]

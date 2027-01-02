@@ -20,6 +20,8 @@ export interface ArbiterAddresses {
 
 export interface MarketParams {
   active: boolean;
+  height?: number;
+  opens_at?: number | null;
   escrow_address: string;
   chain_time: number;
   wall_time: number;

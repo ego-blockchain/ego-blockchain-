@@ -2671,6 +2671,7 @@ pub fn params_view() -> Value {
             "escrow_address": MARKET_ESCROW_ADDR,
             "chain_id": MARKET_CHAIN_ID,
             "height": height,
+            "opens_at": ACTIVATION_HEIGHT,
             "chain_time": now,
             "wall_time": chrono::Utc::now().timestamp(),
             "assets": ASSETS,

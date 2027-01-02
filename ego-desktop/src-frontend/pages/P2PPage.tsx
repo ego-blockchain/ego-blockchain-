@@ -347,8 +347,9 @@ export default function P2PPage() {
 
       {!params.active && (
         <div className="bg-yellow-500/10 border border-yellow-500/30 rounded-2xl p-4 text-sm text-yellow-200 leading-relaxed">
-          The P2P market isn't switched on for this network yet. You can look around; posting offers and trading open
-          when the network activates it.
+          {params.opens_at
+            ? `P2P Trade opens by itself at block ${params.opens_at.toLocaleString('en-US')}. The network is at block ${Math.max(0, (params.height ?? 1) - 1).toLocaleString('en-US')} now. You can look around until then.`
+            : "The P2P market isn't switched on for this network yet. You can look around; posting offers and trading open when the network activates it."}
         </div>
       )}
 
