@@ -1411,8 +1411,8 @@ const WalletPage: React.FC = () => {
         )}
 
         <div className={`grid gap-2 ${
-          ({ 3: 'grid-cols-3', 4: 'grid-cols-4', 5: 'grid-cols-5', 6: 'grid-cols-6' } as Record<number, string>)[
-            (RAMP_ENABLED ? 4 : 3) + (isMainnet() ? 1 : 0) + (shielded?.enabled && shielded?.active ? 1 : 0)
+          ({ 4: 'grid-cols-4', 5: 'grid-cols-5', 6: 'grid-cols-6', 7: 'grid-cols-7' } as Record<number, string>)[
+            (RAMP_ENABLED ? 5 : 4) + (isMainnet() ? 1 : 0) + (shielded?.enabled && shielded?.active ? 1 : 0)
           ]
         }`}>
           {[

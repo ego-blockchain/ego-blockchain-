@@ -1,4 +1,4 @@
-import { appName } from '../lib/network';
+import { appName, isMainnet } from '../lib/network';
 import React, { useState, useRef, useEffect } from 'react';
 import { Outlet, NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { invoke } from '@tauri-apps/api/tauri';
@@ -588,7 +588,7 @@ const Layout: React.FC = () => {
           <div className="flex items-center gap-2.5">
             <img src="/ego_logo.png" alt="Ego" className="w-9 h-9 rounded-full object-cover" />
             <div>
-              <div className="font-bold text-sm leading-tight">Ego Wallet</div>
+              <div className="font-bold text-sm leading-tight">{isMainnet() ? 'Ego Wallet' : 'Ego Wallet Testnet'}</div>
               <div className="text-xs text-gray-400">{formatVersion(appVersion)}</div>
             </div>
           </div>
